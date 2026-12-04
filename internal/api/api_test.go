@@ -230,3 +230,46 @@ func TestContractHelperDetectsMissingHeaderAndUnknownRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestListUnits(t *testing.T) {
+	h := newHandler(t)
+	spec := openapitest.Load(t)
+
+	rec := do(t, h, spec, "GET", "/api/v1/units", "alice")
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Items []struct {
+			Symbol, Category string
+			Aliases          []string
+			IsBase           bool
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) == 0 || body.Items[0].Symbol != "mm" || body.Items[0].Category != "length" || !body.Items[0].IsBase {
+		t.Errorf("first item = %+v", body.Items)
+	}
+	cats := map[string]bool{}
+	for _, it := range body.Items {
+		cats[it.Category] = true
+		if it.Aliases == nil {
+			t.Errorf("%s: aliases is null, want array", it.Symbol)
+		}
+	}
+	if len(cats) != 14 {
+		t.Errorf("%d categories, want 14", len(cats))
+	}
+	if strings.Contains(rec.Body.String(), "factor") {
+		t.Error("response exposes factors")
+	}
+
+	if rec := do(t, h, spec, "GET", "/api/v1/units", ""); rec.Code != 401 {
+		t.Errorf("no token: status %d, want 401", rec.Code)
+	}
+	if rec := do(t, h, spec, "GET", "/api/v1/units", "dave"); rec.Code != 403 {
+		t.Errorf("missing role: status %d, want 403", rec.Code)
+	}
+}

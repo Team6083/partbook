@@ -17,6 +17,7 @@ type Deps struct{}
 func Routes(d Deps) []Route {
 	return []Route{
 		{Method: http.MethodGet, Path: "/me", Access: auth.User, Handler: getMe},
+		{Method: http.MethodGet, Path: "/units", Access: auth.User, Handler: listUnits},
 	}
 }
 

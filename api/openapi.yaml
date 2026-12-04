@@ -33,6 +33,8 @@ security:
 tags:
   - name: Session
     description: The calling user.
+  - name: Units
+    description: The built-in unit table.
 paths:
   /me:
     get:
@@ -59,6 +61,34 @@ paths:
                 name: Alex Example
                 isMaintainer: true
                 isAdmin: false
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /units:
+    get:
+      tags: [Units]
+      operationId: listUnits
+      summary: Unit table
+      description: |
+        Returns every built-in unit in table order (categories and units as in the design
+        spec), so a client can build dropdowns. Input may use any alias; stored and returned
+        values always use the canonical `symbol`. Any authenticated user may call it.
+      responses:
+        "200":
+          description: The unit table.
+          headers:
+            X-App-Version: {$ref: "#/components/headers/XAppVersion"}
+            X-App-Commit: {$ref: "#/components/headers/XAppCommit"}
+            X-Request-ID: {$ref: "#/components/headers/XRequestID"}
+            X-Content-Type-Options: {$ref: "#/components/headers/XContentTypeOptions"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UnitList"}
+              example:
+                items:
+                  - {symbol: mm, category: length, aliases: [], isBase: true}
+                  - {symbol: in, category: length, aliases: [inch, '"'], isBase: false}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
@@ -113,6 +143,43 @@ components:
         name: {type: string, description: Display name.}
         isMaintainer: {type: boolean, description: True for maintainers and admins.}
         isAdmin: {type: boolean}
+    UnitCategory:
+      type: string
+      enum:
+        - length
+        - mass
+        - volume
+        - angle
+        - force
+        - torque
+        - rotational_speed
+        - voltage
+        - current
+        - power
+        - charge
+        - resistance
+        - frequency
+        - time
+    Unit:
+      type: object
+      required: [symbol, category, aliases, isBase]
+      additionalProperties: false
+      properties:
+        symbol: {type: string, description: Canonical symbol; the only spelling stored and returned.}
+        category: {$ref: "#/components/schemas/UnitCategory"}
+        aliases:
+          type: array
+          description: Other spellings accepted on input (case-sensitive). Possibly empty.
+          items: {type: string}
+        isBase: {type: boolean, description: True for the base unit of the category.}
+    UnitList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Unit"}
     Error:
       type: object
       required: [error]
