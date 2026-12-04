@@ -41,6 +41,12 @@ tags:
     description: Definitions of parameters (type, unit, choices).
   - name: Parts
     description: Parts, their parameter values, template/variant relations and search.
+  - name: Companies
+    description: Manufacturers and suppliers.
+  - name: Manufacturer parts
+    description: A part as a manufacturer makes it (company and mpn); can be deactivated.
+  - name: Supplier parts
+    description: A part as a supplier sells it (company, sku or url, pack size); can be deactivated.
 paths:
   /me:
     get:
@@ -475,6 +481,409 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /companies:
+    get:
+      tags: [Companies]
+      operationId: listCompanies
+      summary: List companies
+      description: |
+        Any authenticated user. Filters: `q` (case-insensitive substring of the name), `isManufacturer`, `isSupplier` (`true` or `false`; a malformed value is 400). Sorted by name (case-insensitive) then id, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page).
+      parameters:
+        - name: q
+          in: query
+          description: Case-insensitive substring of the name.
+          schema: {type: string}
+        - name: isManufacturer
+          in: query
+          schema: {type: boolean}
+        - name: isSupplier
+          in: query
+          schema: {type: boolean}
+        - {$ref: "#/components/parameters/Cursor"}
+        - name: limit
+          in: query
+          description: Page size. Default 50, maximum 200 (larger values are clamped); below 1 or non-numeric is 400.
+          schema: {type: integer, minimum: 1, default: 50}
+      responses:
+        "200": {$ref: "#/components/responses/CompanyList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    post:
+      tags: [Companies]
+      operationId: createCompany
+      summary: Create a company
+      description: |
+        Maintainer only. `name` is 1 to 100 characters without leading or trailing whitespace and unique case-insensitively (409 `duplicate`). `website`, when given, is an absolute https URL (400). `description` is at most 2000 characters. At least one of `isManufacturer` and `isSupplier` must be true (400); absent flags are false.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CompanyCreate"}
+      responses:
+        "201": {$ref: "#/components/responses/CompanyCreated"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /companies/{id}:
+    get:
+      tags: [Companies]
+      operationId: getCompany
+      summary: Get a company
+      description: |
+        Any authenticated user.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200": {$ref: "#/components/responses/CompanyOK"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    patch:
+      tags: [Companies]
+      operationId: updateCompany
+      summary: Update a company
+      description: |
+        Maintainer only. `version` is required (409 `version_conflict` otherwise). Only fields present change; `website: null` and `description: null` clear them, null is 400 for the other fields. The rules of creation apply to the result (at least one role, https website, unique name). Setting `isManufacturer` to false while the company has manufacturer parts (active or inactive), or `isSupplier` to false while it has supplier parts, is 409 `in_use` with `details.affectedManufacturerParts` / `details.affectedSupplierParts`. A patch that changes nothing writes nothing and returns the current company.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CompanyPatch"}
+      responses:
+        "200": {$ref: "#/components/responses/CompanyOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parts/{id}/manufacturer-parts:
+    get:
+      tags: [Manufacturer parts]
+      operationId: listPartManufacturerParts
+      summary: List a part's manufacturer parts
+      description: |
+        Any authenticated user. The manufacturer parts of the part, sorted by mpn (case-insensitive) then id, without pagination. `status` is `active` (default), `inactive` or `all`. An unknown part is 404.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: status
+          in: query
+          description: Default `active`.
+          schema: {type: string, enum: [active, inactive, all], default: active}
+      responses:
+        "200": {$ref: "#/components/responses/ManufacturerPartItems"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    post:
+      tags: [Manufacturer parts]
+      operationId: createManufacturerPart
+      summary: Create a manufacturer part
+      description: |
+        Maintainer only. The part comes from the path (404 when it does not exist) and cannot be changed later. `companyId` must name an existing company with `isManufacturer` true (400 field error on `companyId`). `mpn` is 1 to 100 characters without leading or trailing whitespace. `url`, when given, is an absolute http or https URL. The status of a new manufacturer part is `active`. An active manufacturer part of the same company with the same mpn (case-insensitive) gives 409 `duplicate`; inactive ones do not count.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ManufacturerPartCreate"}
+      responses:
+        "201": {$ref: "#/components/responses/ManufacturerPartCreated"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /manufacturer-parts:
+    get:
+      tags: [Manufacturer parts]
+      operationId: listManufacturerParts
+      summary: Search manufacturer parts
+      description: |
+        Any authenticated user. Filters: `companyId`, `mpn` (case-insensitive exact match) and `status` (`active` by default, `inactive`, `all`). Sorted by mpn (case-insensitive) then id, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page). A malformed id or unknown status is 400.
+      parameters:
+        - name: companyId
+          in: query
+          schema: {$ref: "#/components/schemas/Id"}
+        - name: mpn
+          in: query
+          description: Case-insensitive exact match.
+          schema: {type: string}
+        - name: status
+          in: query
+          description: Default `active`.
+          schema: {type: string, enum: [active, inactive, all], default: active}
+        - {$ref: "#/components/parameters/Cursor"}
+        - name: limit
+          in: query
+          description: Page size. Default 50, maximum 200 (larger values are clamped); below 1 or non-numeric is 400.
+          schema: {type: integer, minimum: 1, default: 50}
+      responses:
+        "200": {$ref: "#/components/responses/ManufacturerPartList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /manufacturer-parts/{id}:
+    get:
+      tags: [Manufacturer parts]
+      operationId: getManufacturerPart
+      summary: Get a manufacturer part
+      description: |
+        Any authenticated user. Inactive manufacturer parts can be read.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200": {$ref: "#/components/responses/ManufacturerPartOK"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    patch:
+      tags: [Manufacturer parts]
+      operationId: updateManufacturerPart
+      summary: Update a manufacturer part
+      description: |
+        Maintainer only. `version` is required (409 `version_conflict` otherwise). Only fields present change: `companyId` (must be an existing manufacturer, 400), `mpn`, `url` (null clears) and `description` (null clears). `partId` and `status` cannot be sent (400): the status changes only through deactivate and activate. A resulting (companyId, mpn) that equals another active manufacturer part's (case-insensitive) is 409 `duplicate`. A patch that changes nothing writes nothing and returns the current object.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ManufacturerPartPatch"}
+      responses:
+        "200": {$ref: "#/components/responses/ManufacturerPartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /manufacturer-parts/{id}/deactivate:
+    post:
+      tags: [Manufacturer parts]
+      operationId: deactivateManufacturerPart
+      summary: Deactivate a manufacturer part
+      description: |
+        Maintainer only. The body carries the current `version` (400 when missing, 409 `version_conflict` when stale). Deactivating a manufacturer part that is already inactive is 409 `invalid_transition`. One audit event (action `deactivate`) records `changes.status`.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StatusChange"}
+      responses:
+        "200": {$ref: "#/components/responses/ManufacturerPartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /manufacturer-parts/{id}/activate:
+    post:
+      tags: [Manufacturer parts]
+      operationId: activateManufacturerPart
+      summary: Activate a manufacturer part
+      description: |
+        Maintainer only. The body carries the current `version` (400 when missing, 409 `version_conflict` when stale). Activating a manufacturer part that is already active is 409 `invalid_transition`. Activating while another active manufacturer part of the same company has the same mpn (case-insensitive) is 409 `duplicate`. One audit event (action `activate`) records `changes.status`.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StatusChange"}
+      responses:
+        "200": {$ref: "#/components/responses/ManufacturerPartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parts/{id}/supplier-parts:
+    get:
+      tags: [Supplier parts]
+      operationId: listPartSupplierParts
+      summary: List a part's supplier parts
+      description: |
+        Any authenticated user. The supplier parts of the part, sorted like `GET /supplier-parts` (sku case-insensitive, supplier parts without a sku last, then id), without pagination. `status` is `active` (default), `inactive` or `all`. An unknown part is 404.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: status
+          in: query
+          description: Default `active`.
+          schema: {type: string, enum: [active, inactive, all], default: active}
+      responses:
+        "200": {$ref: "#/components/responses/SupplierPartItems"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    post:
+      tags: [Supplier parts]
+      operationId: createSupplierPart
+      summary: Create a supplier part
+      description: |
+        Maintainer only. The part comes from the path (404 when it does not exist) and cannot be changed later. `companyId` must name an existing company with `isSupplier` true and `manufacturerPartId`, when given, an existing manufacturer part (active or inactive) of the same part (400 field errors). `sku` and `url` may each be null but at least one is required (400); `sku` is 1 to 100 characters without leading or trailing whitespace, `url` an absolute http or https URL. `packQuantity` is a number in the number grammar (decimal, fraction or mixed number) greater than 0, default `"1"`, stored as given (400 field error otherwise). `packUnit` is null (the part's unit) or a unit of the unit table, stored as its canonical symbol (400 `unknown_unit`), compatible with the part's unit; a part without a unit allows only null (400 `incompatible_unit`). The status of a new supplier part is `active`. An active supplier part of the same company with the same sku (case-insensitive) gives 409 `duplicate`; supplier parts without a sku never collide.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SupplierPartCreate"}
+      responses:
+        "201": {$ref: "#/components/responses/SupplierPartCreated"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /supplier-parts:
+    get:
+      tags: [Supplier parts]
+      operationId: listSupplierParts
+      summary: Search supplier parts
+      description: |
+        Any authenticated user. Filters: `companyId`, `sku` (case-insensitive exact match) and `status` (`active` by default, `inactive`, `all`). Sorted by sku (case-insensitive) with supplier parts that have no sku last, then id, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page). A malformed id or unknown status is 400.
+      parameters:
+        - name: companyId
+          in: query
+          schema: {$ref: "#/components/schemas/Id"}
+        - name: sku
+          in: query
+          description: Case-insensitive exact match.
+          schema: {type: string}
+        - name: status
+          in: query
+          description: Default `active`.
+          schema: {type: string, enum: [active, inactive, all], default: active}
+        - {$ref: "#/components/parameters/Cursor"}
+        - name: limit
+          in: query
+          description: Page size. Default 50, maximum 200 (larger values are clamped); below 1 or non-numeric is 400.
+          schema: {type: integer, minimum: 1, default: 50}
+      responses:
+        "200": {$ref: "#/components/responses/SupplierPartList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /supplier-parts/{id}:
+    get:
+      tags: [Supplier parts]
+      operationId: getSupplierPart
+      summary: Get a supplier part
+      description: |
+        Any authenticated user. Inactive supplier parts can be read.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200": {$ref: "#/components/responses/SupplierPartOK"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    patch:
+      tags: [Supplier parts]
+      operationId: updateSupplierPart
+      summary: Update a supplier part
+      description: |
+        Maintainer only. `version` is required (409 `version_conflict` otherwise). Only fields present change; `manufacturerPartId`, `sku`, `url`, `packUnit` and `description` can be set to null, null is 400 for `companyId` and `packQuantity`. The rules of creation apply to the result (at least one of sku and url, supplier company, manufacturer part of the same part, packQuantity, packUnit compatible with the part's unit). `partId` and `status` cannot be sent (400). A resulting (companyId, sku) that equals another active supplier part's (case-insensitive) is 409 `duplicate`. A patch that changes nothing writes nothing and returns the current object.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SupplierPartPatch"}
+      responses:
+        "200": {$ref: "#/components/responses/SupplierPartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /supplier-parts/{id}/deactivate:
+    post:
+      tags: [Supplier parts]
+      operationId: deactivateSupplierPart
+      summary: Deactivate a supplier part
+      description: |
+        Maintainer only. The body carries the current `version` (400 when missing, 409 `version_conflict` when stale). Deactivating a supplier part that is already inactive is 409 `invalid_transition`. One audit event (action `deactivate`) records `changes.status`.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StatusChange"}
+      responses:
+        "200": {$ref: "#/components/responses/SupplierPartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /supplier-parts/{id}/activate:
+    post:
+      tags: [Supplier parts]
+      operationId: activateSupplierPart
+      summary: Activate a supplier part
+      description: |
+        Maintainer only. The body carries the current `version` (400 when missing, 409 `version_conflict` when stale). Activating a supplier part that is already active is 409 `invalid_transition`. Activating while another active supplier part of the same company has the same sku (case-insensitive) is 409 `duplicate`. One audit event (action `activate`) records `changes.status`.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StatusChange"}
+      responses:
+        "200": {$ref: "#/components/responses/SupplierPartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
 components:
   securitySchemes:
     bearerAuth:
@@ -892,6 +1301,187 @@ components:
         version: {type: integer, minimum: 1, description: The part's version.}
         value: {type: string}
         unit: {type: [string, "null"], description: Required for numbers of a template with a unit, not allowed otherwise.}
+    Company:
+      type: object
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, website, description, isManufacturer, isSupplier]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/Actor"}
+        updatedBy: {$ref: "#/components/schemas/Actor"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        website: {type: [string, "null"], description: Absolute https URL; null when not given.}
+        description: {type: string, maxLength: 2000}
+        isManufacturer: {type: boolean}
+        isSupplier: {type: boolean}
+    CompanyList:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Company"}
+        nextCursor:
+          type: [string, "null"]
+          description: Cursor of the next page; null on the last page.
+    CompanyCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100, description: No leading or trailing whitespace; unique case-insensitively.}
+        website: {type: [string, "null"], description: Absolute https URL.}
+        description: {type: string, maxLength: 2000}
+        isManufacturer: {type: boolean, default: false}
+        isSupplier: {type: boolean, default: false}
+    CompanyPatch:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version: {type: integer, minimum: 1}
+        name: {type: string, minLength: 1, maxLength: 100}
+        website: {type: [string, "null"], description: null clears it.}
+        description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
+        isManufacturer: {type: boolean}
+        isSupplier: {type: boolean}
+    StatusChange:
+      type: object
+      required: [version]
+      additionalProperties: false
+      description: Body of the deactivate and activate endpoints.
+      properties:
+        version: {type: integer, minimum: 1, description: The current version of the object.}
+    ManufacturerPart:
+      type: object
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, partId, companyId, mpn, url, description, status]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/Actor"}
+        updatedBy: {$ref: "#/components/schemas/Actor"}
+        partId: {$ref: "#/components/schemas/Id"}
+        companyId: {$ref: "#/components/schemas/Id"}
+        mpn: {type: string, minLength: 1, maxLength: 100}
+        url: {type: [string, "null"], description: Absolute http or https URL; null when not given.}
+        description: {type: string, maxLength: 2000}
+        status: {$ref: "#/components/schemas/PartStatus"}
+    ManufacturerPartList:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ManufacturerPart"}
+        nextCursor:
+          type: [string, "null"]
+          description: Cursor of the next page; null on the last page.
+    ManufacturerPartItems:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ManufacturerPart"}
+    ManufacturerPartCreate:
+      type: object
+      required: [companyId, mpn]
+      additionalProperties: false
+      properties:
+        companyId: {$ref: "#/components/schemas/Id"}
+        mpn: {type: string, minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
+        url: {type: [string, "null"], description: Absolute http or https URL.}
+        description: {type: string, maxLength: 2000}
+    ManufacturerPartPatch:
+      type: object
+      required: [version]
+      additionalProperties: false
+      description: "`partId` and `status` are not accepted."
+      properties:
+        version: {type: integer, minimum: 1}
+        companyId: {$ref: "#/components/schemas/Id"}
+        mpn: {type: string, minLength: 1, maxLength: 100}
+        url: {type: [string, "null"], description: null clears it.}
+        description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
+    SupplierPart:
+      type: object
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, partId, companyId, manufacturerPartId, sku, url, packQuantity, packUnit, status, description]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/Actor"}
+        updatedBy: {$ref: "#/components/schemas/Actor"}
+        partId: {$ref: "#/components/schemas/Id"}
+        companyId: {$ref: "#/components/schemas/Id"}
+        manufacturerPartId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+          description: A manufacturer part of the same part (it may be inactive).
+        sku: {type: [string, "null"], minLength: 1, maxLength: 100}
+        url: {type: [string, "null"], description: Absolute http or https URL.}
+        packQuantity: {type: string, description: "Number grammar (decimal, fraction or mixed number), greater than 0, as given."}
+        packUnit: {type: [string, "null"], description: Canonical unit symbol compatible with the part's unit; null follows the part's unit.}
+        status: {$ref: "#/components/schemas/PartStatus"}
+        description: {type: string, maxLength: 2000}
+    SupplierPartList:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/SupplierPart"}
+        nextCursor:
+          type: [string, "null"]
+          description: Cursor of the next page; null on the last page.
+    SupplierPartItems:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/SupplierPart"}
+    SupplierPartCreate:
+      type: object
+      required: [companyId]
+      additionalProperties: false
+      description: At least one of `sku` and `url` is required.
+      properties:
+        companyId: {$ref: "#/components/schemas/Id"}
+        manufacturerPartId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        sku: {type: [string, "null"], minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
+        url: {type: [string, "null"], description: Absolute http or https URL.}
+        packQuantity: {type: string, default: "1", description: "Number grammar (decimal, fraction or mixed number), greater than 0."}
+        packUnit: {type: [string, "null"], description: Symbol or alias from the unit table; null follows the part's unit.}
+        description: {type: string, maxLength: 2000}
+    SupplierPartPatch:
+      type: object
+      required: [version]
+      additionalProperties: false
+      description: "`partId` and `status` are not accepted."
+      properties:
+        version: {type: integer, minimum: 1}
+        companyId: {$ref: "#/components/schemas/Id"}
+        manufacturerPartId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        sku: {type: [string, "null"], minLength: 1, maxLength: 100}
+        url: {type: [string, "null"]}
+        packQuantity: {type: string}
+        packUnit: {type: [string, "null"]}
+        description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
     Error:
       type: object
       required: [error]
@@ -936,7 +1526,7 @@ components:
                 invalid fields (every problem at once); `duplicate` also lists the conflicting
                 fields there. For `version_conflict`, `version` is the current version. For
                 `in_use` on a parameter template, `affectedParts` is the number of parts whose
-                values the change would invalidate; on a part, `affectedSupplierParts` is the number of supplier parts whose `packUnit` a unit change would make incompatible. Always present, possibly empty.
+                values the change would invalidate; on a part, `affectedSupplierParts` is the number of supplier parts whose `packUnit` a unit change would make incompatible; on a company, `affectedManufacturerParts` and `affectedSupplierParts` count the parts that stop it from losing a role. Always present, possibly empty.
               additionalProperties: true
               properties:
                 fields:
@@ -945,6 +1535,7 @@ components:
                 version: {type: integer}
                 affectedParts: {type: integer}
                 affectedSupplierParts: {type: integer}
+                affectedManufacturerParts: {type: integer}
     FieldError:
       type: object
       required: [field, code, message]
@@ -1031,6 +1622,72 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Part"}
+    CompanyList:
+      description: A page of companys.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/CompanyList"}
+    CompanyOK:
+      description: The company.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Company"}
+    CompanyCreated:
+      description: The created company.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Company"}
+    ManufacturerPartList:
+      description: A page of manufacturer parts.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ManufacturerPartList"}
+    ManufacturerPartItems:
+      description: The manufacturer parts.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ManufacturerPartItems"}
+    ManufacturerPartOK:
+      description: The manufacturer part.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ManufacturerPart"}
+    ManufacturerPartCreated:
+      description: The created manufacturer part.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ManufacturerPart"}
+    SupplierPartList:
+      description: A page of supplier parts.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/SupplierPartList"}
+    SupplierPartItems:
+      description: The supplier parts.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/SupplierPartItems"}
+    SupplierPartOK:
+      description: The supplier part.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/SupplierPart"}
+    SupplierPartCreated:
+      description: The created supplier part.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/SupplierPart"}
     Unauthenticated:
       description: 401 `unauthenticated`. The token is missing, invalid or expired.
       headers:

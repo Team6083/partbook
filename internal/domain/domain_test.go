@@ -199,3 +199,40 @@ func TestCheckTemplate(t *testing.T) {
 		})
 	}
 }
+
+func TestURLValidator(t *testing.T) {
+	tests := []struct {
+		in        string
+		allowHTTP bool
+		want      string // field error code, "" when valid
+	}{
+		{"https://example.com", false, ""},
+		{"https://example.com/a/b?q=1#x", false, ""},
+		{"HTTPS://Example.com", false, ""},
+		{"http://example.com", false, FieldInvalid},
+		{"http://example.com", true, ""},
+		{"https://example.com", true, ""},
+		{"ftp://example.com", true, FieldInvalid},
+		{"example.com", true, FieldInvalid},
+		{"//example.com", true, FieldInvalid},
+		{"https://", true, FieldInvalid},
+		{"https:///path", true, FieldInvalid},
+		{"https://exa mple.com", true, FieldInvalid},
+		{"https://example.com/a b", true, FieldInvalid},
+		{"https://example.com/\n", true, FieldInvalid},
+		{"javascript:alert(1)", true, FieldInvalid},
+		{"", true, FieldRequired},
+		{"https://example.com/" + strings.Repeat("a", MaxURLLen), true, FieldTooLong},
+	}
+	for _, tt := range tests {
+		var f FieldErrors
+		URL(&f, "url", tt.in, tt.allowHTTP)
+		got := ""
+		if !f.Empty() {
+			got = fieldsOf(t, f.Err())["url"]
+		}
+		if got != tt.want {
+			t.Errorf("URL(%q, allowHTTP=%v) = %q, want %q", tt.in, tt.allowHTTP, got, tt.want)
+		}
+	}
+}

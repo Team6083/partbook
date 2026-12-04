@@ -21,6 +21,7 @@ import (
 	"github.com/team6083/partbook/internal/openapitest"
 	"github.com/team6083/partbook/internal/parts"
 	"github.com/team6083/partbook/internal/roles"
+	"github.com/team6083/partbook/internal/sourcing"
 	"github.com/team6083/partbook/internal/store"
 	"github.com/team6083/partbook/internal/testutil"
 )
@@ -48,7 +49,7 @@ func newEnv(t *testing.T) *env {
 		"bob":   {Sub: "sub-bob", Name: "Bob", Roles: roles.Held{Realm: []string{"staff", "maint"}}},
 	}
 	a := auth.New(v, auth.RoleConfig{Allowed: parse(t, "staff"), Maintainer: parse(t, "maint"), Admin: parse(t, "admin")})
-	h := api.NewHandler(a, api.Deps{Catalog: catalog.New(st), Parts: parts.New(st)}, api.Options{Version: "1", Commit: "c", Logger: slog.New(slog.DiscardHandler)})
+	h := api.NewHandler(a, api.Deps{Catalog: catalog.New(st), Parts: parts.New(st), Sourcing: sourcing.New(st)}, api.Options{Version: "1", Commit: "c", Logger: slog.New(slog.DiscardHandler)})
 	return &env{t: t, h: h, st: st, spec: openapitest.Load(t)}
 }
 

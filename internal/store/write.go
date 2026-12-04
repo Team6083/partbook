@@ -302,19 +302,95 @@ func Update[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.O
 			return nil
 		}
 		m.Touch(actor)
-		res, err := s.DB.Collection(k.Collection).ReplaceOne(ctx, bson.D{{Key: "_id", Value: id}, {Key: "version", Value: version}}, doc)
-		if err != nil {
-			return MapDuplicate(err, k)
-		}
-		if res.MatchedCount == 0 {
-			// Changed since we read it (or deleted): report which.
-			cur, lerr := Load[T](ctx, s, k, id)
-			if lerr != nil {
-				return lerr
-			}
-			return apierr.VersionConflict(cur.Common().Version)
+		if err := replaceVersioned(ctx, s, k, doc, version); err != nil {
+			return err
 		}
 		if err := s.RecordAudit(ctx, actor, ActionUpdate, k.ObjectType, id, changes); err != nil {
+			return err
+		}
+		result = doc
+		return nil
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return result, nil
+}
+
+// replaceVersioned replaces doc (already touched: its version is the new one)
+// if the stored document still has the version the caller read, else it
+// reports 409 version_conflict (or 404 when the document is gone). Duplicate
+// keys become 409 duplicate.
+func replaceVersioned[T Doc](ctx context.Context, s *Store, k Kind, doc T, readVersion int) error {
+	id := doc.Common().ID
+	res, err := s.DB.Collection(k.Collection).ReplaceOne(ctx, bson.D{{Key: "_id", Value: id}, {Key: "version", Value: readVersion}}, doc)
+	if err != nil {
+		return MapDuplicate(err, k)
+	}
+	if res.MatchedCount == 0 {
+		// Changed since we read it (or deleted): report which.
+		cur, lerr := Load[T](ctx, s, k, id)
+		if lerr != nil {
+			return lerr
+		}
+		return apierr.VersionConflict(cur.Common().Version)
+	}
+	return nil
+}
+
+// Statuses of the entities that can be deactivated (spec 4.4).
+const (
+	StatusActive   = "active"
+	StatusInactive = "inactive"
+)
+
+// StatusDoc is a Doc with an active/inactive status, which SetStatus changes.
+type StatusDoc interface {
+	Doc
+	CurrentStatus() string
+	AssignStatus(status string)
+}
+
+// SetStatus is the shared implementation of the deactivate and activate
+// endpoints (spec 4.4). In one transaction it loads the document (404),
+// checks the version the caller read (409 version_conflict), refuses a
+// change to the status the document already has (409 invalid_transition),
+// sets the status, bumps version and updatedAt/updatedBy, replaces the
+// document with filter {_id, version} and writes the audit event with action
+// "deactivate" or "activate" (the batch import's WithImport override still
+// applies) and changes.status {before, after}.
+//
+// Activating can make a partial unique index see the document again (for
+// example (companyId, mpn) among active manufacturer parts); a collision is
+// reported by the replace as 409 duplicate, naming k.DuplicateFields.
+// to is StatusActive or StatusInactive.
+func SetStatus[T StatusDoc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.ObjectID, version int, to string) (T, error) {
+	var result T
+	err := s.WithTransaction(ctx, func(ctx context.Context) error {
+		doc, err := Load[T](ctx, s, k, id)
+		if err != nil {
+			return err
+		}
+		m := doc.Common()
+		if m.Version != version {
+			return apierr.VersionConflict(m.Version)
+		}
+		from := doc.CurrentStatus()
+		if from == to {
+			return apierr.InvalidTransition("the " + k.Label + " is already " + to)
+		}
+		doc.AssignStatus(to)
+		m.Touch(actor)
+		if err := replaceVersioned(ctx, s, k, doc, version); err != nil {
+			return err
+		}
+		action := ActionDeactivate
+		if to == StatusActive {
+			action = ActionActivate
+		}
+		changes := map[string]Change{"status": {Before: from, After: to}}
+		if err := s.RecordAudit(ctx, actor, action, k.ObjectType, id, changes); err != nil {
 			return err
 		}
 		result = doc
