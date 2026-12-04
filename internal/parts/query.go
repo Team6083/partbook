@@ -1,0 +1,595 @@
+package parts
+
+import (
+	"errors"
+	"fmt"
+	"math/big"
+	"net/url"
+	"sort"
+	"strings"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/team6083/partbook/internal/apierr"
+	"github.com/team6083/partbook/internal/domain"
+	"github.com/team6083/partbook/internal/pagination"
+	"github.com/team6083/partbook/internal/units"
+)
+
+// MaxLimit is the page size cap of GET /parts and GET /parts/{id}/variants.
+const MaxLimit = pagination.MaxLimit
+
+// Status filter values of GET /parts (spec 6.2); the default is active.
+const StatusAll = "all"
+
+// Sort values of GET /parts (spec 6.2); "param.{templateId}" is the third.
+const (
+	SortName      = "name"
+	SortUpdatedAt = "-updatedAt"
+	paramPrefix   = "param."
+)
+
+// RawQuery is the syntactically valid form of the GET /parts query string.
+// Template ids in the param filters and the sort are not yet checked against
+// the database; Resolve does that.
+type RawQuery struct {
+	Q                    string
+	CategoryID           *bson.ObjectID
+	IncludeSubcategories bool
+	Status               string
+	IsTemplate           *bool
+	IsVirtual            *bool
+	IsPurchaseable       *bool
+	VariantOf            *bson.ObjectID
+	TrackingMode         string
+	MissingParameters    *bool
+
+	Params map[bson.ObjectID]*RawParam
+	// Sort is the sort as given (name, -updatedAt or param.{templateId});
+	// SortTemplate is set for the last form.
+	Sort         string
+	SortTemplate *bson.ObjectID
+
+	Cursor string
+	Limit  int
+}
+
+// RawParam holds the values of param.{id}, param.{id}.min and param.{id}.max.
+type RawParam struct{ Eq, Min, Max *string }
+
+func fieldErr(f *domain.FieldErrors, field, code, msg string) { f.Add(field, code, msg) }
+
+func parseBool(f *domain.FieldErrors, v url.Values, key string) *bool {
+	if !v.Has(key) {
+		return nil
+	}
+	switch v.Get(key) {
+	case "true":
+		t := true
+		return &t
+	case "false":
+		t := false
+		return &t
+	}
+	fieldErr(f, key, domain.FieldInvalid, "must be true or false")
+	return nil
+}
+
+func parseID(f *domain.FieldErrors, v url.Values, key string) *bson.ObjectID {
+	if !v.Has(key) {
+		return nil
+	}
+	id, err := bson.ObjectIDFromHex(v.Get(key))
+	if err != nil {
+		fieldErr(f, key, domain.FieldInvalid, "not a valid id")
+		return nil
+	}
+	return &id
+}
+
+// parseStatus reads the status filter (default active).
+func parseStatus(f *domain.FieldErrors, v url.Values) string {
+	if !v.Has("status") {
+		return StatusActive
+	}
+	switch s := v.Get("status"); s {
+	case StatusActive, StatusInactive, StatusAll:
+		return s
+	}
+	fieldErr(f, "status", domain.FieldInvalid, "must be one of active, inactive, all")
+	return StatusActive
+}
+
+// ParseListQuery parses and validates the query string of GET /parts.
+// Malformed ids, booleans other than true/false and unknown enum values are
+// a 400 invalid_request with one field error per problem. Unknown query
+// parameters are ignored; parameters named param.* must follow the
+// param.{templateId}[.min|.max] form.
+func ParseListQuery(v url.Values) (*RawQuery, error) {
+	var f domain.FieldErrors
+	q := &RawQuery{Q: v.Get("q"), IncludeSubcategories: true, Sort: SortName}
+	q.CategoryID = parseID(&f, v, "categoryId")
+	if b := parseBool(&f, v, "includeSubcategories"); b != nil {
+		q.IncludeSubcategories = *b
+	}
+	q.Status = parseStatus(&f, v)
+	q.IsTemplate = parseBool(&f, v, "isTemplate")
+	q.IsVirtual = parseBool(&f, v, "isVirtual")
+	q.IsPurchaseable = parseBool(&f, v, "isPurchaseable")
+	q.VariantOf = parseID(&f, v, "variantOf")
+	q.MissingParameters = parseBool(&f, v, "missingParameters")
+	if v.Has("trackingMode") {
+		q.TrackingMode = v.Get("trackingMode")
+		if !validTrackingMode(q.TrackingMode) {
+			fieldErr(&f, "trackingMode", domain.FieldInvalid, "must be one of serialized, quantity, packaged")
+		}
+	}
+
+	keys := make([]string, 0, len(v))
+	for k := range v {
+		if strings.HasPrefix(k, paramPrefix) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		rest := strings.TrimPrefix(k, paramPrefix)
+		kind := "eq"
+		switch {
+		case strings.HasSuffix(rest, ".min"):
+			kind, rest = "min", strings.TrimSuffix(rest, ".min")
+		case strings.HasSuffix(rest, ".max"):
+			kind, rest = "max", strings.TrimSuffix(rest, ".max")
+		}
+		id, err := bson.ObjectIDFromHex(rest)
+		if err != nil {
+			fieldErr(&f, k, domain.FieldInvalid, "must be param.{templateId}, param.{templateId}.min or param.{templateId}.max")
+			continue
+		}
+		if q.Params == nil {
+			q.Params = map[bson.ObjectID]*RawParam{}
+		}
+		rp := q.Params[id]
+		if rp == nil {
+			rp = &RawParam{}
+			q.Params[id] = rp
+		}
+		val := v.Get(k)
+		switch kind {
+		case "min":
+			rp.Min = &val
+		case "max":
+			rp.Max = &val
+		default:
+			rp.Eq = &val
+		}
+	}
+
+	if v.Has("sort") {
+		q.Sort = v.Get("sort")
+		switch s := q.Sort; {
+		case s == SortName || s == SortUpdatedAt:
+		case strings.HasPrefix(s, paramPrefix):
+			id, err := bson.ObjectIDFromHex(strings.TrimPrefix(s, paramPrefix))
+			if err != nil {
+				fieldErr(&f, "sort", domain.FieldInvalid, "param.{templateId} needs a valid template id")
+			} else {
+				q.SortTemplate = &id
+			}
+		default:
+			fieldErr(&f, "sort", domain.FieldInvalid, "must be name, -updatedAt or param.{templateId}")
+		}
+	}
+	q.Cursor = v.Get("cursor")
+	if err := f.Err(); err != nil {
+		return nil, err
+	}
+	limit, err := pagination.ParseLimit(v, MaxLimit)
+	if err != nil {
+		return nil, err
+	}
+	q.Limit = limit
+	return q, nil
+}
+
+// ParseVariantsQuery parses the query string of GET /parts/{id}/variants:
+// status (default active), cursor and limit; the order is by name.
+func ParseVariantsQuery(v url.Values, of bson.ObjectID) (*RawQuery, error) {
+	var f domain.FieldErrors
+	q := &RawQuery{IncludeSubcategories: true, Sort: SortName, VariantOf: &of, Cursor: v.Get("cursor")}
+	q.Status = parseStatus(&f, v)
+	if err := f.Err(); err != nil {
+		return nil, err
+	}
+	limit, err := pagination.ParseLimit(v, MaxLimit)
+	if err != nil {
+		return nil, err
+	}
+	q.Limit = limit
+	return q, nil
+}
+
+// TemplateInfo is what the query engine needs to know about a template.
+type TemplateInfo struct {
+	Type domain.TemplateType
+	Unit string // canonical symbol, "" for none
+}
+
+// Quantity is a number with the unit it was written in ("" for none).
+type Quantity struct {
+	Val  *big.Rat
+	Unit string
+}
+
+// Filter is one resolved param.{templateId} filter. For number templates the
+// bounds are exact quantities; for the other types Str is an exact match.
+type Filter struct {
+	Template bson.ObjectID
+	Type     domain.TemplateType
+	Eq       *Quantity
+	Min, Max *Quantity
+	Str      *string
+}
+
+type sortKind int
+
+const (
+	sortName sortKind = iota
+	sortUpdated
+	sortParam
+)
+
+// Sorter is the resolved sort.
+type Sorter struct {
+	kind     sortKind
+	raw      string // as given by the client, stored in cursors
+	template bson.ObjectID
+	typ      domain.TemplateType
+}
+
+// numeric reports whether keys are compared as exact numbers.
+func (s Sorter) numeric() bool {
+	return s.kind == sortUpdated || (s.kind == sortParam && s.typ == domain.TypeNumber)
+}
+
+// Query is a validated GET /parts query.
+type Query struct {
+	*RawQuery
+	Filters []Filter
+	Sorter  Sorter
+}
+
+// TemplateIDs lists the templates the query refers to (filters and sort).
+func (r *RawQuery) TemplateIDs() []bson.ObjectID {
+	var ids []bson.ObjectID
+	for id := range r.Params {
+		ids = append(ids, id)
+	}
+	if r.SortTemplate != nil {
+		ids = append(ids, *r.SortTemplate)
+	}
+	return ids
+}
+
+// Resolve checks the param filters and the sort against the templates they
+// name and parses the filter values exactly.
+//
+//   - an unknown template id: 400 invalid_request;
+//   - .min/.max need a number template (else 400 invalid_request);
+//   - number: the value is parsed with units.ParseQuantity; a template with a
+//     unit needs a unit in the filter and a template without one forbids it
+//     (400 invalid_request, decision A5); unknown units are 400 unknown_unit,
+//     units of another category 400 incompatible_unit.
+func Resolve(raw *RawQuery, templates map[bson.ObjectID]TemplateInfo) (*Query, error) {
+	var f domain.FieldErrors
+	var unitErr error
+	q := &Query{RawQuery: raw}
+
+	ids := make([]bson.ObjectID, 0, len(raw.Params))
+	for id := range raw.Params {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i].Hex() < ids[j].Hex() })
+	for _, id := range ids {
+		rp := raw.Params[id]
+		field := paramPrefix + id.Hex()
+		t, ok := templates[id]
+		if !ok {
+			fieldErr(&f, field, domain.FieldNotFound, "no such parameter template")
+			continue
+		}
+		flt := Filter{Template: id, Type: t.Type}
+		parse := func(key string, s *string) *Quantity {
+			if s == nil {
+				return nil
+			}
+			qty, err := parseFilterQuantity(key, *s, t)
+			var fe *fieldProblem
+			switch {
+			case err == nil:
+				return qty
+			case errors.As(err, &fe):
+				fieldErr(&f, key, domain.FieldInvalid, fe.msg)
+			case unitErr == nil:
+				unitErr = err
+			}
+			return nil
+		}
+		if t.Type == domain.TypeNumber {
+			flt.Eq = parse(field, rp.Eq)
+			flt.Min = parse(field+".min", rp.Min)
+			flt.Max = parse(field+".max", rp.Max)
+		} else {
+			if rp.Min != nil {
+				fieldErr(&f, field+".min", domain.FieldInvalid, "only allowed for number parameters")
+			}
+			if rp.Max != nil {
+				fieldErr(&f, field+".max", domain.FieldInvalid, "only allowed for number parameters")
+			}
+			flt.Str = rp.Eq
+		}
+		q.Filters = append(q.Filters, flt)
+	}
+
+	q.Sorter = Sorter{raw: raw.Sort}
+	switch {
+	case raw.Sort == SortUpdatedAt:
+		q.Sorter.kind = sortUpdated
+	case raw.SortTemplate != nil:
+		t, ok := templates[*raw.SortTemplate]
+		if !ok {
+			fieldErr(&f, "sort", domain.FieldNotFound, "no such parameter template")
+		}
+		q.Sorter.kind, q.Sorter.template, q.Sorter.typ = sortParam, *raw.SortTemplate, t.Type
+	}
+	if err := f.Err(); err != nil {
+		return nil, err
+	}
+	if unitErr != nil {
+		return nil, unitErr
+	}
+	return q, nil
+}
+
+type fieldProblem struct{ msg string }
+
+func (e *fieldProblem) Error() string { return e.msg }
+
+// parseFilterQuantity parses one number filter value against template t.
+func parseFilterQuantity(key, s string, t TemplateInfo) (*Quantity, error) {
+	val, _, unit, err := units.ParseQuantity(s)
+	if err != nil {
+		if errors.Is(err, units.ErrInvalidNumber) {
+			return nil, &fieldProblem{"not a number with an optional unit"}
+		}
+		return nil, domain.MapUnitsError(err)
+	}
+	switch {
+	case t.Unit != "" && unit == "":
+		return nil, &fieldProblem{"a unit of the same category as " + t.Unit + " is required"}
+	case t.Unit == "" && unit != "":
+		return nil, &fieldProblem{"this parameter has no unit; the value must not carry one"}
+	case t.Unit != "" && !units.Compatible(t.Unit, unit):
+		return nil, apierr.IncompatibleUnit(fmt.Sprintf("%s: unit %s is not of the same category as %s", key, unit, t.Unit))
+	}
+	return &Quantity{Val: val, Unit: unit}, nil
+}
+
+// NeedsEffective reports whether answering the query needs the effective
+// parameters of every candidate (param filters, param sort, missingParameters
+// filter). Otherwise only the returned page needs them.
+func (q *Query) NeedsEffective() bool {
+	return len(q.Filters) > 0 || q.MissingParameters != nil || q.Sorter.kind == sortParam
+}
+
+// Candidate is a part with its computed parameters, input of Select.
+type Candidate struct {
+	Part    *Part
+	Eff     []EffectiveParameter
+	Missing []MissingParameter
+}
+
+func effOf(c Candidate, id bson.ObjectID) (EffectiveParameter, bool) {
+	h := id.Hex()
+	for _, e := range c.Eff {
+		if e.TemplateID == h {
+			return e, true
+		}
+	}
+	return EffectiveParameter{}, false
+}
+
+// matches reports whether the effective value e satisfies the filter. Stored
+// values that cannot be compared never match.
+func (fl *Filter) matches(e EffectiveParameter) bool {
+	if fl.Type != domain.TypeNumber {
+		return fl.Str != nil && e.Value == *fl.Str
+	}
+	val, err := units.ParseNumber(e.Value)
+	if err != nil {
+		return false
+	}
+	unit := ""
+	if e.Unit != nil {
+		unit = *e.Unit
+	}
+	cmp := func(b *Quantity) (int, bool) {
+		c, err := units.Compare(val, unit, b.Val, b.Unit)
+		return c, err == nil
+	}
+	if fl.Eq != nil {
+		if c, ok := cmp(fl.Eq); !ok || c != 0 {
+			return false
+		}
+	}
+	if fl.Min != nil {
+		if c, ok := cmp(fl.Min); !ok || c < 0 {
+			return false
+		}
+	}
+	if fl.Max != nil {
+		if c, ok := cmp(fl.Max); !ok || c > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// sortKey is the position of an item in the final order: the sort value
+// (missing sorts last) and the id as tie-breaker.
+type sortKey struct {
+	missing bool
+	num     *big.Rat
+	str     string
+	id      string
+}
+
+// keyOf computes the sort key of c. Names sort by a stable case fold of the
+// whole name; param sorts use the effective value: numbers by their exact
+// value converted to the base unit, everything else by its string.
+func (s Sorter) keyOf(c Candidate) sortKey {
+	k := sortKey{id: c.Part.ID.Hex()}
+	switch s.kind {
+	case sortName:
+		k.str = strings.ToLower(c.Part.Name)
+	case sortUpdated:
+		k.num = new(big.Rat).SetInt64(c.Part.UpdatedAt.UnixMilli())
+	case sortParam:
+		e, ok := effOf(c, s.template)
+		if !ok {
+			k.missing = true
+			break
+		}
+		if !s.numeric() {
+			k.str = e.Value
+			break
+		}
+		v, err := units.ParseNumber(e.Value)
+		if err == nil && e.Unit != nil {
+			v, err = units.ToBase(v, *e.Unit)
+		}
+		if err != nil {
+			k.missing = true
+			break
+		}
+		k.num = v
+	}
+	return k
+}
+
+// compare orders two keys: values (descending for -updatedAt), values that
+// are missing last, then id ascending.
+func (s Sorter) compare(a, b sortKey) int {
+	if a.missing != b.missing {
+		if a.missing {
+			return 1
+		}
+		return -1
+	}
+	if !a.missing {
+		var c int
+		if s.numeric() {
+			c = a.num.Cmp(b.num)
+		} else {
+			c = strings.Compare(a.str, b.str)
+		}
+		if s.kind == sortUpdated {
+			c = -c
+		}
+		if c != 0 {
+			return c
+		}
+	}
+	return strings.Compare(a.id, b.id)
+}
+
+// cursor is the content of an opaque page cursor: the sort it belongs to and
+// the key of the last item of the previous page.
+type cursor struct {
+	Sort    string `json:"s"`
+	Missing bool   `json:"m,omitempty"`
+	Key     string `json:"k"`
+	ID      string `json:"id"`
+}
+
+func (s Sorter) encode(k sortKey) (string, error) {
+	c := cursor{Sort: s.raw, Missing: k.missing, ID: k.id, Key: k.str}
+	if k.num != nil {
+		c.Key = k.num.RatString()
+	}
+	return pagination.EncodeCursor(c)
+}
+
+func (s Sorter) decode(raw string) (sortKey, error) {
+	var c cursor
+	if err := pagination.DecodeCursor(raw, &c); err != nil {
+		return sortKey{}, err
+	}
+	bad := apierr.InvalidRequest("invalid cursor", apierr.FieldError{Field: "cursor", Code: "invalid", Message: "malformed cursor"})
+	if c.Sort != s.raw || c.ID == "" {
+		return sortKey{}, bad
+	}
+	k := sortKey{missing: c.Missing, id: c.ID, str: c.Key}
+	if s.numeric() && !c.Missing {
+		r, ok := new(big.Rat).SetString(c.Key)
+		if !ok {
+			return sortKey{}, bad
+		}
+		k.num = r
+		k.str = ""
+	}
+	return k, nil
+}
+
+// Select applies the query's filters to cands, sorts them and returns the
+// page after cursor (empty for the first page) with at most limit items,
+// plus the cursor of the next page (nil at the end). Paging is keyset based:
+// the cursor holds the sort key and id of the last item, so it stays valid
+// when other parts are added or changed between requests. cands must carry
+// their effective parameters when q.NeedsEffective().
+func (q *Query) Select(cands []Candidate, limit int, cur string) ([]Candidate, *string, error) {
+	var after *sortKey
+	if cur != "" {
+		k, err := q.Sorter.decode(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		after = &k
+	}
+	type keyed struct {
+		c Candidate
+		k sortKey
+	}
+	var items []keyed
+candidates:
+	for _, c := range cands {
+		if q.MissingParameters != nil && (len(c.Missing) > 0) != *q.MissingParameters {
+			continue
+		}
+		for i := range q.Filters {
+			e, ok := effOf(c, q.Filters[i].Template)
+			if !ok || !q.Filters[i].matches(e) {
+				continue candidates
+			}
+		}
+		items = append(items, keyed{c, q.Sorter.keyOf(c)})
+	}
+	sort.Slice(items, func(i, j int) bool { return q.Sorter.compare(items[i].k, items[j].k) < 0 })
+	start := 0
+	if after != nil {
+		start = sort.Search(len(items), func(i int) bool { return q.Sorter.compare(items[i].k, *after) > 0 })
+	}
+	end := min(start+limit, len(items))
+	page := make([]Candidate, 0, end-start)
+	for _, it := range items[start:end] {
+		page = append(page, it.c)
+	}
+	if end >= len(items) || end == start {
+		return page, nil, nil
+	}
+	next, err := q.Sorter.encode(items[end-1].k)
+	if err != nil {
+		return nil, nil, err
+	}
+	return page, &next, nil
+}

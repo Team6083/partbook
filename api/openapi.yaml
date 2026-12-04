@@ -39,6 +39,8 @@ tags:
     description: The category tree and the parameter templates bound to categories.
   - name: Parameter templates
     description: Definitions of parameters (type, unit, choices).
+  - name: Parts
+    description: Parts, their parameter values, template/variant relations and search.
 paths:
   /me:
     get:
@@ -275,6 +277,204 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parts:
+    get:
+      tags: [Parts]
+      operationId: listParts
+      summary: Search and filter parts
+      description: |
+        Any authenticated user. Returns full part representations (including `effectiveParameters` and `missingParameters`), sorted as requested, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page).
+
+        Plain filters (`q`, `categoryId`, `status`, `isTemplate`, `variantOf`, `isVirtual`, `isPurchaseable`, `trackingMode`) are applied in the database; the parameter filters, `missingParameters` and the parameter sort are applied afterwards on the effective values (own or inherited from the template part). A part without an effective value never matches a parameter filter. Booleans are `true` or `false` only. A malformed id, a boolean other than `true`/`false` or an unknown enum value is 400 `invalid_request` with field errors. Unknown query parameters are ignored.
+
+        **Parameter filters (dynamic names).** OpenAPI cannot express wildcard parameter names, so the family is described here:
+        - `param.{templateId}=value` equality; `param.{templateId}.min=value` and `param.{templateId}.max=value` an inclusive range (number templates only). `{templateId}` is a 24-character hex id; an unknown template is 400 `invalid_request`.
+        - number templates: `value` is a number with an optional unit as in the number grammar (`12.7 mm`, `1/2 in`, `1 1/4 in`, `1/2"`). When the template has a unit the filter must carry a unit (else 400 `invalid_request`); when it has none the filter must not. An unknown unit is 400 `unknown_unit`, a unit of another category 400 `incompatible_unit`. Comparison is exact with unit conversion: `param.{id}=1/2 in` matches a part whose value is `12.7 mm`.
+        - text, choice and boolean templates: `value` must equal the stored string exactly (`.min` and `.max` are 400).
+
+        **Sort.** `sort=name` (default) orders by name case-insensitively, then id. `sort=-updatedAt` is newest first, then id. `sort=param.{templateId}` orders by the effective value (numbers by exact value converted to the base unit, others by string); parts without a value come last; ties are ordered by id. Paging is keyset based on the last item's sort key and id, so a cursor is only valid with the same `sort`.
+      parameters:
+        - name: q
+          in: query
+          description: Case-insensitive substring of the name.
+          schema: {type: string}
+        - name: categoryId
+          in: query
+          description: Only parts of this category and (unless `includeSubcategories=false`) of its subcategories.
+          schema: {$ref: "#/components/schemas/Id"}
+        - name: includeSubcategories
+          in: query
+          description: Default true.
+          schema: {type: boolean}
+        - name: status
+          in: query
+          description: Default `active`.
+          schema: {type: string, enum: [active, inactive, all], default: active}
+        - name: isTemplate
+          in: query
+          schema: {type: boolean}
+        - name: variantOf
+          in: query
+          description: Only variants of this template part.
+          schema: {$ref: "#/components/schemas/Id"}
+        - name: isVirtual
+          in: query
+          schema: {type: boolean}
+        - name: isPurchaseable
+          in: query
+          schema: {type: boolean}
+        - name: trackingMode
+          in: query
+          schema: {$ref: "#/components/schemas/TrackingMode"}
+        - name: missingParameters
+          in: query
+          description: "`true` only parts with at least one missing required parameter, `false` only parts with none."
+          schema: {type: boolean}
+        - name: sort
+          in: query
+          description: "`name` (default), `-updatedAt` or `param.{templateId}`."
+          schema: {type: string, default: name}
+        - {$ref: "#/components/parameters/Cursor"}
+        - name: limit
+          in: query
+          description: Page size. Default 50, maximum 200 (larger values are clamped); below 1 or non-numeric is 400.
+          schema: {type: integer, minimum: 1, default: 50}
+      responses:
+        "200": {$ref: "#/components/responses/PartList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    post:
+      tags: [Parts]
+      operationId: createPart
+      summary: Create a part
+      description: |
+        Maintainer only. `name` is 1 to 200 characters without leading or trailing whitespace; `categoryId` is required and must exist (400 field error). `unit` is null or a unit of the unit table (400 `unknown_unit`); the canonical symbol is stored. Absent `trackingMode` is `quantity`, absent `isPurchaseable` is true, other absent flags are false; the status is `active`. `parameters` may carry own values: each template must exist (400 field error on `parameters[i].templateId`), be listed once, and the value is checked like PUT (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); templates outside the category's effective set are allowed. A `variantOfId` must name an existing part (else 400 field error) that is a template part of the same category; a template part cannot be a variant (409 `invalid_variant`). Missing required parameters do not block the write. The response is the part with its computed parameters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PartCreate"}
+      responses:
+        "201": {$ref: "#/components/responses/PartCreated"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parts/{id}:
+    get:
+      tags: [Parts]
+      operationId: getPart
+      summary: Get a part
+      description: |
+        Any authenticated user. Includes `effectiveParameters` (the part's own values and, for a variant, the values inherited from its template part; each with its `source` and whether the category requires it) and `missingParameters`.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200": {$ref: "#/components/responses/PartOK"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    patch:
+      tags: [Parts]
+      operationId: updatePart
+      summary: Update a part
+      description: |
+        Maintainer only. `version` is required (409 `version_conflict` otherwise). Only fields present change; `description: null`, `unit: null` and `variantOfId: null` clear them, null is 400 for the other fields. `status` and `parameters` cannot be sent (400): the status changes only through deactivate/activate and parameters through the parameter endpoints. Rules: a variant keeps its template part's category, a part cannot be both a template and a variant, a template part that still has variants cannot set `isTemplate` to false or change category (all 409 `invalid_variant`). Changing `unit` so that the `packUnit` of an existing supplier part becomes incompatible (including setting it to null) is 409 `in_use` with `details.affectedSupplierParts`. A patch that changes nothing writes nothing and returns the current part.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PartPatch"}
+      responses:
+        "200": {$ref: "#/components/responses/PartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parts/{id}/parameters/{templateId}:
+    put:
+      tags: [Parts]
+      operationId: setPartParameter
+      summary: Set the part's own value for a parameter template
+      description: |
+        Maintainer only. Sets or replaces the part's own value; `version` is the part's version. The template must exist (400 field error `templateId`) and the value is checked against it: number values follow the number grammar and carry a unit of the template's category when the template has one (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); text is 1 to 200 characters; choice is one of the choices; boolean is `true` or `false`. The canonical unit symbol is stored. Templates outside the category's effective set are allowed. One audit event (objectType part, action update) records `changes.parameters` {before, after} (arrays sorted by templateId); setting an identical value writes nothing. Responds with the part.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {$ref: "#/components/parameters/TemplateId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ParameterPut"}
+      responses:
+        "200": {$ref: "#/components/responses/PartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    delete:
+      tags: [Parts]
+      operationId: deletePartParameter
+      summary: Clear the part's own value for a parameter template
+      description: |
+        Maintainer only. `?version=` is the part's version (required). Removes the part's own value; a variant then uses its template part's value. A value that is not set is 404 `not_found`. Responds with the part.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {$ref: "#/components/parameters/TemplateId"}
+        - name: version
+          in: query
+          required: true
+          description: The part's current version.
+          schema: {type: integer, minimum: 1}
+      responses:
+        "200": {$ref: "#/components/responses/PartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parts/{id}/variants:
+    get:
+      tags: [Parts]
+      operationId: listPartVariants
+      summary: Variants of a template part
+      description: |
+        Any authenticated user. The parts whose `variantOfId` is this part, ordered by name (case-insensitive) then id, as full part representations, in cursor pages (`limit` default 50, maximum 200). `status` filters like GET /parts (default `active`). A part that is not a template simply has none.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: status
+          in: query
+          schema: {type: string, enum: [active, inactive, all], default: active}
+        - {$ref: "#/components/parameters/Cursor"}
+        - name: limit
+          in: query
+          description: Page size. Default 50, maximum 200 (larger values are clamped); below 1 or non-numeric is 400.
+          schema: {type: integer, minimum: 1, default: 50}
+      responses:
+        "200": {$ref: "#/components/responses/PartList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
 components:
   securitySchemes:
     bearerAuth:
@@ -300,6 +500,12 @@ components:
       required: true
       schema: {type: string, const: nosniff}
   parameters:
+    TemplateId:
+      name: templateId
+      in: path
+      required: true
+      description: Id of a parameter template (24 hex characters).
+      schema: {$ref: "#/components/schemas/Id"}
     Id:
       name: id
       in: path
@@ -551,6 +757,141 @@ components:
         items:
           type: array
           items: {$ref: "#/components/schemas/EffectiveParameter"}
+    TrackingMode:
+      type: string
+      enum: [serialized, quantity, packaged]
+    PartStatus:
+      type: string
+      enum: [active, inactive]
+    PartParameter:
+      type: object
+      description: An own parameter value of a part, as stored.
+      required: [templateId, value, unit]
+      additionalProperties: false
+      properties:
+        templateId: {$ref: "#/components/schemas/Id"}
+        value: {type: string, description: The value as entered (exact number string, text, choice or boolean).}
+        unit: {type: [string, "null"], description: Canonical unit symbol for numbers of a template with a unit; null otherwise.}
+    ParameterValueInput:
+      type: object
+      required: [templateId, value]
+      additionalProperties: false
+      properties:
+        templateId: {$ref: "#/components/schemas/Id"}
+        value: {type: string}
+        unit: {type: [string, "null"], description: Symbol or alias; required for numbers of a template with a unit, not allowed otherwise.}
+    PartEffectiveParameter:
+      type: object
+      required: [templateId, value, unit, source, required]
+      additionalProperties: false
+      properties:
+        templateId: {$ref: "#/components/schemas/Id"}
+        value: {type: string}
+        unit: {type: [string, "null"]}
+        source:
+          type: string
+          enum: [own, template]
+          description: "`own` is the part's own value (it wins); `template` is inherited from the template part of a variant."
+        required: {type: boolean, description: True when the category's effective templates require it; templates outside that set are never required.}
+    MissingParameter:
+      type: object
+      required: [templateId]
+      additionalProperties: false
+      properties:
+        templateId: {$ref: "#/components/schemas/Id"}
+    Part:
+      type: object
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, description, categoryId, unit, trackingMode, isTemplate, variantOfId, isVirtual, isPurchaseable, isAssembly, status, parameters, effectiveParameters, missingParameters]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/Actor"}
+        updatedBy: {$ref: "#/components/schemas/Actor"}
+        name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, maxLength: 2000}
+        categoryId: {$ref: "#/components/schemas/Id"}
+        unit: {type: [string, "null"], description: Canonical unit symbol of the stock unit; null counts in pieces.}
+        trackingMode: {$ref: "#/components/schemas/TrackingMode"}
+        isTemplate: {type: boolean}
+        variantOfId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+          description: The template part this part is a variant of.
+        isVirtual: {type: boolean}
+        isPurchaseable: {type: boolean}
+        isAssembly: {type: boolean}
+        status: {$ref: "#/components/schemas/PartStatus"}
+        parameters:
+          type: array
+          description: The part's own values only, sorted by templateId.
+          items: {$ref: "#/components/schemas/PartParameter"}
+        effectiveParameters:
+          type: array
+          description: One entry per template with an effective value. Category templates first in catalog order, then the others by templateId.
+          items: {$ref: "#/components/schemas/PartEffectiveParameter"}
+        missingParameters:
+          type: array
+          description: Required category templates without an effective value. They never block writes.
+          items: {$ref: "#/components/schemas/MissingParameter"}
+    PartList:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Part"}
+        nextCursor:
+          type: [string, "null"]
+          description: Cursor of the next page; null on the last page.
+    PartCreate:
+      type: object
+      required: [name, categoryId]
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200, description: No leading or trailing whitespace.}
+        description: {type: string, maxLength: 2000}
+        categoryId: {$ref: "#/components/schemas/Id"}
+        unit: {type: [string, "null"], description: Symbol or alias from the unit table; null counts in pieces.}
+        trackingMode: {$ref: "#/components/schemas/TrackingMode"}
+        isTemplate: {type: boolean, default: false}
+        variantOfId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        isVirtual: {type: boolean, default: false}
+        isPurchaseable: {type: boolean, default: true}
+        isAssembly: {type: boolean, default: false}
+        parameters:
+          type: [array, "null"]
+          description: Own parameter values; each template at most once.
+          items: {$ref: "#/components/schemas/ParameterValueInput"}
+    PartPatch:
+      type: object
+      required: [version]
+      additionalProperties: false
+      description: "`status` and `parameters` are not accepted."
+      properties:
+        version: {type: integer, minimum: 1}
+        name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
+        categoryId: {$ref: "#/components/schemas/Id"}
+        unit: {type: [string, "null"], description: null counts in pieces.}
+        trackingMode: {$ref: "#/components/schemas/TrackingMode"}
+        isTemplate: {type: boolean}
+        variantOfId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        isVirtual: {type: boolean}
+        isPurchaseable: {type: boolean}
+        isAssembly: {type: boolean}
+    ParameterPut:
+      type: object
+      required: [version, value]
+      additionalProperties: false
+      properties:
+        version: {type: integer, minimum: 1, description: The part's version.}
+        value: {type: string}
+        unit: {type: [string, "null"], description: Required for numbers of a template with a unit, not allowed otherwise.}
     Error:
       type: object
       required: [error]
@@ -595,7 +936,7 @@ components:
                 invalid fields (every problem at once); `duplicate` also lists the conflicting
                 fields there. For `version_conflict`, `version` is the current version. For
                 `in_use` on a parameter template, `affectedParts` is the number of parts whose
-                values the change would invalidate. Always present, possibly empty.
+                values the change would invalidate; on a part, `affectedSupplierParts` is the number of supplier parts whose `packUnit` a unit change would make incompatible. Always present, possibly empty.
               additionalProperties: true
               properties:
                 fields:
@@ -603,6 +944,7 @@ components:
                   items: {$ref: "#/components/schemas/FieldError"}
                 version: {type: integer}
                 affectedParts: {type: integer}
+                affectedSupplierParts: {type: integer}
     FieldError:
       type: object
       required: [field, code, message]
@@ -671,6 +1013,24 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/ParameterTemplateDetail"}
+    PartList:
+      description: A page of parts.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/PartList"}
+    PartOK:
+      description: The part.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Part"}
+    PartCreated:
+      description: The created part.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Part"}
     Unauthenticated:
       description: 401 `unauthenticated`. The token is missing, invalid or expired.
       headers:

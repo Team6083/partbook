@@ -14,6 +14,7 @@ import (
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/config"
 	"github.com/team6083/partbook/internal/ops"
+	"github.com/team6083/partbook/internal/parts"
 	"github.com/team6083/partbook/internal/store"
 )
 
@@ -71,7 +72,7 @@ func Serve(ctx context.Context, cfg config.Config, o ServeOptions) error {
 	authn := auth.New(verifier, auth.RoleConfig{
 		Allowed: cfg.AllowedRoles, Maintainer: cfg.MaintainerRoles, Admin: cfg.AdminRoles,
 	})
-	apiSrv := newServer(api.NewHandler(authn, api.Deps{Catalog: catalog.New(st)}, api.Options{
+	apiSrv := newServer(api.NewHandler(authn, api.Deps{Catalog: catalog.New(st), Parts: parts.New(st)}, api.Options{
 		Version: o.Build.Version, Commit: o.Build.Commit, CORSOrigins: cfg.CORSAllowedOrigins,
 		Logger: logger, Observe: opsState.Observe,
 	}), logger)

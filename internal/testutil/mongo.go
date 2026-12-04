@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/team6083/partbook/internal/store"
 	"github.com/testcontainers/testcontainers-go"
 	tcmongo "github.com/testcontainers/testcontainers-go/modules/mongodb"
@@ -48,7 +49,14 @@ func Main(m *testing.M) int {
 		baseURI = uri
 		return m.Run()
 	}
-	ctr, err := tcmongo.Run(ctx, Image, tcmongo.WithReplicaSet("rs0"))
+	ctr, err := tcmongo.Run(ctx, Image, tcmongo.WithReplicaSet("rs0"),
+		// Every test creates a database (8 collections, ~25 index files). With
+		// Docker's default soft limit of 1024 open files, WiredTiger panics
+		// ("Too many open files") after a few dozen tests. MongoDB recommends
+		// at least 64000.
+		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+			hc.Ulimits = append(hc.Ulimits, &container.Ulimit{Name: "nofile", Soft: 64000, Hard: 64000})
+		}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testutil: start mongodb container:", err)
 		if ctr != nil {

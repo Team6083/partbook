@@ -1,0 +1,125 @@
+package parts
+
+import (
+	"reflect"
+	"testing"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+func sp(s string) *string { return &s }
+
+func oid() bson.ObjectID { return bson.NewObjectID() }
+
+func ids(eff []EffectiveParameter) []string {
+	out := []string{}
+	for _, e := range eff {
+		out = append(out, e.TemplateID+":"+e.Source)
+	}
+	return out
+}
+
+func TestEffectiveOwnTemplateAndOutOfCategory(t *testing.T) {
+	cat := oid()
+	length, width, color, stray1, stray2 := oid(), oid(), oid(), oid(), oid()
+	if stray1.Hex() > stray2.Hex() {
+		stray1, stray2 = stray2, stray1
+	}
+	env := &Env{
+		Category:      map[bson.ObjectID][]CategoryTemplate{cat: {{length, true}, {width, false}, {color, false}}},
+		TemplateParts: map[bson.ObjectID][]Parameter{}}
+	tmplPart := oid()
+	env.TemplateParts[tmplPart] = []Parameter{
+		{TemplateID: length, Value: "10", Unit: sp("mm")},
+		{TemplateID: width, Value: "5", Unit: sp("mm")},
+		{TemplateID: stray2, Value: "inherited stray"},
+	}
+	p := &Part{CategoryID: cat, VariantOfID: &tmplPart, Parameters: []Parameter{
+		{TemplateID: stray1, Value: "own stray"},
+		{TemplateID: width, Value: "6", Unit: sp("mm")}, // own wins over the template's 5
+	}}
+	eff, missing := Effective(p, env)
+	want := []EffectiveParameter{
+		{TemplateID: length.Hex(), Value: "10", Unit: sp("mm"), Source: SourceTemplate, Required: true},
+		{TemplateID: width.Hex(), Value: "6", Unit: sp("mm"), Source: SourceOwn, Required: false},
+		// color has no value anywhere: absent. Then values outside the category by id.
+		{TemplateID: stray1.Hex(), Value: "own stray", Source: SourceOwn},
+		{TemplateID: stray2.Hex(), Value: "inherited stray", Source: SourceTemplate},
+	}
+	if !reflect.DeepEqual(eff, want) {
+		t.Errorf("effective:\n got %v\nwant %v", ids(eff), ids(want))
+	}
+	if len(missing) != 0 {
+		t.Errorf("missing = %v", missing)
+	}
+}
+
+func TestEffectiveMissingRequired(t *testing.T) {
+	cat := oid()
+	a, b, c := oid(), oid(), oid()
+	env := &Env{
+		Category:      map[bson.ObjectID][]CategoryTemplate{cat: {{a, true}, {b, true}, {c, false}}},
+		TemplateParts: map[bson.ObjectID][]Parameter{},
+	}
+	p := &Part{CategoryID: cat, Parameters: []Parameter{{TemplateID: b, Value: "x"}}}
+	eff, missing := Effective(p, env)
+	if len(eff) != 1 || eff[0].TemplateID != b.Hex() || !eff[0].Required {
+		t.Errorf("eff = %v", eff)
+	}
+	if !reflect.DeepEqual(missing, []MissingParameter{{TemplateID: a.Hex()}}) {
+		t.Errorf("missing = %v (optional c must not be listed)", missing)
+	}
+}
+
+func TestEffectiveVariantWithoutTemplateValue(t *testing.T) {
+	cat := oid()
+	a := oid()
+	tmplPart := oid()
+	env := &Env{
+		Category:      map[bson.ObjectID][]CategoryTemplate{cat: {{a, true}}},
+		TemplateParts: map[bson.ObjectID][]Parameter{tmplPart: nil},
+	}
+	p := &Part{CategoryID: cat, VariantOfID: &tmplPart}
+	eff, missing := Effective(p, env)
+	if len(eff) != 0 || len(missing) != 1 {
+		t.Errorf("eff=%v missing=%v", eff, missing)
+	}
+	// Both lists are non-nil so they serialize as [].
+	if eff == nil || missing == nil {
+		t.Error("nil slices")
+	}
+	// Unknown category (no templates) and no values: empty lists.
+	eff, missing = Effective(&Part{CategoryID: oid()}, env)
+	if len(eff) != 0 || len(missing) != 0 || eff == nil || missing == nil {
+		t.Errorf("eff=%v missing=%v", eff, missing)
+	}
+}
+
+func TestCheckVariant(t *testing.T) {
+	cat, other := oid(), oid()
+	tmpl := &Part{CategoryID: cat, IsTemplate: true}
+	tmpl.ID = oid()
+	notTmpl := &Part{CategoryID: cat}
+	notTmpl.ID = oid()
+	self := oid()
+	cases := []struct {
+		name string
+		p    *Part
+		tmpl *Part
+		ok   bool
+	}{
+		{"no link", &Part{CategoryID: cat}, nil, true},
+		{"valid", &Part{CategoryID: cat, VariantOfID: &tmpl.ID}, tmpl, true},
+		{"template and variant", &Part{CategoryID: cat, IsTemplate: true, VariantOfID: &tmpl.ID}, tmpl, false},
+		{"target not a template", &Part{CategoryID: cat, VariantOfID: &notTmpl.ID}, notTmpl, false},
+		{"other category", &Part{CategoryID: other, VariantOfID: &tmpl.ID}, tmpl, false},
+		{"self", &Part{CategoryID: cat, VariantOfID: &self}, tmpl, false},
+	}
+	cases[5].p.ID = self
+	for _, c := range cases {
+		err := checkVariant(c.p, c.tmpl)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", c.name, err)
+		}
+	}
+}

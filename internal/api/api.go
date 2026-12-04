@@ -7,6 +7,7 @@ import (
 	"github.com/team6083/partbook/internal/auth"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/httpx"
+	"github.com/team6083/partbook/internal/parts"
 )
 
 // Deps are the collaborators the handlers need. Later phases add services
@@ -14,6 +15,7 @@ import (
 // them until a request arrives).
 type Deps struct {
 	Catalog *catalog.Service
+	Parts   *parts.Service
 }
 
 // Routes is the route table of the API. Every route must also be described
@@ -23,7 +25,8 @@ func Routes(d Deps) []Route {
 		{Method: http.MethodGet, Path: "/me", Access: auth.User, Handler: getMe},
 		{Method: http.MethodGet, Path: "/units", Access: auth.User, Handler: listUnits},
 	}
-	return append(routes, (&catalogHandlers{svc: d.Catalog}).routes()...)
+	routes = append(routes, (&catalogHandlers{svc: d.Catalog}).routes()...)
+	return append(routes, (&partHandlers{svc: d.Parts}).routes()...)
 }
 
 // Options configure the HTTP handler.
