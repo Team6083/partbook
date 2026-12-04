@@ -29,6 +29,7 @@ You need Docker with the Compose plugin.
 
 ```sh
 cd examples
+cp .env.example .env    # then edit .env
 docker compose up --build
 ```
 
@@ -38,10 +39,13 @@ This starts a single-node MongoDB replica set, runs `partbook migrate` once
 - API: <http://localhost:8080/api/v1>
 - Ops: <http://localhost:9090/readyz>
 
-`examples/partbook.env` holds the configuration. Its `OIDC_ISSUER` is a
+`examples/.env` (gitignored) holds the configuration and the host ports
+(`PARTBOOK_API_PORT`, `PARTBOOK_OPS_PORT`). Its `OIDC_ISSUER` is a
 placeholder: point it at your identity provider (see
 [docs/keycloak.md](docs/keycloak.md)) before expecting authenticated requests
-to succeed. Without a reachable issuer the server still starts, but every
+to succeed. Other local changes to the stack go in
+`examples/docker-compose.override.yml` (gitignored), which Compose merges
+automatically. Without a reachable issuer the server still starts, but every
 authenticated call answers 503 `upstream_unavailable`.
 
 Every setting is documented in [docs/configuration.md](docs/configuration.md);

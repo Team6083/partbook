@@ -1,2 +1,6 @@
 # Design docs are kept out of git
 /docs/design/
+
+# Local configuration
+.env
+docker-compose.override.yml

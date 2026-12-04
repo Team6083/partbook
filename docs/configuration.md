@@ -1,8 +1,8 @@
 # Configuration
 
 partbook is configured only through environment variables. [`.env.example`](../.env.example)
-lists every variable with its default; `examples/partbook.env` is a minimal
-working set for the Compose example.
+lists every variable with its default; `examples/.env.example` is a minimal
+working set for the Compose example (copy it to `examples/.env`).
 
 The `serve` and `migrate` subcommands read the same configuration and validate
 all of it, so `migrate` needs the same variables as `serve` (in practice it
