@@ -1,0 +1,116 @@
+name: Release image
+
+# main pushes publish ghcr.io/team6083/partbook:main and :sha-<7>.
+# Publishing a GitHub Release with a vX.Y.Z tag publishes :X.Y.Z, :X.Y and
+# :latest (pre-releases such as v1.2.3-rc.1 only get the full version).
+# Image tags have no leading "v". Releases are created by people, never here.
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/team6083/partbook
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      # Needed only for keyless signing when ENABLE_SIGNING is on.
+      id-token: write
+    steps:
+      - name: Validate release tag (strict semver)
+        id: semver
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # vMAJOR.MINOR.PATCH[-PRERELEASE]: no leading zeros, no build metadata.
+          num='(0|[1-9][0-9]*)'
+          ident='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          re="^v${num}\.${num}\.${num}(-${ident}(\.${ident})*)?$"
+          if ! [[ "$TAG" =~ $re ]]; then
+            echo "::error::Release tag '$TAG' is not strict semver (expected vX.Y.Z or vX.Y.Z-rc.N, no build metadata)"
+            exit 1
+          fi
+          version="${TAG#v}"
+          core="${version%%-*}"
+          {
+            echo "version=$version"
+            echo "minor=${core%.*}"
+            if [[ "$version" == *-* ]]; then echo "prerelease=true"; else echo "prerelease=false"; fi
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7.0.1
+
+      - name: Compute tags
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          VERSION: ${{ steps.semver.outputs.version }}
+          MINOR: ${{ steps.semver.outputs.minor }}
+          PRERELEASE: ${{ steps.semver.outputs.prerelease }}
+        run: |
+          short="${SHA:0:7}"
+          {
+            echo "tags<<EOF"
+            if [ "$EVENT" = "release" ]; then
+              echo "${IMAGE}:${VERSION}"
+              if [ "$PRERELEASE" = "false" ]; then
+                echo "${IMAGE}:${MINOR}"
+                echo "${IMAGE}:latest"
+              fi
+            else
+              echo "${IMAGE}:main"
+              echo "${IMAGE}:sha-${short}"
+            fi
+            echo "EOF"
+            if [ "$EVENT" = "release" ]; then echo "version=${VERSION}"; else echo "version=main-${short}"; fi
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          # SBOM only when signing/supply-chain artifacts are enabled.
+          sbom: ${{ vars.ENABLE_SIGNING == 'true' }}
+
+      - name: Install cosign
+        if: vars.ENABLE_SIGNING == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign image (keyless)
+        if: vars.ENABLE_SIGNING == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"

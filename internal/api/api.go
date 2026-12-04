@@ -1,0 +1,44 @@
+package api
+
+import (
+	"log/slog"
+	"net/http"
+
+	"github.com/team6083/partbook/internal/auth"
+	"github.com/team6083/partbook/internal/httpx"
+)
+
+// Deps are the collaborators the handlers need. Later phases add the store
+// here.
+type Deps struct{}
+
+// Routes is the route table of the API. Every route must also be described
+// in api/openapi.yaml; TestRoutesMatchOpenAPI enforces both directions.
+func Routes(d Deps) []Route {
+	return []Route{
+		{Method: http.MethodGet, Path: "/me", Access: auth.User, Handler: getMe},
+	}
+}
+
+// Options configure the HTTP handler.
+type Options struct {
+	Version, Commit string
+	CORSOrigins     []string
+	Logger          *slog.Logger
+	// Observe receives one Observation per finished request (metrics).
+	Observe func(httpx.Observation)
+}
+
+// NewHandler builds the complete API handler: middleware stack around the
+// route table. a authenticates and authorizes each route.
+func NewHandler(a *auth.Authenticator, d Deps, o Options) http.Handler {
+	mux := Mount(Routes(d), func(l auth.Level, h http.Handler) http.Handler { return a.Protect(l, h) })
+	return httpx.Chain(mux,
+		httpx.RequestID(),
+		httpx.VersionHeaders(o.Version, o.Commit),
+		httpx.Instrument(httpx.InstrumentOptions{Logger: o.Logger, Observe: o.Observe}),
+		httpx.Recover(),
+		httpx.CORS(o.CORSOrigins),
+		httpx.MaxBody(httpx.MaxBodyBytes),
+	)
+}

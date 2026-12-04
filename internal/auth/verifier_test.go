@@ -1,0 +1,385 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+const (
+	testAudience = "partbook-api"
+	testKid      = "key-1"
+)
+
+var (
+	keyOnce sync.Once
+	keys    []*rsa.PrivateKey
+)
+
+func testKey(t testing.TB, i int) *rsa.PrivateKey {
+	t.Helper()
+	keyOnce.Do(func() {
+		for range 3 {
+			k, err := rsa.GenerateKey(rand.Reader, 2048)
+			if err != nil {
+				panic(err)
+			}
+			keys = append(keys, k)
+		}
+	})
+	return keys[i]
+}
+
+func jwkFor(kid, use, alg string, k *rsa.PrivateKey) map[string]string {
+	m := map[string]string{
+		"kty": "RSA", "kid": kid,
+		"n": base64.RawURLEncoding.EncodeToString(k.N.Bytes()),
+		"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(k.E)).Bytes()),
+	}
+	if use != "" {
+		m["use"] = use
+	}
+	if alg != "" {
+		m["alg"] = alg
+	}
+	return m
+}
+
+// fakeIdP serves discovery and JWKS and counts requests.
+type fakeIdP struct {
+	srv           *httptest.Server
+	mu            sync.Mutex
+	jwks          []map[string]string
+	issuerInDoc   string
+	failDiscovery atomic.Bool
+	discoveryHits atomic.Int32
+	jwksHits      atomic.Int32
+}
+
+func newFakeIdP(t *testing.T) *fakeIdP {
+	t.Helper()
+	f := &fakeIdP{jwks: []map[string]string{jwkFor(testKid, "sig", "RS256", testKey(t, 0))}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/realms/test/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		f.discoveryHits.Add(1)
+		if f.failDiscovery.Load() {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		issuer := f.issuerInDoc
+		if issuer == "" {
+			issuer = f.issuer()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": f.srv.URL + "/jwks"})
+	})
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
+		f.jwksHits.Add(1)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": f.jwks})
+	})
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeIdP) issuer() string { return f.srv.URL + "/realms/test" }
+
+func (f *fakeIdP) setJWKS(keys ...map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jwks = keys
+}
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *clock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+func newClock() *clock { return &clock{t: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)} }
+
+func newVerifier(f *fakeIdP, c *clock) *Verifier {
+	return NewVerifier(VerifierConfig{
+		Issuer: f.issuer(), Audience: testAudience, ClockSkew: time.Minute,
+		HTTPClient: f.srv.Client(), Now: c.Now,
+	})
+}
+
+// claimsFor returns a valid access token payload.
+func claimsFor(f *fakeIdP, c *clock) jwt.MapClaims {
+	now := c.Now()
+	return jwt.MapClaims{
+		"iss": f.issuer(), "aud": []string{"account", testAudience}, "sub": "user-1",
+		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "typ": "Bearer",
+		"name": "Ada Lovelace", "preferred_username": "ada",
+		"realm_access":    map[string]any{"roles": []string{"staff"}},
+		"resource_access": map[string]any{testAudience: map[string]any{"roles": []string{"maintainer"}}},
+	}
+}
+
+func sign(t *testing.T, method jwt.SigningMethod, key any, kid string, claims jwt.MapClaims) string {
+	t.Helper()
+	tok := jwt.NewWithClaims(method, claims)
+	if kid != "" {
+		tok.Header["kid"] = kid
+	}
+	s, err := tok.SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestVerify(t *testing.T) {
+	type tc struct {
+		name    string
+		mutate  func(c jwt.MapClaims)
+		token   func(t *testing.T, base jwt.MapClaims) string // overrides default signing
+		wantErr error
+		check   func(t *testing.T, p *Principal)
+	}
+	rs := func(t *testing.T, claims jwt.MapClaims) string {
+		return sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claims)
+	}
+	tests := []tc{
+		{name: "good token", check: func(t *testing.T, p *Principal) {
+			if p.Sub != "user-1" || p.Name != "Ada Lovelace" {
+				t.Errorf("principal %+v", p)
+			}
+			if len(p.Roles.Realm) != 1 || p.Roles.Realm[0] != "staff" || p.Roles.Client[testAudience][0] != "maintainer" {
+				t.Errorf("roles %+v", p.Roles)
+			}
+		}},
+		{name: "name falls back to preferred_username", mutate: func(c jwt.MapClaims) { delete(c, "name") },
+			check: func(t *testing.T, p *Principal) {
+				if p.Name != "ada" {
+					t.Errorf("name %q", p.Name)
+				}
+			}},
+		{name: "name falls back to sub", mutate: func(c jwt.MapClaims) { delete(c, "name"); delete(c, "preferred_username") },
+			check: func(t *testing.T, p *Principal) {
+				if p.Name != "user-1" {
+					t.Errorf("name %q", p.Name)
+				}
+			}},
+		{name: "aud as plain string", mutate: func(c jwt.MapClaims) { c["aud"] = testAudience }},
+		{name: "bad signature", token: func(t *testing.T, c jwt.MapClaims) string {
+			return sign(t, jwt.SigningMethodRS256, testKey(t, 1), testKid, c) // signed by another key, same kid
+		}, wantErr: ErrInvalidToken},
+		{name: "HS256 with public modulus as secret", token: func(t *testing.T, c jwt.MapClaims) string {
+			return sign(t, jwt.SigningMethodHS256, testKey(t, 0).N.Bytes(), testKid, c)
+		}, wantErr: ErrInvalidToken},
+		{name: "alg none", token: func(t *testing.T, c jwt.MapClaims) string {
+			return sign(t, jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, testKid, c)
+		}, wantErr: ErrInvalidToken},
+		{name: "RS384 not allowed", token: func(t *testing.T, c jwt.MapClaims) string {
+			return sign(t, jwt.SigningMethodRS384, testKey(t, 0), testKid, c)
+		}, wantErr: ErrInvalidToken},
+		{name: "wrong issuer", mutate: func(c jwt.MapClaims) { c["iss"] = "https://evil.example.com/realms/test" }, wantErr: ErrInvalidToken},
+		{name: "missing issuer", mutate: func(c jwt.MapClaims) { delete(c, "iss") }, wantErr: ErrInvalidToken},
+		{name: "wrong audience", mutate: func(c jwt.MapClaims) { c["aud"] = []string{"account"} }, wantErr: ErrInvalidToken},
+		{name: "missing audience", mutate: func(c jwt.MapClaims) { delete(c, "aud") }, wantErr: ErrInvalidToken},
+		{name: "expired beyond skew", mutate: func(c jwt.MapClaims) { c["exp"] = time.Date(2026, 12, 4, 11, 58, 0, 0, time.UTC).Unix() }, wantErr: ErrInvalidToken},
+		{name: "expired within skew", mutate: func(c jwt.MapClaims) { c["exp"] = time.Date(2026, 12, 4, 11, 59, 30, 0, time.UTC).Unix() }},
+		{name: "missing exp", mutate: func(c jwt.MapClaims) { delete(c, "exp") }, wantErr: ErrInvalidToken},
+		{name: "nbf in future beyond skew", mutate: func(c jwt.MapClaims) { c["nbf"] = time.Date(2026, 12, 4, 12, 2, 0, 0, time.UTC).Unix() }, wantErr: ErrInvalidToken},
+		{name: "nbf in future within skew", mutate: func(c jwt.MapClaims) { c["nbf"] = time.Date(2026, 12, 4, 12, 0, 30, 0, time.UTC).Unix() }},
+		{name: "missing sub", mutate: func(c jwt.MapClaims) { delete(c, "sub") }, wantErr: ErrInvalidToken},
+		{name: "empty sub", mutate: func(c jwt.MapClaims) { c["sub"] = "" }, wantErr: ErrInvalidToken},
+		{name: "typ ID", mutate: func(c jwt.MapClaims) { c["typ"] = "ID" }, wantErr: ErrInvalidToken},
+		{name: "typ Refresh", mutate: func(c jwt.MapClaims) { c["typ"] = "Refresh" }, wantErr: ErrInvalidToken},
+		{name: "typ Offline", mutate: func(c jwt.MapClaims) { c["typ"] = "Offline" }, wantErr: ErrInvalidToken},
+		{name: "typ missing", mutate: func(c jwt.MapClaims) { delete(c, "typ") }, wantErr: ErrInvalidToken},
+		{name: "unknown kid", token: func(t *testing.T, c jwt.MapClaims) string {
+			return sign(t, jwt.SigningMethodRS256, testKey(t, 0), "nope", c)
+		}, wantErr: ErrInvalidToken},
+		{name: "no kid", token: func(t *testing.T, c jwt.MapClaims) string {
+			return sign(t, jwt.SigningMethodRS256, testKey(t, 0), "", c)
+		}, wantErr: ErrInvalidToken},
+		{name: "garbage", token: func(t *testing.T, c jwt.MapClaims) string { return "not.a.jwt" }, wantErr: ErrInvalidToken},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, c := newFakeIdP(t), newClock()
+			v := newVerifier(f, c)
+			claims := claimsFor(f, c)
+			if tt.mutate != nil {
+				tt.mutate(claims)
+			}
+			raw := rs(t, claims)
+			if tt.token != nil {
+				raw = tt.token(t, claims)
+			}
+			p, err := v.Verify(context.Background(), raw)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tt.check != nil {
+				tt.check(t, p)
+			}
+		})
+	}
+}
+
+func TestJWKFiltering(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	f.setJWKS(
+		jwkFor("sig-kid", "sig", "", testKey(t, 0)),
+		jwkFor("nouse-kid", "", "", testKey(t, 1)),
+		jwkFor("enc-kid", "enc", "", testKey(t, 2)),
+		jwkFor("hs-kid", "sig", "HS256", testKey(t, 2)), // JWK names a disallowed alg
+	)
+	v := newVerifier(f, c)
+	for kid, key := range map[string]int{"sig-kid": 0, "nouse-kid": 1, "enc-kid": 2, "hs-kid": 2} {
+		wantOK := kid == "sig-kid" || kid == "nouse-kid"
+		_, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, key), kid, claimsFor(f, c)))
+		if (err == nil) != wantOK {
+			t.Errorf("kid %s: err=%v wantOK=%v", kid, err, wantOK)
+		}
+		// Refetch gate must not matter here: all keys were loaded together.
+	}
+}
+
+func TestUnknownKidRefetchRateLimit(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	v := newVerifier(f, c)
+	ctx := context.Background()
+
+	good := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+	if _, err := v.Verify(ctx, good); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.jwksHits.Load(); got != 1 {
+		t.Fatalf("jwks hits after first verify = %d", got)
+	}
+	// Cached: no refetch.
+	if _, err := v.Verify(ctx, good); err != nil || f.jwksHits.Load() != 1 {
+		t.Fatalf("err=%v hits=%d", err, f.jwksHits.Load())
+	}
+
+	// The IdP rotates its key; tokens signed with the new key use kid key-2.
+	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	rotated := sign(t, jwt.SigningMethodRS256, testKey(t, 1), "key-2", claimsFor(f, c))
+
+	// Within one minute of the last fetch: unknown kid must NOT refetch.
+	c.Advance(30 * time.Second)
+	for range 5 {
+		if _, err := v.Verify(ctx, rotated); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("want ErrInvalidToken, got %v", err)
+		}
+	}
+	if got := f.jwksHits.Load(); got != 1 {
+		t.Fatalf("jwks hits within rate-limit window = %d, want 1", got)
+	}
+
+	// After the minute, one refetch picks up the new key.
+	c.Advance(31 * time.Second)
+	if _, err := v.Verify(ctx, rotated); err != nil {
+		t.Fatalf("after window: %v", err)
+	}
+	if got := f.jwksHits.Load(); got != 2 {
+		t.Fatalf("jwks hits after window = %d, want 2", got)
+	}
+
+	// The old key is gone with the refreshed set.
+	if _, err := v.Verify(ctx, good); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("old key still accepted: %v", err)
+	}
+	if got := f.jwksHits.Load(); got != 2 {
+		t.Fatalf("jwks hits = %d, want 2 (rate limited again)", got)
+	}
+}
+
+func TestJWKSRefreshesWhenStale(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	v := newVerifier(f, c)
+	good := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+	if _, err := v.Verify(context.Background(), good); err != nil {
+		t.Fatal(err)
+	}
+	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	c.Advance(2 * time.Hour)
+	// Fresh claims for the new clock time; the retired key must stop working.
+	stale := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+	if _, err := v.Verify(context.Background(), stale); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("retired key accepted after max age: %v", err)
+	}
+}
+
+func TestDiscoveryFailureIsLazyAndRetried(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	f.failDiscovery.Store(true)
+	v := newVerifier(f, c) // must not touch the network
+	if f.discoveryHits.Load() != 0 {
+		t.Fatal("constructor performed network I/O")
+	}
+	tok := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+
+	if _, err := v.Verify(context.Background(), tok); !errors.Is(err, ErrUpstream) {
+		t.Fatalf("want ErrUpstream, got %v", err)
+	}
+	// Backoff: an immediate retry does not hit the IdP again.
+	if _, err := v.Verify(context.Background(), tok); !errors.Is(err, ErrUpstream) {
+		t.Fatalf("want ErrUpstream, got %v", err)
+	}
+	if got := f.discoveryHits.Load(); got != 1 {
+		t.Fatalf("discovery hits = %d, want 1", got)
+	}
+	// IdP recovers; after the backoff the verifier recovers by itself.
+	f.failDiscovery.Store(false)
+	c.Advance(10 * time.Second)
+	if _, err := v.Verify(context.Background(), tok); err != nil {
+		t.Fatalf("after recovery: %v", err)
+	}
+}
+
+func TestDiscoveryIssuerMismatch(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	f.issuerInDoc = "https://other.example.com/realms/test"
+	v := newVerifier(f, c)
+	tok := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+	if _, err := v.Verify(context.Background(), tok); !errors.Is(err, ErrUpstream) {
+		t.Fatalf("want ErrUpstream, got %v", err)
+	}
+}
+
+func TestJWKSFailureBeforeFirstLoadIsUpstream(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	v := newVerifier(f, c)
+	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/jwks" {
+			http.Error(w, "boom", http.StatusBadGateway)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": f.issuer(), "jwks_uri": f.srv.URL + "/jwks"})
+	})
+	tok := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+	if _, err := v.Verify(context.Background(), tok); !errors.Is(err, ErrUpstream) {
+		t.Fatalf("want ErrUpstream (not 401), got %v", err)
+	}
+}

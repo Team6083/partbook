@@ -1,0 +1,203 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/team6083/partbook/internal/store"
+	"github.com/team6083/partbook/internal/testutil"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+)
+
+func TestDatabaseName(t *testing.T) {
+	if n, err := store.DatabaseName("mongodb://u:p@h:27017/partbook?replicaSet=rs0"); err != nil || n != "partbook" {
+		t.Fatalf("%q %v", n, err)
+	}
+	for _, bad := range []string{"mongodb://h:27017", "mongodb://h:27017/", "http://x/y", ""} {
+		if _, err := store.DatabaseName(bad); err == nil {
+			t.Errorf("%q: expected error", bad)
+		}
+	}
+}
+
+func isDuplicateKey(err error) bool { return mongo.IsDuplicateKeyError(err) }
+
+func TestMigrateIdempotentAndCaseInsensitiveUniqueness(t *testing.T) {
+	ctx := context.Background()
+	st := testutil.NewStore(t)
+
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatalf("first migrate: %v", err)
+	}
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+
+	names, err := st.DB.ListCollectionNames(ctx, bson.D{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, n := range names {
+		have[n] = true
+	}
+	for _, c := range store.Collections {
+		if !have[c] {
+			t.Errorf("collection %s missing after migrate", c)
+		}
+	}
+
+	// Case-insensitive unique company name.
+	companies := st.DB.Collection(store.Companies)
+	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "Acme"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "ACME"}}); !isDuplicateKey(err) {
+		t.Fatalf("case-insensitive duplicate: want duplicate key error, got %v", err)
+	}
+	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "Other"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same name under different parents is fine; same parent differs by case only is not.
+	cats := st.DB.Collection(store.Categories)
+	for _, d := range []bson.D{
+		{{Key: "parentId", Value: nil}, {Key: "name", Value: "Screws"}},
+		{{Key: "parentId", Value: "p1"}, {Key: "name", Value: "Screws"}},
+	} {
+		if _, err := cats.InsertOne(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := cats.InsertOne(ctx, bson.D{{Key: "parentId", Value: nil}, {Key: "name", Value: "sCREWS"}}); !isDuplicateKey(err) {
+		t.Fatalf("category duplicate: %v", err)
+	}
+
+	// supplierParts (companyId, sku): case-insensitive, only when sku is a string.
+	sp := st.DB.Collection(store.SupplierParts)
+	if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: "ab-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: "AB-1"}}); !isDuplicateKey(err) {
+		t.Fatalf("sku duplicate: %v", err)
+	}
+	if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c2"}, {Key: "sku", Value: "AB-1"}}); err != nil {
+		t.Fatalf("same sku other company: %v", err)
+	}
+	for i := range 2 { // several parts without sku (null / missing) must not collide
+		if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: nil}, {Key: "n", Value: i}}); err != nil {
+			t.Fatalf("null sku #%d: %v", i, err)
+		}
+		if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "n", Value: i}}); err != nil {
+			t.Fatalf("missing sku #%d: %v", i, err)
+		}
+	}
+
+	// manufacturerParts (companyId, mpn) case-insensitive.
+	mp := st.DB.Collection(store.ManufacturerParts)
+	if _, err := mp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "mpn", Value: "LM358"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "mpn", Value: "lm358"}}); !isDuplicateKey(err) {
+		t.Fatalf("mpn duplicate: %v", err)
+	}
+
+	// parameterTemplates name, categoryParameters pair.
+	pt := st.DB.Collection(store.ParameterTemplates)
+	_, _ = pt.InsertOne(ctx, bson.D{{Key: "name", Value: "Length"}})
+	if _, err := pt.InsertOne(ctx, bson.D{{Key: "name", Value: "length"}}); !isDuplicateKey(err) {
+		t.Fatalf("template duplicate: %v", err)
+	}
+	cp := st.DB.Collection(store.CategoryParameters)
+	_, _ = cp.InsertOne(ctx, bson.D{{Key: "categoryId", Value: "c"}, {Key: "templateId", Value: "t"}})
+	if _, err := cp.InsertOne(ctx, bson.D{{Key: "categoryId", Value: "c"}, {Key: "templateId", Value: "t"}}); !isDuplicateKey(err) {
+		t.Fatalf("binding duplicate: %v", err)
+	}
+}
+
+func TestMigrateIndexNames(t *testing.T) {
+	ctx := context.Background()
+	st := testutil.NewStore(t)
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ coll, index string }{
+		{store.AuditEvents, "objectType_objectId_at"},
+		{store.AuditEvents, "at_desc"},
+		{store.AuditEvents, "importId_at"},
+		{store.AuditEvents, "actor.id_at"},
+		{store.SupplierParts, "companyId_sku_ci_unique"},
+	} {
+		cur, err := st.DB.Collection(tc.coll).Indexes().List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var specs []bson.M
+		if err := cur.All(ctx, &specs); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, s := range specs {
+			if s["name"] == tc.index {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: index %s missing", tc.coll, tc.index)
+		}
+	}
+}
+
+func TestWithTransaction(t *testing.T) {
+	ctx := context.Background()
+	st := testutil.NewStore(t)
+	if err := store.Migrate(ctx, st.DB); err != nil { // collections must exist before a transaction writes to them
+		t.Fatal(err)
+	}
+	coll := st.DB.Collection(store.Companies)
+	count := func() int64 {
+		n, err := coll.CountDocuments(ctx, bson.D{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Commit.
+	err := st.WithTransaction(ctx, func(ctx context.Context) error {
+		_, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "committed"}})
+		return err
+	})
+	if err != nil || count() != 1 {
+		t.Fatalf("commit: err=%v count=%d", err, count())
+	}
+
+	// Abort: the callback error is returned and the write is rolled back.
+	boom := errors.New("boom")
+	err = st.WithTransaction(ctx, func(ctx context.Context) error {
+		if _, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "rolled back"}}); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("abort: err=%v", err)
+	}
+	if count() != 1 {
+		t.Fatalf("abort: count=%d, want 1", count())
+	}
+
+	// A failing write inside the transaction (duplicate key) aborts earlier writes too.
+	err = st.WithTransaction(ctx, func(ctx context.Context) error {
+		if _, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "second"}}); err != nil {
+			return err
+		}
+		_, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "SECOND"}})
+		return err
+	})
+	if !isDuplicateKey(err) || count() != 1 {
+		t.Fatalf("dup in tx: err=%v count=%d", err, count())
+	}
+}

@@ -1,0 +1,228 @@
+openapi: 3.1.0
+info:
+  title: partbook API
+  version: 0.1.0
+  summary: Parts master data service.
+  description: |
+    partbook manages the master data of parts, equipment and materials: categories,
+    parameter templates, parts, companies, manufacturer parts and supplier parts.
+
+    Conventions:
+    - JSON fields and query parameters are camelCase; enum values are lower snake_case.
+    - Times are RFC 3339 in UTC. Exact numbers are decimal strings.
+    - Every response carries `X-App-Version`, `X-App-Commit`, `X-Request-ID` and
+      `X-Content-Type-Options: nosniff`.
+    - Request bodies are limited to 10 MB (413 `payload_too_large`).
+    - Growing lists use `?cursor=&limit=` and return `{items, nextCursor}`; the cursor is
+      opaque. `limit` defaults to 50; values above the endpoint maximum are clamped to it,
+      values below 1 or non-numeric are rejected with 400 `invalid_request`.
+    - Unknown routes answer 404 `not_found`; a known path with an unsupported method answers
+      405 `method_not_allowed` (with an `Allow` header). Both use the standard error body.
+
+    Authentication: an OIDC access token in `Authorization: Bearer`. Roles are read from the
+    token on every request. Authorization order: 401 `unauthenticated`, then 403
+    `missing_role` (the caller has none of the roles allowed to use the service), then 403
+    `forbidden` (the route needs maintainer or admin).
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Session
+    description: The calling user.
+paths:
+  /me:
+    get:
+      tags: [Session]
+      operationId: getMe
+      summary: Current user
+      description: |
+        Returns the caller's subject and display name (token claim `name`, else
+        `preferred_username`, else `sub`) and whether they are a maintainer or an admin, so a
+        client can decide which actions to offer. Any authenticated user may call it.
+      responses:
+        "200":
+          description: The caller.
+          headers:
+            X-App-Version: {$ref: "#/components/headers/XAppVersion"}
+            X-App-Commit: {$ref: "#/components/headers/XAppCommit"}
+            X-Request-ID: {$ref: "#/components/headers/XRequestID"}
+            X-Content-Type-Options: {$ref: "#/components/headers/XContentTypeOptions"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Me"}
+              example:
+                sub: 5b1f3c64-7d1a-4a0e-9a53-2f0f2d3c8a11
+                name: Alex Example
+                isMaintainer: true
+                isAdmin: false
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC access token (payload claim `typ` must be `Bearer`).
+  headers:
+    XAppVersion:
+      description: Service version, without a leading `v`.
+      required: true
+      schema: {type: string}
+    XAppCommit:
+      description: Git commit the service was built from.
+      required: true
+      schema: {type: string}
+    XRequestID:
+      description: Request correlation id (echoes the request header or is generated).
+      required: true
+      schema: {type: string}
+    XContentTypeOptions:
+      description: Always `nosniff`.
+      required: true
+      schema: {type: string, const: nosniff}
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      description: |
+        Page size. Default 50. Values above the endpoint maximum are clamped to it; values
+        below 1 or non-numeric are rejected with 400 `invalid_request`. Each paginated
+        endpoint states its own maximum.
+      required: false
+      schema: {type: integer, minimum: 1, default: 50}
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque cursor from the `nextCursor` of the previous page.
+      required: false
+      schema: {type: string}
+  schemas:
+    Me:
+      type: object
+      required: [sub, name, isMaintainer, isAdmin]
+      additionalProperties: false
+      properties:
+        sub: {type: string, description: Subject of the access token.}
+        name: {type: string, description: Display name.}
+        isMaintainer: {type: boolean, description: True for maintainers and admins.}
+        isAdmin: {type: boolean}
+    Error:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable code, lower snake_case.
+              enum:
+                - invalid_request
+                - unauthenticated
+                - forbidden
+                - missing_role
+                - not_found
+                - method_not_allowed
+                - version_conflict
+                - invalid_transition
+                - payload_too_large
+                - rate_limited
+                - internal_error
+                - upstream_unavailable
+                - upstream_timeout
+                - unknown_unit
+                - incompatible_unit
+                - invalid_value
+                - duplicate
+                - in_use
+                - invalid_parent
+                - invalid_variant
+            message:
+              type: string
+              description: English fallback message; clients should switch on `code`.
+            details:
+              type: object
+              description: |
+                Extra data, depending on the code. For `invalid_request`, `fields` lists the
+                invalid fields. For `version_conflict`, `version` is the current version.
+                Always present, possibly empty.
+              additionalProperties: true
+              properties:
+                fields:
+                  type: array
+                  items: {$ref: "#/components/schemas/FieldError"}
+    FieldError:
+      type: object
+      required: [field, code, message]
+      properties:
+        field: {type: string}
+        code: {type: string}
+        message: {type: string}
+  responses:
+    BadRequest:
+      description: 400. The request is malformed or a field is invalid (`invalid_request`, and the business codes `unknown_unit`, `incompatible_unit`, `invalid_value`).
+      headers: &errorHeaders
+        X-App-Version: {$ref: "#/components/headers/XAppVersion"}
+        X-App-Commit: {$ref: "#/components/headers/XAppCommit"}
+        X-Request-ID: {$ref: "#/components/headers/XRequestID"}
+        X-Content-Type-Options: {$ref: "#/components/headers/XContentTypeOptions"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Unauthenticated:
+      description: 401 `unauthenticated`. The token is missing, invalid or expired.
+      headers:
+        <<: *errorHeaders
+        WWW-Authenticate:
+          description: Always `Bearer realm="partbook"`.
+          required: true
+          schema: {type: string}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Forbidden:
+      description: 403. `missing_role` when the caller has none of the roles allowed to use the service; `forbidden` when the route needs a maintainer or admin role the caller lacks.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotFound:
+      description: 404 `not_found`.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Conflict:
+      description: 409. `version_conflict`, `invalid_transition`, `duplicate`, `in_use`, `invalid_parent` or `invalid_variant`.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    PayloadTooLarge:
+      description: 413 `payload_too_large`. The body exceeds 10 MB or an import exceeds the item limit.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    InternalError:
+      description: 500 `internal_error`. Details are only in the server log, correlated by `X-Request-ID`.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    UpstreamUnavailable:
+      description: 503 `upstream_unavailable`. A dependency (the identity provider) is unreachable.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}

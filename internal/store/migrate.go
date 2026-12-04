@@ -1,0 +1,94 @@
+package store
+
+import (
+	"context"
+	"fmt"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// ciCollation makes an index (and unique constraint) case-insensitive.
+func ciCollation() *options.Collation {
+	return &options.Collation{Locale: "en", Strength: 2}
+}
+
+func idx(name string, keys bson.D) mongo.IndexModel {
+	return mongo.IndexModel{Keys: keys, Options: options.Index().SetName(name)}
+}
+
+// uniqueCI is a unique, case-insensitive index.
+func uniqueCI(name string, keys bson.D) mongo.IndexModel {
+	return mongo.IndexModel{Keys: keys, Options: options.Index().SetName(name).SetUnique(true).SetCollation(ciCollation())}
+}
+
+func stringOnly(field string) bson.D {
+	return bson.D{{Key: field, Value: bson.D{{Key: "$type", Value: "string"}}}}
+}
+
+// indexes returns the indexes of every collection (spec section 3).
+func indexes() map[string][]mongo.IndexModel {
+	return map[string][]mongo.IndexModel{
+		Categories: {
+			uniqueCI("parentId_name_ci_unique", bson.D{{Key: "parentId", Value: 1}, {Key: "name", Value: 1}}),
+			idx("ancestorIds", bson.D{{Key: "ancestorIds", Value: 1}}),
+		},
+		ParameterTemplates: {
+			uniqueCI("name_ci_unique", bson.D{{Key: "name", Value: 1}}),
+		},
+		CategoryParameters: {
+			{Keys: bson.D{{Key: "categoryId", Value: 1}, {Key: "templateId", Value: 1}},
+				Options: options.Index().SetName("categoryId_templateId_unique").SetUnique(true)},
+			// Not in the spec: finds the categories using a template (in-use checks).
+			idx("templateId", bson.D{{Key: "templateId", Value: 1}}),
+		},
+		Parts: {
+			idx("categoryId", bson.D{{Key: "categoryId", Value: 1}}),
+			idx("variantOfId", bson.D{{Key: "variantOfId", Value: 1}}),
+			idx("parameters.templateId", bson.D{{Key: "parameters.templateId", Value: 1}}),
+			idx("status", bson.D{{Key: "status", Value: 1}}),
+		},
+		Companies: {
+			uniqueCI("name_ci_unique", bson.D{{Key: "name", Value: 1}}),
+		},
+		ManufacturerParts: {
+			uniqueCI("companyId_mpn_ci_unique", bson.D{{Key: "companyId", Value: 1}, {Key: "mpn", Value: 1}}),
+			idx("partId", bson.D{{Key: "partId", Value: 1}}),
+		},
+		SupplierParts: {
+			{Keys: bson.D{{Key: "companyId", Value: 1}, {Key: "sku", Value: 1}},
+				Options: options.Index().SetName("companyId_sku_ci_unique").SetUnique(true).
+					SetCollation(ciCollation()).SetPartialFilterExpression(stringOnly("sku"))},
+			idx("partId", bson.D{{Key: "partId", Value: 1}}),
+			// Not in the spec: in-use checks for companies and manufacturer parts.
+			idx("companyId", bson.D{{Key: "companyId", Value: 1}}),
+			idx("manufacturerPartId", bson.D{{Key: "manufacturerPartId", Value: 1}}),
+		},
+		AuditEvents: {
+			idx("objectType_objectId_at", bson.D{{Key: "objectType", Value: 1}, {Key: "objectId", Value: 1}, {Key: "at", Value: 1}}),
+			// Not in the spec: listing by time, newest first.
+			idx("at_desc", bson.D{{Key: "at", Value: -1}}),
+			{Keys: bson.D{{Key: "importId", Value: 1}, {Key: "at", Value: -1}},
+				Options: options.Index().SetName("importId_at").SetPartialFilterExpression(stringOnly("importId"))},
+			idx("actor.id_at", bson.D{{Key: "actor.id", Value: 1}, {Key: "at", Value: -1}}),
+		},
+	}
+}
+
+// Migrate creates every index. It is idempotent: re-running with unchanged
+// definitions is a no-op. Only `partbook migrate` calls it; the server never
+// creates indexes. Collections are created implicitly by the first index.
+func Migrate(ctx context.Context, db *mongo.Database) error {
+	all := indexes()
+	for _, coll := range Collections {
+		models := all[coll]
+		if len(models) == 0 {
+			return fmt.Errorf("no index definitions for collection %q", coll)
+		}
+		if _, err := db.Collection(coll).Indexes().CreateMany(ctx, models); err != nil {
+			return fmt.Errorf("create indexes on %s: %w", coll, err)
+		}
+	}
+	return nil
+}
