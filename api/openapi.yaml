@@ -49,6 +49,8 @@ tags:
     description: A part as a supplier sells it (company, sku or url, pack size); can be deactivated.
   - name: Audit
     description: The audit log of every change.
+  - name: Imports
+    description: Batch import of many objects, previewed first and written all or nothing.
 paths:
   /me:
     get:
@@ -1075,6 +1077,51 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /imports:
+    post:
+      tags: [Imports]
+      operationId: runImport
+      summary: Preview or run a batch import
+      description: |
+        Maintainer only. Creates and updates objects of several kinds in one request; the whole batch is written or nothing is. Converting a CSV to this JSON is the caller's job.
+
+        **Flow.** Send the batch with `dryRun=true` (the default): the server checks everything exactly as the real run would and answers 200 with a report; nothing is written, not even audit events. Fix what the report lists, then send the same body with `dryRun=false`: the server checks again and writes only when there is no error. A change made by someone else after the preview that makes a `version` stale fails the whole batch with a `version_conflict` item error. `dryRun` accepts `true` or `false` only (else 400 `invalid_request`).
+
+        **Request.** The body has the optional arrays `categories`, `parameterTemplates`, `companies`, `parts`, `manufacturerParts` and `supplierParts`; unknown top-level keys are 400. More items than `IMPORT_MAX_ITEMS` (default 1000, all kinds together) is 413 `payload_too_large` before anything is done. Every item is checked on its own: an item that is not valid for its kind, or that has an unknown field (for example `status`, which an import cannot set), is an error of that item, not of the request.
+
+        - An item without `id` creates an object with the fields of the matching `POST` (parts, manufacturer parts and supplier parts additionally name their part with `partId` or `partRef`, because their POST has the part in the path). `ref` is a temporary name, unique in the whole batch, that other items of the batch use to refer to it.
+        - An item with `id` updates the object, with the fields of the matching `PATCH` (only the fields given change); `version` is required and `ref` is not allowed. The part of a manufacturer or supplier part cannot change.
+        - Wherever an object is referenced there is a pair `xxxId` (an existing object) and `xxxRef` (an object created in this batch): exactly one of them. The pairs are `parentId`/`parentRef` and `parameters[].templateId`/`templateRef` (categories); `categoryId`/`categoryRef`, `variantOfId`/`variantOfRef` and `parameters[].templateId`/`templateRef` (parts); `partId`/`partRef`, `companyId`/`companyRef` (manufacturer parts); `partId`/`partRef`, `companyId`/`companyRef` and `manufacturerPartId`/`manufacturerPartRef` (supplier parts). A ref that is unknown, names an object of another kind or names an item that has errors is an error of the referencing item.
+        - A category item with `parameters` replaces the category's own bindings as `PUT /categories/{id}/parameters` does (the list is complete; `[]` removes them all); without `parameters` the bindings are untouched. A part create item sets `parameters` as `POST /parts` does; on a part update item `parameters` sets only the templates listed (as `PUT /parts/{id}/parameters/{templateId}` for each) and leaves the others.
+
+        **Order.** Items are processed in the fixed order parameterTemplates, categories (sorted so that a `parentRef` target comes first; a cycle is an error on every category of the cycle), companies, template parts (part items that are templates after the import), other parts, manufacturerParts, supplierParts, and within a kind in request order. Every rule of the single-object endpoints applies to each item, and an item sees the writes of the items before it. Items that would conflict with a unique rule (duplicate name, mpn, sku) are reported as `duplicate` errors and do not stop the other items from being checked.
+
+        **Report.** `summary` counts, per kind, the items without errors by `create`, `update` and `unchanged` (an update that changes nothing), and the total number of `errors` and `warnings`. `items` lists every item in request-key order and request order with its `kind`, `index` (position in its array), `ref` (create items) or `id` (update items), `action` (what the item would do; for an item with errors, what it tried to do), `errors` and `warnings`. An error is `{code, message, field?, details?}` with the codes of the single-object endpoints (`invalid_request`, `duplicate`, `in_use`, `invalid_variant`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, `invalid_parent`, ...); an `invalid_request` carries one error per invalid field, with the field's own code in `details.fieldCode`. `field` names the field as the item spelled it (`categoryRef`, not `categoryId`). The only warning is `possible_duplicate`: a created part has the same name (ignoring case and surrounding spaces) and category as an existing part of any status or as another part created in the batch; `matches` lists them as `{id}` (existing) or `{kind, index, ref}` (batch item). Warnings never block the write.
+
+        `importId` and `createdIds` (ref to new id) are present only when the real run committed.
+
+        **Outcomes.** 200: a dry run (with or without errors in the report), or a real run that committed. 400: a malformed request, or a real run in which some item has errors; nothing is written. In the second case the body is the report plus the standard `error` object (`invalid_request`), so the report fields are at the top level next to `error`. 409 `duplicate` (the batch lost a race for a unique name to a concurrent request, nothing is written, retry) and 409 `version_conflict` are possible for the whole request in rare races.
+
+        **Audit.** Every write of a committed import records one audit event with action `import` and the shared `importId`; `changes.before` null means the object was created. Each service write is one event: creating a category and replacing its bindings are two events of the same import, as are updating a part and each parameter value set on it.
+      parameters:
+        - name: dryRun
+          in: query
+          description: Default true. `true` checks and reports only; `false` writes when there is no error.
+          schema: {type: boolean, default: true}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ImportRequest"}
+      responses:
+        "200": {$ref: "#/components/responses/ImportReport"}
+        "400": {$ref: "#/components/responses/ImportBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
 components:
   securitySchemes:
     bearerAuth:
@@ -1729,66 +1776,409 @@ components:
         nextCursor:
           type: [string, "null"]
           description: Cursor of the next page; null on the last page.
+    ImportRequest:
+      type: object
+      additionalProperties: false
+      description: Every array is optional. The items are validated one by one (see the operation).
+      properties:
+        categories:
+          type: array
+          items:
+            oneOf: [{$ref: "#/components/schemas/ImportCategoryCreate"}, {$ref: "#/components/schemas/ImportCategoryUpdate"}]
+        parameterTemplates:
+          type: array
+          items:
+            oneOf: [{$ref: "#/components/schemas/ImportTemplateCreate"}, {$ref: "#/components/schemas/ImportTemplateUpdate"}]
+        companies:
+          type: array
+          items:
+            oneOf: [{$ref: "#/components/schemas/ImportCompanyCreate"}, {$ref: "#/components/schemas/ImportCompanyUpdate"}]
+        parts:
+          type: array
+          items:
+            oneOf: [{$ref: "#/components/schemas/ImportPartCreate"}, {$ref: "#/components/schemas/ImportPartUpdate"}]
+        manufacturerParts:
+          type: array
+          items:
+            oneOf: [{$ref: "#/components/schemas/ImportManufacturerPartCreate"}, {$ref: "#/components/schemas/ImportManufacturerPartUpdate"}]
+        supplierParts:
+          type: array
+          items:
+            oneOf: [{$ref: "#/components/schemas/ImportSupplierPartCreate"}, {$ref: "#/components/schemas/ImportSupplierPartUpdate"}]
+    ImportRef:
+      type: string
+      minLength: 1
+      description: Temporary name of a created item, unique in the whole batch; other items refer to it with an `xxxRef` field.
+    ImportBinding:
+      type: object
+      required: [required]
+      additionalProperties: false
+      description: One of `templateId` and `templateRef` is required.
+      properties:
+        templateId: {$ref: "#/components/schemas/Id"}
+        templateRef: {$ref: "#/components/schemas/ImportRef"}
+        required: {type: boolean}
+    ImportParameterValue:
+      type: object
+      required: [value]
+      additionalProperties: false
+      description: One of `templateId` and `templateRef` is required.
+      properties:
+        templateId: {$ref: "#/components/schemas/Id"}
+        templateRef: {$ref: "#/components/schemas/ImportRef"}
+        value: {type: string}
+        unit: {type: [string, "null"], description: Symbol or alias; required for numbers of a template with a unit, not allowed otherwise.}
+    ImportCategoryCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      description: A `POST /categories` body plus `ref`, `parentRef` (instead of `parentId`) and `parameters`.
+      properties:
+        ref: {$ref: "#/components/schemas/ImportRef"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, maxLength: 2000}
+        parentId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        parentRef: {$ref: "#/components/schemas/ImportRef"}
+        parameters:
+          type: array
+          description: The category's own bindings (replaces; see the operation).
+          items: {$ref: "#/components/schemas/ImportBinding"}
+    ImportCategoryUpdate:
+      type: object
+      required: [id, version]
+      additionalProperties: false
+      description: A `PATCH /categories/{id}` body plus `id`, `parentRef` and `parameters`.
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: [string, "null"], maxLength: 2000}
+        parentId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        parentRef: {$ref: "#/components/schemas/ImportRef"}
+        parameters:
+          type: array
+          items: {$ref: "#/components/schemas/ImportBinding"}
+    ImportTemplateCreate:
+      type: object
+      required: [name, type]
+      additionalProperties: false
+      description: A `POST /parameter-templates` body plus `ref`.
+      properties:
+        ref: {$ref: "#/components/schemas/ImportRef"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, maxLength: 2000}
+        type: {$ref: "#/components/schemas/TemplateType"}
+        unit: {type: [string, "null"]}
+        choices:
+          type: [array, "null"]
+          items: {type: string, minLength: 1, maxLength: 200}
+    ImportTemplateUpdate:
+      type: object
+      required: [id, version]
+      additionalProperties: false
+      description: A `PATCH /parameter-templates/{id}` body plus `id`.
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: [string, "null"], maxLength: 2000}
+        type: {$ref: "#/components/schemas/TemplateType"}
+        unit: {type: [string, "null"]}
+        choices:
+          type: [array, "null"]
+          items: {type: string, minLength: 1, maxLength: 200}
+    ImportCompanyCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      description: A `POST /companies` body plus `ref`.
+      properties:
+        ref: {$ref: "#/components/schemas/ImportRef"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        website: {type: [string, "null"]}
+        description: {type: string, maxLength: 2000}
+        isManufacturer: {type: boolean}
+        isSupplier: {type: boolean}
+    ImportCompanyUpdate:
+      type: object
+      required: [id, version]
+      additionalProperties: false
+      description: A `PATCH /companies/{id}` body plus `id`.
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        name: {type: string, minLength: 1, maxLength: 100}
+        website: {type: [string, "null"]}
+        description: {type: [string, "null"], maxLength: 2000}
+        isManufacturer: {type: boolean}
+        isSupplier: {type: boolean}
+    ImportPartCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      description: A `POST /parts` body plus `ref`, `categoryRef` (instead of `categoryId`) and `variantOfRef` (instead of `variantOfId`). One of `categoryId` and `categoryRef` is required.
+      properties:
+        ref: {$ref: "#/components/schemas/ImportRef"}
+        name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, maxLength: 2000}
+        categoryId: {$ref: "#/components/schemas/Id"}
+        categoryRef: {$ref: "#/components/schemas/ImportRef"}
+        unit: {type: [string, "null"]}
+        trackingMode: {$ref: "#/components/schemas/TrackingMode"}
+        isTemplate: {type: boolean}
+        variantOfId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        variantOfRef: {$ref: "#/components/schemas/ImportRef"}
+        isVirtual: {type: boolean}
+        isPurchaseable: {type: boolean}
+        isAssembly: {type: boolean}
+        parameters:
+          type: array
+          description: Own parameter values; each template at most once.
+          items: {$ref: "#/components/schemas/ImportParameterValue"}
+    ImportPartUpdate:
+      type: object
+      required: [id, version]
+      additionalProperties: false
+      description: A `PATCH /parts/{id}` body plus `id`, `categoryRef`, `variantOfRef` and `parameters` (sets only the templates listed). `status` is not accepted.
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: [string, "null"], maxLength: 2000}
+        categoryId: {$ref: "#/components/schemas/Id"}
+        categoryRef: {$ref: "#/components/schemas/ImportRef"}
+        unit: {type: [string, "null"]}
+        trackingMode: {$ref: "#/components/schemas/TrackingMode"}
+        isTemplate: {type: boolean}
+        variantOfId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        variantOfRef: {$ref: "#/components/schemas/ImportRef"}
+        isVirtual: {type: boolean}
+        isPurchaseable: {type: boolean}
+        isAssembly: {type: boolean}
+        parameters:
+          type: array
+          items: {$ref: "#/components/schemas/ImportParameterValue"}
+    ImportManufacturerPartCreate:
+      type: object
+      required: [mpn]
+      additionalProperties: false
+      description: A `POST /parts/{id}/manufacturer-parts` body plus `ref`, `partId` or `partRef` (one is required) and `companyRef` (instead of `companyId`; one is required).
+      properties:
+        ref: {$ref: "#/components/schemas/ImportRef"}
+        partId: {$ref: "#/components/schemas/Id"}
+        partRef: {$ref: "#/components/schemas/ImportRef"}
+        companyId: {$ref: "#/components/schemas/Id"}
+        companyRef: {$ref: "#/components/schemas/ImportRef"}
+        mpn: {type: string, minLength: 1, maxLength: 100}
+        url: {type: [string, "null"]}
+        description: {type: string, maxLength: 2000}
+    ImportManufacturerPartUpdate:
+      type: object
+      required: [id, version]
+      additionalProperties: false
+      description: A `PATCH /manufacturer-parts/{id}` body plus `id` and `companyRef`. `partId`, `partRef` and `status` are not accepted.
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        companyId: {$ref: "#/components/schemas/Id"}
+        companyRef: {$ref: "#/components/schemas/ImportRef"}
+        mpn: {type: string, minLength: 1, maxLength: 100}
+        url: {type: [string, "null"]}
+        description: {type: [string, "null"], maxLength: 2000}
+    ImportSupplierPartCreate:
+      type: object
+      additionalProperties: false
+      description: A `POST /parts/{id}/supplier-parts` body plus `ref`, `partId` or `partRef` (one is required), `companyRef` and `manufacturerPartRef` (instead of `companyId` and `manufacturerPartId`; a company is required). At least one of `sku` and `url` is required.
+      properties:
+        ref: {$ref: "#/components/schemas/ImportRef"}
+        partId: {$ref: "#/components/schemas/Id"}
+        partRef: {$ref: "#/components/schemas/ImportRef"}
+        companyId: {$ref: "#/components/schemas/Id"}
+        companyRef: {$ref: "#/components/schemas/ImportRef"}
+        manufacturerPartId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        manufacturerPartRef: {$ref: "#/components/schemas/ImportRef"}
+        sku: {type: [string, "null"], minLength: 1, maxLength: 100}
+        url: {type: [string, "null"]}
+        packQuantity: {type: string}
+        packUnit: {type: [string, "null"]}
+        description: {type: string, maxLength: 2000}
+    ImportSupplierPartUpdate:
+      type: object
+      required: [id, version]
+      additionalProperties: false
+      description: A `PATCH /supplier-parts/{id}` body plus `id`, `companyRef` and `manufacturerPartRef`. `partId`, `partRef` and `status` are not accepted.
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        companyId: {$ref: "#/components/schemas/Id"}
+        companyRef: {$ref: "#/components/schemas/ImportRef"}
+        manufacturerPartId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        manufacturerPartRef: {$ref: "#/components/schemas/ImportRef"}
+        sku: {type: [string, "null"], minLength: 1, maxLength: 100}
+        url: {type: [string, "null"]}
+        packQuantity: {type: string}
+        packUnit: {type: [string, "null"]}
+        description: {type: [string, "null"], maxLength: 2000}
+    ImportKindSummary:
+      type: object
+      required: [create, update, unchanged]
+      additionalProperties: false
+      description: Counts of the items of one kind that have no error.
+      properties:
+        create: {type: integer, minimum: 0}
+        update: {type: integer, minimum: 0}
+        unchanged: {type: integer, minimum: 0}
+    ImportSummary:
+      type: object
+      required: [categories, parameterTemplates, companies, parts, manufacturerParts, supplierParts, errors, warnings]
+      additionalProperties: false
+      properties:
+        categories: {$ref: "#/components/schemas/ImportKindSummary"}
+        parameterTemplates: {$ref: "#/components/schemas/ImportKindSummary"}
+        companies: {$ref: "#/components/schemas/ImportKindSummary"}
+        parts: {$ref: "#/components/schemas/ImportKindSummary"}
+        manufacturerParts: {$ref: "#/components/schemas/ImportKindSummary"}
+        supplierParts: {$ref: "#/components/schemas/ImportKindSummary"}
+        errors: {type: integer, minimum: 0, description: Total number of errors of all items.}
+        warnings: {type: integer, minimum: 0, description: Total number of warnings of all items.}
+    ImportError:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          description: A code of the single-object endpoints (`invalid_request`, `duplicate`, `in_use`, `invalid_variant`, `invalid_parent`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, ...).
+        message: {type: string}
+        field: {type: string, description: "The field of the item the error is about, as the item spelled it (e.g. `name`, `categoryRef`, `parameters[0].templateRef`)."}
+        details:
+          type: object
+          additionalProperties: true
+          description: Extra data as in the standard error; for an `invalid_request` field error, `fieldCode` is the field's code.
+    ImportMatch:
+      type: object
+      additionalProperties: false
+      description: The other object of a possible duplicate, either an existing one (`id`) or an item of the batch (`kind`, `index`, `ref`).
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        kind: {type: string}
+        index: {type: integer, minimum: 0}
+        ref: {type: string}
+    ImportWarning:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code: {type: string, enum: [possible_duplicate]}
+        message: {type: string}
+        matches:
+          type: array
+          items: {$ref: "#/components/schemas/ImportMatch"}
+    ImportItemReport:
+      type: object
+      required: [kind, index, action, errors, warnings]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [categories, parameterTemplates, companies, parts, manufacturerParts, supplierParts]}
+        index: {type: integer, minimum: 0, description: Position of the item in its array of the request.}
+        ref: {type: string, description: The ref of a create item that has one.}
+        id: {type: string, description: The id of an update item.}
+        action: {type: string, enum: [create, update, unchanged]}
+        errors:
+          type: array
+          items: {$ref: "#/components/schemas/ImportError"}
+        warnings:
+          type: array
+          items: {$ref: "#/components/schemas/ImportWarning"}
+    ImportReport:
+      type: object
+      required: [dryRun, summary, items]
+      additionalProperties: false
+      description: The report of an import. The `error` property is present only in the 400 response of a real run that has errors.
+      properties:
+        dryRun: {type: boolean}
+        summary: {$ref: "#/components/schemas/ImportSummary"}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ImportItemReport"}
+        importId: {type: string, description: Present only when a real run committed; the `importId` of its audit events.}
+        createdIds:
+          type: object
+          description: Present only when a real run committed; the new id of every created item that has a ref.
+          additionalProperties: {$ref: "#/components/schemas/Id"}
+        error: {$ref: "#/components/schemas/ErrorBody"}
+    ImportFailure:
+      allOf:
+        - $ref: "#/components/schemas/ImportReport"
+        - type: object
+          required: [error]
     Error:
       type: object
       required: [error]
       additionalProperties: false
       properties:
-        error:
+        error: {$ref: "#/components/schemas/ErrorBody"}
+    ErrorBody:
+      type: object
+      required: [code, message, details]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable code, lower snake_case.
+          enum:
+            - invalid_request
+            - unauthenticated
+            - forbidden
+            - missing_role
+            - not_found
+            - method_not_allowed
+            - version_conflict
+            - invalid_transition
+            - payload_too_large
+            - rate_limited
+            - internal_error
+            - upstream_unavailable
+            - upstream_timeout
+            - unknown_unit
+            - incompatible_unit
+            - invalid_value
+            - duplicate
+            - in_use
+            - invalid_parent
+            - invalid_variant
+        message:
+          type: string
+          description: English fallback message; clients should switch on `code`.
+        details:
           type: object
-          required: [code, message, details]
-          additionalProperties: false
+          description: |
+            Extra data, depending on the code. For `invalid_request`, `fields` lists the
+            invalid fields (every problem at once); `duplicate` also lists the conflicting
+            fields there. For `version_conflict`, `version` is the current version. For
+            `in_use` on a parameter template, `affectedParts` is the number of parts whose
+            values the change would invalidate; on a part, `affectedSupplierParts` is the number of supplier parts whose `packUnit` a unit change would make incompatible; on a company, `affectedManufacturerParts` and `affectedSupplierParts` count the parts that stop it from losing a role. For a delete refused with `in_use`, the counts of what still references the object: `subcategoryCount` and `partCount` (category), `categoryCount` and `partCount` (parameter template), `variantCount` (part), `manufacturerPartCount` and `supplierPartCount` (company), `supplierPartCount` (manufacturer part). Always present, possibly empty.
+          additionalProperties: true
           properties:
-            code:
-              type: string
-              description: Stable machine-readable code, lower snake_case.
-              enum:
-                - invalid_request
-                - unauthenticated
-                - forbidden
-                - missing_role
-                - not_found
-                - method_not_allowed
-                - version_conflict
-                - invalid_transition
-                - payload_too_large
-                - rate_limited
-                - internal_error
-                - upstream_unavailable
-                - upstream_timeout
-                - unknown_unit
-                - incompatible_unit
-                - invalid_value
-                - duplicate
-                - in_use
-                - invalid_parent
-                - invalid_variant
-            message:
-              type: string
-              description: English fallback message; clients should switch on `code`.
-            details:
-              type: object
-              description: |
-                Extra data, depending on the code. For `invalid_request`, `fields` lists the
-                invalid fields (every problem at once); `duplicate` also lists the conflicting
-                fields there. For `version_conflict`, `version` is the current version. For
-                `in_use` on a parameter template, `affectedParts` is the number of parts whose
-                values the change would invalidate; on a part, `affectedSupplierParts` is the number of supplier parts whose `packUnit` a unit change would make incompatible; on a company, `affectedManufacturerParts` and `affectedSupplierParts` count the parts that stop it from losing a role. For a delete refused with `in_use`, the counts of what still references the object: `subcategoryCount` and `partCount` (category), `categoryCount` and `partCount` (parameter template), `variantCount` (part), `manufacturerPartCount` and `supplierPartCount` (company), `supplierPartCount` (manufacturer part). Always present, possibly empty.
-              additionalProperties: true
-              properties:
-                fields:
-                  type: array
-                  items: {$ref: "#/components/schemas/FieldError"}
-                version: {type: integer}
-                affectedParts: {type: integer}
-                affectedSupplierParts: {type: integer}
-                affectedManufacturerParts: {type: integer}
-                subcategoryCount: {type: integer}
-                partCount: {type: integer}
-                categoryCount: {type: integer}
-                variantCount: {type: integer}
-                manufacturerPartCount: {type: integer}
-                supplierPartCount: {type: integer}
+            fields:
+              type: array
+              items: {$ref: "#/components/schemas/FieldError"}
+            version: {type: integer}
+            affectedParts: {type: integer}
+            affectedSupplierParts: {type: integer}
+            affectedManufacturerParts: {type: integer}
+            subcategoryCount: {type: integer}
+            partCount: {type: integer}
+            categoryCount: {type: integer}
+            variantCount: {type: integer}
+            manufacturerPartCount: {type: integer}
+            supplierPartCount: {type: integer}
     FieldError:
       type: object
       required: [field, code, message]
@@ -1809,6 +2199,21 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
+    ImportReport:
+      description: The report of a dry run (which may list errors) or of a real run that committed (with `importId` and `createdIds`).
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ImportReport"}
+    ImportBadRequest:
+      description: 400. Either a malformed request or invalid `dryRun` (the standard error body), or a real run in which some item has errors (the report with the standard `error` object next to it; nothing was written).
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/Error"
+              - $ref: "#/components/schemas/ImportFailure"
     CategoryList:
       description: The categories.
       headers: *errorHeaders

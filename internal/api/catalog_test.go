@@ -19,6 +19,7 @@ import (
 	"github.com/team6083/partbook/internal/audit"
 	"github.com/team6083/partbook/internal/auth"
 	"github.com/team6083/partbook/internal/catalog"
+	"github.com/team6083/partbook/internal/imports"
 	"github.com/team6083/partbook/internal/openapitest"
 	"github.com/team6083/partbook/internal/parts"
 	"github.com/team6083/partbook/internal/roles"
@@ -37,7 +38,10 @@ type env struct {
 
 type obj = map[string]any
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvLimit(t, 1000) }
+
+// newEnvLimit is newEnv with IMPORT_MAX_ITEMS set to maxItems.
+func newEnvLimit(t *testing.T, maxItems int) *env {
 	t.Helper()
 	st := testutil.NewStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -51,7 +55,9 @@ func newEnv(t *testing.T) *env {
 		"carol": {Sub: "sub-carol", Name: "Carol", Roles: roles.Held{Realm: []string{"admin"}}},
 	}
 	a := auth.New(v, auth.RoleConfig{Allowed: parse(t, "staff"), Maintainer: parse(t, "maint"), Admin: parse(t, "admin")})
-	h := api.NewHandler(a, api.Deps{Catalog: catalog.New(st), Parts: parts.New(st), Sourcing: sourcing.New(st), Audit: audit.New(st)}, api.Options{Version: "1", Commit: "c", Logger: slog.New(slog.DiscardHandler)})
+	cs, ps, ss := catalog.New(st), parts.New(st), sourcing.New(st)
+	deps := api.Deps{Catalog: cs, Parts: ps, Sourcing: ss, Audit: audit.New(st), Imports: imports.New(st, cs, ps, ss, maxItems)}
+	h := api.NewHandler(a, deps, api.Options{Version: "1", Commit: "c", Logger: slog.New(slog.DiscardHandler)})
 	return &env{t: t, h: h, st: st, spec: openapitest.Load(t)}
 }
 

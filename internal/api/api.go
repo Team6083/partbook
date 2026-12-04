@@ -8,6 +8,7 @@ import (
 	"github.com/team6083/partbook/internal/auth"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/httpx"
+	"github.com/team6083/partbook/internal/imports"
 	"github.com/team6083/partbook/internal/parts"
 	"github.com/team6083/partbook/internal/sourcing"
 )
@@ -20,6 +21,7 @@ type Deps struct {
 	Parts    *parts.Service
 	Sourcing *sourcing.Service
 	Audit    *audit.Service
+	Imports  *imports.Service
 }
 
 // Routes is the route table of the API. Every route must also be described
@@ -32,6 +34,7 @@ func Routes(d Deps) []Route {
 	routes = append(routes, (&catalogHandlers{svc: d.Catalog}).routes()...)
 	routes = append(routes, (&partHandlers{svc: d.Parts}).routes()...)
 	routes = append(routes, (&sourcingHandlers{svc: d.Sourcing}).routes()...)
+	routes = append(routes, (&importHandlers{svc: d.Imports}).routes()...)
 	return append(routes, (&auditHandlers{svc: d.Audit}).routes()...)
 }
 
