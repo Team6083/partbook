@@ -75,33 +75,46 @@ func TestMigrateIdempotentAndCaseInsensitiveUniqueness(t *testing.T) {
 		t.Fatalf("category duplicate: %v", err)
 	}
 
-	// supplierParts (companyId, sku): case-insensitive, only when sku is a string.
+	act := func(d bson.D, status string) bson.D { return append(d, bson.E{Key: "status", Value: status}) }
+
+	// supplierParts (companyId, sku): case-insensitive, only among active
+	// documents that have a string sku.
 	sp := st.DB.Collection(store.SupplierParts)
-	if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: "ab-1"}}); err != nil {
+	if _, err := sp.InsertOne(ctx, act(bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: "ab-1"}}, "active")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: "AB-1"}}); !isDuplicateKey(err) {
+	if _, err := sp.InsertOne(ctx, act(bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: "AB-1"}}, "active")); !isDuplicateKey(err) {
 		t.Fatalf("sku duplicate: %v", err)
 	}
-	if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c2"}, {Key: "sku", Value: "AB-1"}}); err != nil {
+	if _, err := sp.InsertOne(ctx, act(bson.D{{Key: "companyId", Value: "c2"}, {Key: "sku", Value: "AB-1"}}, "active")); err != nil {
 		t.Fatalf("same sku other company: %v", err)
 	}
+	for i := range 2 { // inactive duplicates are allowed (future part revisions)
+		if _, err := sp.InsertOne(ctx, act(bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: "AB-1"}, {Key: "n", Value: i}}, "inactive")); err != nil {
+			t.Fatalf("inactive duplicate sku #%d: %v", i, err)
+		}
+	}
 	for i := range 2 { // several parts without sku (null / missing) must not collide
-		if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: nil}, {Key: "n", Value: i}}); err != nil {
+		if _, err := sp.InsertOne(ctx, act(bson.D{{Key: "companyId", Value: "c1"}, {Key: "sku", Value: nil}, {Key: "n", Value: i}}, "active")); err != nil {
 			t.Fatalf("null sku #%d: %v", i, err)
 		}
-		if _, err := sp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "n", Value: i}}); err != nil {
+		if _, err := sp.InsertOne(ctx, act(bson.D{{Key: "companyId", Value: "c1"}, {Key: "n", Value: i}}, "active")); err != nil {
 			t.Fatalf("missing sku #%d: %v", i, err)
 		}
 	}
 
-	// manufacturerParts (companyId, mpn) case-insensitive.
+	// manufacturerParts (companyId, mpn): case-insensitive, only among active.
 	mp := st.DB.Collection(store.ManufacturerParts)
-	if _, err := mp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "mpn", Value: "LM358"}}); err != nil {
+	if _, err := mp.InsertOne(ctx, act(bson.D{{Key: "companyId", Value: "c1"}, {Key: "mpn", Value: "LM358"}}, "active")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mp.InsertOne(ctx, bson.D{{Key: "companyId", Value: "c1"}, {Key: "mpn", Value: "lm358"}}); !isDuplicateKey(err) {
+	if _, err := mp.InsertOne(ctx, act(bson.D{{Key: "companyId", Value: "c1"}, {Key: "mpn", Value: "lm358"}}, "active")); !isDuplicateKey(err) {
 		t.Fatalf("mpn duplicate: %v", err)
+	}
+	for i := range 2 {
+		if _, err := mp.InsertOne(ctx, act(bson.D{{Key: "companyId", Value: "c1"}, {Key: "mpn", Value: "lm358"}, {Key: "n", Value: i}}, "inactive")); err != nil {
+			t.Fatalf("inactive duplicate mpn #%d: %v", i, err)
+		}
 	}
 
 	// parameterTemplates name, categoryParameters pair.
@@ -128,7 +141,7 @@ func TestMigrateIndexNames(t *testing.T) {
 		{store.AuditEvents, "at_desc"},
 		{store.AuditEvents, "importId_at"},
 		{store.AuditEvents, "actor.id_at"},
-		{store.SupplierParts, "companyId_sku_ci_unique"},
+		{store.SupplierParts, "companyId_sku_ci_active_unique"},
 	} {
 		cur, err := st.DB.Collection(tc.coll).Indexes().List(ctx)
 		if err != nil {

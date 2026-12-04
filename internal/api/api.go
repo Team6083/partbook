@@ -5,20 +5,25 @@ import (
 	"net/http"
 
 	"github.com/team6083/partbook/internal/auth"
+	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/httpx"
 )
 
-// Deps are the collaborators the handlers need. Later phases add the store
-// here.
-type Deps struct{}
+// Deps are the collaborators the handlers need. Later phases add services
+// here. Routes may be called with the zero Deps (the route table does not use
+// them until a request arrives).
+type Deps struct {
+	Catalog *catalog.Service
+}
 
 // Routes is the route table of the API. Every route must also be described
 // in api/openapi.yaml; TestRoutesMatchOpenAPI enforces both directions.
 func Routes(d Deps) []Route {
-	return []Route{
+	routes := []Route{
 		{Method: http.MethodGet, Path: "/me", Access: auth.User, Handler: getMe},
 		{Method: http.MethodGet, Path: "/units", Access: auth.User, Handler: listUnits},
 	}
+	return append(routes, (&catalogHandlers{svc: d.Catalog}).routes()...)
 }
 
 // Options configure the HTTP handler.

@@ -35,6 +35,10 @@ tags:
     description: The calling user.
   - name: Units
     description: The built-in unit table.
+  - name: Categories
+    description: The category tree and the parameter templates bound to categories.
+  - name: Parameter templates
+    description: Definitions of parameters (type, unit, choices).
 paths:
   /me:
     get:
@@ -93,6 +97,184 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /categories:
+    get:
+      tags: [Categories]
+      operationId: listCategories
+      summary: List categories
+      description: |
+        All categories, flat, sorted by name (case-insensitive) then id. Each carries `parentId`; the caller builds the tree. Any authenticated user.
+      responses:
+        "200": {$ref: "#/components/responses/CategoryList"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    post:
+      tags: [Categories]
+      operationId: createCategory
+      summary: Create a category
+      description: |
+        Maintainer only. `parentId` must name an existing category (else 400 field error on `parentId`); `ancestorIds` is computed by the server. A sibling with the same name (case-insensitive) gives 409 `duplicate`. Names must not start or end with whitespace (400).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CategoryCreate"}
+      responses:
+        "201": {$ref: "#/components/responses/CategoryCreated"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /categories/{id}:
+    get:
+      tags: [Categories]
+      operationId: getCategory
+      summary: Get a category
+      description: |
+        Any authenticated user.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200": {$ref: "#/components/responses/CategoryOK"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    patch:
+      tags: [Categories]
+      operationId: updateCategory
+      summary: Update a category
+      description: |
+        Maintainer only. `version` is required and must equal the current version (else 409 `version_conflict`, `details.version` = current). Only fields present change; `parentId: null` moves the category to the root and `description: null` clears it. Moving under itself or a descendant gives 409 `invalid_parent`. Moving rewrites `ancestorIds` of the whole subtree in the same transaction; only the moved category gets a new version and an audit event. A patch that changes nothing writes nothing and returns the current object.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CategoryPatch"}
+      responses:
+        "200": {$ref: "#/components/responses/CategoryOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /categories/{id}/parameters:
+    get:
+      tags: [Categories]
+      operationId: getCategoryParameters
+      summary: Effective parameter templates of a category
+      description: |
+        The category's effective parameter templates: the bindings of its ancestors from the root down, combined (a lower level can add templates or change `required`, never remove one). `definedIn` is the topmost category that added the template, `requiredSetIn` the deepest category with a row for it (its `required` is the effective one), `own` is true when this category has its own row. Items are ordered by the depth of `definedIn`, then template name (case-insensitive), then id. `version` is the category's version, to be sent with PUT.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200": {$ref: "#/components/responses/BindingsOK"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    put:
+      tags: [Categories]
+      operationId: setCategoryParameters
+      summary: Replace the own bindings of a category
+      description: |
+        Maintainer only. Replaces this category's own bindings with `parameters` (an empty list removes them). Templates must exist and be listed once (400 field errors on `parameters[i].templateId`). `version` is the category's version; it is bumped, and one audit event (objectType category, action update) records `changes.parameters` {before, after}. Replacing with identical bindings changes nothing. Responds with the effective parameters, like GET.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BindingsPut"}
+      responses:
+        "200": {$ref: "#/components/responses/BindingsOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parameter-templates:
+    get:
+      tags: [Parameter templates]
+      operationId: listParameterTemplates
+      summary: List parameter templates
+      description: |
+        All templates sorted by name (case-insensitive) then id. Any authenticated user.
+      responses:
+        "200": {$ref: "#/components/responses/ParameterTemplateList"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    post:
+      tags: [Parameter templates]
+      operationId: createParameterTemplate
+      summary: Create a parameter template
+      description: |
+        Maintainer only. `type` is number, text, choice or boolean. `unit` only for number and must be in the unit table (400 `unknown_unit`); the canonical symbol is stored. `choices` only for choice: at least one, each 1 to 200 characters, no leading or trailing whitespace, no duplicates. Names are unique case-insensitively (409 `duplicate`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ParameterTemplateCreate"}
+      responses:
+        "201": {$ref: "#/components/responses/ParameterTemplateCreated"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parameter-templates/{id}:
+    get:
+      tags: [Parameter templates]
+      operationId: getParameterTemplate
+      summary: Get a parameter template
+      description: |
+        Includes `usage`: the number of categories with a direct binding and of parts whose own parameters hold a value for it. Any authenticated user.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200": {$ref: "#/components/responses/ParameterTemplateDetailOK"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    patch:
+      tags: [Parameter templates]
+      operationId: updateParameterTemplate
+      summary: Update a parameter template
+      description: |
+        Maintainer only. `version` is required. Only fields present change; `unit: null` and `choices: null` clear them. The resulting template must be valid as a whole (changing `type` from number to text also needs `unit: null`). A change of type, unit or choices that would make a value stored in a part invalid is refused with 409 `in_use` and `details.affectedParts` (number of parts); changing a number's unit within the same category (mm to in) is always allowed.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ParameterTemplatePatch"}
+      responses:
+        "200": {$ref: "#/components/responses/ParameterTemplateOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
 components:
   securitySchemes:
     bearerAuth:
@@ -118,6 +300,12 @@ components:
       required: true
       schema: {type: string, const: nosniff}
   parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      description: Object id (24 hex characters). An id that cannot exist answers 404.
+      schema: {$ref: "#/components/schemas/Id"}
     Limit:
       name: limit
       in: query
@@ -180,6 +368,189 @@ components:
         items:
           type: array
           items: {$ref: "#/components/schemas/Unit"}
+    Id:
+      type: string
+      pattern: "^[0-9a-f]{24}$"
+      description: Opaque object id.
+    Actor:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      description: Who made a change, as given by the token (`sub` and display name).
+      properties:
+        id: {type: string}
+        name: {type: string}
+    Category:
+      type: object
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, parentId, ancestorIds, name, description]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1, description: Starts at 1, +1 per change.}
+        createdAt: {type: string, format: date-time, description: RFC 3339 UTC with milliseconds.}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/Actor"}
+        updatedBy: {$ref: "#/components/schemas/Actor"}
+        parentId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+          description: Parent category; null for a top-level category.
+        ancestorIds:
+          type: array
+          description: Ids from the top-level category down to the parent; maintained by the server.
+          items: {$ref: "#/components/schemas/Id"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, maxLength: 2000}
+    CategoryList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Category"}
+    CategoryCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100, description: No leading or trailing whitespace; unique among siblings, case-insensitively.}
+        description: {type: string, maxLength: 2000}
+        parentId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+    CategoryPatch:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version: {type: integer, minimum: 1, description: The version the change is based on.}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
+        parentId:
+          oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+          description: null moves the category to the top level.
+    TemplateType:
+      type: string
+      enum: [number, text, choice, boolean]
+    ParameterTemplate:
+      type: object
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, description, type, unit, choices]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/Actor"}
+        updatedBy: {$ref: "#/components/schemas/Actor"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, maxLength: 2000}
+        type: {$ref: "#/components/schemas/TemplateType"}
+        unit:
+          type: [string, "null"]
+          description: Canonical unit symbol; only for type number. Values of the parameter must carry a unit of the same category.
+        choices:
+          type: array
+          description: Allowed values; only for type choice, otherwise empty.
+          items: {type: string, minLength: 1, maxLength: 200}
+    ParameterTemplateDetail:
+      type: object
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, description, type, unit, choices, usage]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/Actor"}
+        updatedBy: {$ref: "#/components/schemas/Actor"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, maxLength: 2000}
+        type: {$ref: "#/components/schemas/TemplateType"}
+        unit:
+          type: [string, "null"]
+          description: Canonical unit symbol; only for type number. Values of the parameter must carry a unit of the same category.
+        choices:
+          type: array
+          description: Allowed values; only for type choice, otherwise empty.
+          items: {type: string, minLength: 1, maxLength: 200}
+        usage:
+          type: object
+          required: [categoryCount, partCount]
+          additionalProperties: false
+          properties:
+            categoryCount: {type: integer, minimum: 0, description: Categories with a direct binding to this template.}
+            partCount: {type: integer, minimum: 0, description: Parts whose own stored parameters contain this template.}
+    ParameterTemplateList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ParameterTemplate"}
+    ParameterTemplateCreate:
+      type: object
+      required: [name, type]
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100, description: No leading or trailing whitespace; unique case-insensitively.}
+        description: {type: string, maxLength: 2000}
+        type: {$ref: "#/components/schemas/TemplateType"}
+        unit: {type: [string, "null"], description: Symbol or alias from the unit table; only for number.}
+        choices:
+          type: [array, "null"]
+          description: Required (at least one, no duplicates) for choice; not allowed otherwise.
+          items: {type: string, minLength: 1, maxLength: 200}
+    ParameterTemplatePatch:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version: {type: integer, minimum: 1}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: [string, "null"], maxLength: 2000}
+        type: {$ref: "#/components/schemas/TemplateType"}
+        unit: {type: [string, "null"]}
+        choices:
+          type: [array, "null"]
+          items: {type: string, minLength: 1, maxLength: 200}
+    BindingInput:
+      type: object
+      required: [templateId, required]
+      additionalProperties: false
+      properties:
+        templateId: {$ref: "#/components/schemas/Id"}
+        required: {type: boolean}
+    BindingsPut:
+      type: object
+      required: [version, parameters]
+      additionalProperties: false
+      properties:
+        version: {type: integer, minimum: 1, description: The category's version.}
+        parameters:
+          type: array
+          description: The category's own bindings; replaces the existing ones. Each template at most once.
+          items: {$ref: "#/components/schemas/BindingInput"}
+    EffectiveParameter:
+      type: object
+      required: [templateId, required, definedIn, requiredSetIn, own]
+      additionalProperties: false
+      properties:
+        templateId: {$ref: "#/components/schemas/Id"}
+        required: {type: boolean, description: The effective flag, set at `requiredSetIn`.}
+        definedIn: {$ref: "#/components/schemas/Id", description: The topmost category of the chain that bound the template.}
+        requiredSetIn: {$ref: "#/components/schemas/Id", description: The deepest category of the chain with a row for the template.}
+        own: {type: boolean, description: True when this category has its own row for the template.}
+    Bindings:
+      type: object
+      required: [categoryId, version, items]
+      additionalProperties: false
+      properties:
+        categoryId: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1, description: The category's version.}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/EffectiveParameter"}
     Error:
       type: object
       required: [error]
@@ -221,19 +592,25 @@ components:
               type: object
               description: |
                 Extra data, depending on the code. For `invalid_request`, `fields` lists the
-                invalid fields. For `version_conflict`, `version` is the current version.
-                Always present, possibly empty.
+                invalid fields (every problem at once); `duplicate` also lists the conflicting
+                fields there. For `version_conflict`, `version` is the current version. For
+                `in_use` on a parameter template, `affectedParts` is the number of parts whose
+                values the change would invalidate. Always present, possibly empty.
               additionalProperties: true
               properties:
                 fields:
                   type: array
                   items: {$ref: "#/components/schemas/FieldError"}
+                version: {type: integer}
+                affectedParts: {type: integer}
     FieldError:
       type: object
       required: [field, code, message]
       properties:
-        field: {type: string}
-        code: {type: string}
+        field: {type: string, description: "JSON name of the field, e.g. `name`, `parentId`, `choices[1]`, `parameters[0].templateId`."}
+        code:
+          type: string
+          description: "One of `required`, `invalid`, `too_long`, `surrounding_whitespace`, `not_found`, `duplicate`."
         message: {type: string}
   responses:
     BadRequest:
@@ -246,6 +623,54 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
+    CategoryList:
+      description: The categories.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/CategoryList"}
+    CategoryOK:
+      description: The category.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Category"}
+    CategoryCreated:
+      description: The created category.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Category"}
+    BindingsOK:
+      description: Effective parameter templates.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Bindings"}
+    ParameterTemplateList:
+      description: The templates.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ParameterTemplateList"}
+    ParameterTemplateOK:
+      description: The template.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ParameterTemplate"}
+    ParameterTemplateCreated:
+      description: The created template.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ParameterTemplate"}
+    ParameterTemplateDetailOK:
+      description: The template with its usage.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ParameterTemplateDetail"}
     Unauthenticated:
       description: 401 `unauthenticated`. The token is missing, invalid or expired.
       headers:

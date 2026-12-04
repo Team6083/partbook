@@ -27,6 +27,11 @@ func stringOnly(field string) bson.D {
 	return bson.D{{Key: field, Value: bson.D{{Key: "$type", Value: "string"}}}}
 }
 
+// activeOnly limits a partial index to documents with status "active".
+func activeOnly() bson.D {
+	return bson.D{{Key: "status", Value: "active"}}
+}
+
 // indexes returns the indexes of every collection (spec section 3).
 func indexes() map[string][]mongo.IndexModel {
 	return map[string][]mongo.IndexModel{
@@ -53,13 +58,19 @@ func indexes() map[string][]mongo.IndexModel {
 			uniqueCI("name_ci_unique", bson.D{{Key: "name", Value: 1}}),
 		},
 		ManufacturerParts: {
-			uniqueCI("companyId_mpn_ci_unique", bson.D{{Key: "companyId", Value: 1}, {Key: "mpn", Value: 1}}),
+			// Unique only among active manufacturer parts, so a future part
+			// revision can reuse the mpn once the old one is deactivated.
+			{Keys: bson.D{{Key: "companyId", Value: 1}, {Key: "mpn", Value: 1}},
+				Options: options.Index().SetName("companyId_mpn_ci_active_unique").SetUnique(true).
+					SetCollation(ciCollation()).SetPartialFilterExpression(activeOnly())},
 			idx("partId", bson.D{{Key: "partId", Value: 1}}),
 		},
 		SupplierParts: {
+			// Unique only among active supplier parts that have a sku (see the
+			// manufacturerParts index above).
 			{Keys: bson.D{{Key: "companyId", Value: 1}, {Key: "sku", Value: 1}},
-				Options: options.Index().SetName("companyId_sku_ci_unique").SetUnique(true).
-					SetCollation(ciCollation()).SetPartialFilterExpression(stringOnly("sku"))},
+				Options: options.Index().SetName("companyId_sku_ci_active_unique").SetUnique(true).
+					SetCollation(ciCollation()).SetPartialFilterExpression(append(stringOnly("sku"), activeOnly()...))},
 			idx("partId", bson.D{{Key: "partId", Value: 1}}),
 			// Not in the spec: in-use checks for companies and manufacturer parts.
 			idx("companyId", bson.D{{Key: "companyId", Value: 1}}),

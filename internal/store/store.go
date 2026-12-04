@@ -84,10 +84,20 @@ func (s *Store) Close(ctx context.Context) error {
 }
 
 // WithTransaction runs fn inside a MongoDB transaction (retrying transient
-// errors as the driver does). fn must pass the ctx it receives to every
-// database call. The transaction commits when fn returns nil and aborts when
-// it returns an error, which is returned unchanged. Requires a replica set.
+// errors as the driver does, so fn must be safe to run again). fn must pass
+// the ctx it receives to every database call. The transaction commits when fn
+// returns nil and aborts when it returns an error, which is returned
+// unchanged. Requires a replica set.
+//
+// It is reentrant: when ctx already carries a session (an outer
+// WithTransaction, as the batch import will use) fn simply runs in it with the
+// same ctx, no nested transaction is opened, and commit or abort stays with
+// the outermost caller. Reads inside see the transaction's own uncommitted
+// writes.
 func (s *Store) WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
+	if mongo.SessionFromContext(ctx) != nil {
+		return fn(ctx)
+	}
 	sess, err := s.Client.StartSession()
 	if err != nil {
 		return fmt.Errorf("start session: %w", err)
