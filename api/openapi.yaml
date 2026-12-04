@@ -47,6 +47,8 @@ tags:
     description: A part as a manufacturer makes it (company and mpn); can be deactivated.
   - name: Supplier parts
     description: A part as a supplier sells it (company, sku or url, pack size); can be deactivated.
+  - name: Audit
+    description: The audit log of every change.
 paths:
   /me:
     get:
@@ -175,6 +177,24 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    delete:
+      tags: [Categories]
+      operationId: deleteCategory
+      summary: Delete a category
+      description: |
+        Admin only (a maintainer gets 403 `forbidden`). `?version=` is the current version of the object (400 when missing or invalid, 409 `version_conflict` with `details.version` when stale). A category that still has subcategories or parts (any status) is 409 `in_use` with `details.subcategoryCount` and `details.partCount`. Its own parameter bindings are deleted with it and recorded in the event as `changes.parameters` `{before: [...], after: null}`. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {$ref: "#/components/parameters/ObjectVersion"}
+      responses:
+        "204": {$ref: "#/components/responses/Deleted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /categories/{id}/parameters:
     get:
       tags: [Categories]
@@ -276,6 +296,24 @@ paths:
             schema: {$ref: "#/components/schemas/ParameterTemplatePatch"}
       responses:
         "200": {$ref: "#/components/responses/ParameterTemplateOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    delete:
+      tags: [Parameter templates]
+      operationId: deleteParameterTemplate
+      summary: Delete a parameter template
+      description: |
+        Admin only (a maintainer gets 403 `forbidden`). `?version=` is the current version of the object (400 when missing or invalid, 409 `version_conflict` with `details.version` when stale). A template that a category still binds, or that any part holds an own value for, is 409 `in_use` with `details.categoryCount` and `details.partCount`. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {$ref: "#/components/parameters/ObjectVersion"}
+      responses:
+        "204": {$ref: "#/components/responses/Deleted"}
         "400": {$ref: "#/components/responses/BadRequest"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
@@ -400,6 +438,70 @@ paths:
         content:
           application/json:
             schema: {$ref: "#/components/schemas/PartPatch"}
+      responses:
+        "200": {$ref: "#/components/responses/PartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    delete:
+      tags: [Parts]
+      operationId: deletePart
+      summary: Delete a part
+      description: |
+        Admin only (a maintainer gets 403 `forbidden`). `?version=` is the current version of the object (400 when missing or invalid, 409 `version_conflict` with `details.version` when stale). A template part that still has variants (any status) is 409 `in_use` with `details.variantCount`. The part's manufacturer parts and supplier parts are deleted with it in the same transaction, each with its own `delete` audit event (objectType `manufacturer_part` or `supplier_part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {$ref: "#/components/parameters/ObjectVersion"}
+      responses:
+        "204": {$ref: "#/components/responses/Deleted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parts/{id}/deactivate:
+    post:
+      tags: [Parts]
+      operationId: deactivatePart
+      summary: Deactivate a part
+      description: |
+        Maintainer only. The body carries the current `version` (400 when missing, 409 `version_conflict` when stale). Deactivating a part that is already inactive is 409 `invalid_transition`. One audit event (action `deactivate`) records `changes.status`. Inactive parts stay readable; `GET /parts` lists only active parts unless `status` says otherwise. Responds with the part.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StatusChange"}
+      responses:
+        "200": {$ref: "#/components/responses/PartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /parts/{id}/activate:
+    post:
+      tags: [Parts]
+      operationId: activatePart
+      summary: Activate a part
+      description: |
+        Maintainer only. The body carries the current `version` (400 when missing, 409 `version_conflict` when stale). Activating a part that is already active is 409 `invalid_transition`. One audit event (action `activate`) records `changes.status`. Inactive parts stay readable; `GET /parts` lists only active parts unless `status` says otherwise. Responds with the part.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StatusChange"}
       responses:
         "200": {$ref: "#/components/responses/PartOK"}
         "400": {$ref: "#/components/responses/BadRequest"}
@@ -568,6 +670,24 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    delete:
+      tags: [Companies]
+      operationId: deleteCompany
+      summary: Delete a company
+      description: |
+        Admin only (a maintainer gets 403 `forbidden`). `?version=` is the current version of the object (400 when missing or invalid, 409 `version_conflict` with `details.version` when stale). A company that still has manufacturer parts or supplier parts (any status) is 409 `in_use` with `details.manufacturerPartCount` and `details.supplierPartCount`. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {$ref: "#/components/parameters/ObjectVersion"}
+      responses:
+        "204": {$ref: "#/components/responses/Deleted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /parts/{id}/manufacturer-parts:
     get:
       tags: [Manufacturer parts]
@@ -673,6 +793,24 @@ paths:
             schema: {$ref: "#/components/schemas/ManufacturerPartPatch"}
       responses:
         "200": {$ref: "#/components/responses/ManufacturerPartOK"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    delete:
+      tags: [Manufacturer parts]
+      operationId: deleteManufacturerPart
+      summary: Delete a manufacturer part
+      description: |
+        Admin only (a maintainer gets 403 `forbidden`). `?version=` is the current version of the object (400 when missing or invalid, 409 `version_conflict` with `details.version` when stale). A manufacturer part that any supplier part (any status) points at is 409 `in_use` with `details.supplierPartCount`. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {$ref: "#/components/parameters/ObjectVersion"}
+      responses:
+        "204": {$ref: "#/components/responses/Deleted"}
         "400": {$ref: "#/components/responses/BadRequest"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
@@ -838,6 +976,24 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+    delete:
+      tags: [Supplier parts]
+      operationId: deleteSupplierPart
+      summary: Delete a supplier part
+      description: |
+        Admin only (a maintainer gets 403 `forbidden`). `?version=` is the current version of the object (400 when missing or invalid, 409 `version_conflict` with `details.version` when stale). Nothing references a supplier part, so it can always be deleted. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {$ref: "#/components/parameters/ObjectVersion"}
+      responses:
+        "204": {$ref: "#/components/responses/Deleted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /supplier-parts/{id}/deactivate:
     post:
       tags: [Supplier parts]
@@ -884,6 +1040,41 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /audit-events:
+    get:
+      tags: [Audit]
+      operationId: listAuditEvents
+      summary: List audit events
+      description: |
+        Maintainer or admin (a plain user gets 403 `forbidden`). Every write records one event in the same transaction as the change. Filters: `objectType` (one of the six types; invalid or empty is 400), `objectId` (only together with `objectType`, else 400), `actor` (the token `sub` of whoever made the change) and `importId` (all events of one batch import). Newest first (`at` descending, then `id` descending), in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page). The cursor is a keyset position, so it stays valid while new events arrive and every event appears exactly once.
+      parameters:
+        - name: objectType
+          in: query
+          schema: {$ref: "#/components/schemas/AuditObjectType"}
+        - name: objectId
+          in: query
+          description: Id of the object; requires `objectType`.
+          schema: {type: string}
+        - name: actor
+          in: query
+          description: The `sub` of the actor.
+          schema: {type: string}
+        - name: importId
+          in: query
+          description: Only the events written by this batch import.
+          schema: {type: string}
+        - {$ref: "#/components/parameters/Cursor"}
+        - name: limit
+          in: query
+          description: Page size. Default 50, maximum 200 (larger values are clamped); below 1 or non-numeric is 400.
+          schema: {type: integer, minimum: 1, default: 50}
+      responses:
+        "200": {$ref: "#/components/responses/AuditEventList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
 components:
   securitySchemes:
     bearerAuth:
@@ -921,6 +1112,12 @@ components:
       required: true
       description: Object id (24 hex characters). An id that cannot exist answers 404.
       schema: {$ref: "#/components/schemas/Id"}
+    ObjectVersion:
+      name: version
+      in: query
+      required: true
+      description: The current version of the object (400 when missing or invalid, 409 `version_conflict` when stale).
+      schema: {type: integer, minimum: 1}
     Limit:
       name: limit
       in: query
@@ -1482,6 +1679,56 @@ components:
         packQuantity: {type: string}
         packUnit: {type: [string, "null"]}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
+    AuditObjectType:
+      type: string
+      enum: [category, parameter_template, part, company, manufacturer_part, supplier_part]
+    Change:
+      type: object
+      required: [before, after]
+      additionalProperties: false
+      description: The value of one field before and after a change. Values are free-form JSON.
+      properties:
+        before: {}
+        after: {}
+    AuditEvent:
+      type: object
+      required: [id, actor, action, objectType, objectId, at, changes, importId]
+      additionalProperties: false
+      description: |
+        One change to one object, written in the same transaction as the change.
+
+        `changes` maps each changed field to `{before, after}` (values are free-form JSON):
+        - `create`: every field of the new object, with `before` null for every field.
+        - `update`: only the fields that changed. A category's bindings appear as `parameters`, a part's own parameter values as `parameters`.
+        - `deactivate` and `activate`: `status` only.
+        - `delete`: every field of the object as it was, with `after` null for every field (a deleted category also has `parameters` with its bindings). Deleting a part writes one more `delete` event for each manufacturer part and supplier part deleted with it.
+        - `import` (a batch import): the action is always `import` and `importId` is shared by the whole batch. `changes.before` null means the object was created by the import: `before` is null for every field of a created object, whereas an object that already existed shows `before` values for the fields the import changed.
+      properties:
+        id: {type: string}
+        actor: {$ref: "#/components/schemas/Actor"}
+        action:
+          type: string
+          enum: [create, update, deactivate, activate, delete, import]
+        objectType: {$ref: "#/components/schemas/AuditObjectType"}
+        objectId: {type: string}
+        at: {type: string, format: date-time}
+        changes:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/Change"}
+        importId:
+          type: [string, "null"]
+          description: Set on events written by a batch import; the whole batch shares one id.
+    AuditEventList:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AuditEvent"}
+        nextCursor:
+          type: [string, "null"]
+          description: Cursor of the next page; null on the last page.
     Error:
       type: object
       required: [error]
@@ -1526,7 +1773,7 @@ components:
                 invalid fields (every problem at once); `duplicate` also lists the conflicting
                 fields there. For `version_conflict`, `version` is the current version. For
                 `in_use` on a parameter template, `affectedParts` is the number of parts whose
-                values the change would invalidate; on a part, `affectedSupplierParts` is the number of supplier parts whose `packUnit` a unit change would make incompatible; on a company, `affectedManufacturerParts` and `affectedSupplierParts` count the parts that stop it from losing a role. Always present, possibly empty.
+                values the change would invalidate; on a part, `affectedSupplierParts` is the number of supplier parts whose `packUnit` a unit change would make incompatible; on a company, `affectedManufacturerParts` and `affectedSupplierParts` count the parts that stop it from losing a role. For a delete refused with `in_use`, the counts of what still references the object: `subcategoryCount` and `partCount` (category), `categoryCount` and `partCount` (parameter template), `variantCount` (part), `manufacturerPartCount` and `supplierPartCount` (company), `supplierPartCount` (manufacturer part). Always present, possibly empty.
               additionalProperties: true
               properties:
                 fields:
@@ -1536,6 +1783,12 @@ components:
                 affectedParts: {type: integer}
                 affectedSupplierParts: {type: integer}
                 affectedManufacturerParts: {type: integer}
+                subcategoryCount: {type: integer}
+                partCount: {type: integer}
+                categoryCount: {type: integer}
+                variantCount: {type: integer}
+                manufacturerPartCount: {type: integer}
+                supplierPartCount: {type: integer}
     FieldError:
       type: object
       required: [field, code, message]
@@ -1688,6 +1941,15 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/SupplierPart"}
+    Deleted:
+      description: Deleted; no body.
+      headers: *errorHeaders
+    AuditEventList:
+      description: A page of audit events, newest first.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/AuditEventList"}
     Unauthenticated:
       description: 401 `unauthenticated`. The token is missing, invalid or expired.
       headers:

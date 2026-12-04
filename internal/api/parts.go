@@ -21,6 +21,9 @@ func (h *partHandlers) routes() []Route {
 		{Method: http.MethodPatch, Path: "/parts/{id}", Access: auth.Maintainer, Handler: h.patch},
 		{Method: http.MethodPut, Path: "/parts/{id}/parameters/{templateId}", Access: auth.Maintainer, Handler: h.putParameter},
 		{Method: http.MethodDelete, Path: "/parts/{id}/parameters/{templateId}", Access: auth.Maintainer, Handler: h.deleteParameter},
+		{Method: http.MethodPost, Path: "/parts/{id}/deactivate", Access: auth.Maintainer, Handler: h.status(parts.StatusInactive)},
+		{Method: http.MethodPost, Path: "/parts/{id}/activate", Access: auth.Maintainer, Handler: h.status(parts.StatusActive)},
+		{Method: http.MethodDelete, Path: "/parts/{id}", Access: auth.Admin, Handler: h.delete},
 		{Method: http.MethodGet, Path: "/parts/{id}/variants", Access: auth.User, Handler: h.variants},
 	}
 }
@@ -116,4 +119,25 @@ func (h *partHandlers) deleteParameter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	apierr.WriteJSON(w, http.StatusOK, p)
+}
+
+// status serves deactivate (to = inactive) or activate (to = active).
+func (h *partHandlers) status(to string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		version, err := decodeStatusVersion(r)
+		if err != nil {
+			apierr.Write(w, r, err)
+			return
+		}
+		p, err := h.svc.SetStatus(r.Context(), actor(r), r.PathValue("id"), version, to)
+		if err != nil {
+			apierr.Write(w, r, err)
+			return
+		}
+		apierr.WriteJSON(w, http.StatusOK, p)
+	}
+}
+
+func (h *partHandlers) delete(w http.ResponseWriter, r *http.Request) {
+	deleteHandler(w, r, h.svc.Delete)
 }

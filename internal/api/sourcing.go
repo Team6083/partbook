@@ -21,12 +21,14 @@ func (h *sourcingHandlers) routes() []Route {
 		{Method: http.MethodPost, Path: "/companies", Access: auth.Maintainer, Handler: h.createCompany},
 		{Method: http.MethodGet, Path: "/companies/{id}", Access: auth.User, Handler: h.getCompany},
 		{Method: http.MethodPatch, Path: "/companies/{id}", Access: auth.Maintainer, Handler: h.patchCompany},
+		{Method: http.MethodDelete, Path: "/companies/{id}", Access: auth.Admin, Handler: h.deleteCompany},
 
 		{Method: http.MethodGet, Path: "/parts/{id}/manufacturer-parts", Access: auth.User, Handler: h.listPartMPs},
 		{Method: http.MethodPost, Path: "/parts/{id}/manufacturer-parts", Access: auth.Maintainer, Handler: h.createMP},
 		{Method: http.MethodGet, Path: "/manufacturer-parts", Access: auth.User, Handler: h.listMPs},
 		{Method: http.MethodGet, Path: "/manufacturer-parts/{id}", Access: auth.User, Handler: h.getMP},
 		{Method: http.MethodPatch, Path: "/manufacturer-parts/{id}", Access: auth.Maintainer, Handler: h.patchMP},
+		{Method: http.MethodDelete, Path: "/manufacturer-parts/{id}", Access: auth.Admin, Handler: h.deleteMP},
 		{Method: http.MethodPost, Path: "/manufacturer-parts/{id}/deactivate", Access: auth.Maintainer, Handler: h.mpStatus(store.StatusInactive)},
 		{Method: http.MethodPost, Path: "/manufacturer-parts/{id}/activate", Access: auth.Maintainer, Handler: h.mpStatus(store.StatusActive)},
 
@@ -35,6 +37,7 @@ func (h *sourcingHandlers) routes() []Route {
 		{Method: http.MethodGet, Path: "/supplier-parts", Access: auth.User, Handler: h.listSPs},
 		{Method: http.MethodGet, Path: "/supplier-parts/{id}", Access: auth.User, Handler: h.getSP},
 		{Method: http.MethodPatch, Path: "/supplier-parts/{id}", Access: auth.Maintainer, Handler: h.patchSP},
+		{Method: http.MethodDelete, Path: "/supplier-parts/{id}", Access: auth.Admin, Handler: h.deleteSP},
 		{Method: http.MethodPost, Path: "/supplier-parts/{id}/deactivate", Access: auth.Maintainer, Handler: h.spStatus(store.StatusInactive)},
 		{Method: http.MethodPost, Path: "/supplier-parts/{id}/activate", Access: auth.Maintainer, Handler: h.spStatus(store.StatusActive)},
 	}
@@ -280,4 +283,18 @@ func (h *sourcingHandlers) spStatus(to string) http.HandlerFunc {
 		}
 		apierr.WriteJSON(w, http.StatusOK, p.View())
 	}
+}
+
+// ----- deletes (admin) -----
+
+func (h *sourcingHandlers) deleteCompany(w http.ResponseWriter, r *http.Request) {
+	deleteHandler(w, r, h.svc.DeleteCompany)
+}
+
+func (h *sourcingHandlers) deleteMP(w http.ResponseWriter, r *http.Request) {
+	deleteHandler(w, r, h.svc.DeleteManufacturerPart)
+}
+
+func (h *sourcingHandlers) deleteSP(w http.ResponseWriter, r *http.Request) {
+	deleteHandler(w, r, h.svc.DeleteSupplierPart)
 }

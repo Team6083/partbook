@@ -250,3 +250,31 @@ func (s *Service) ListCompanies(ctx context.Context, v url.Values) (*CompanyPage
 	}
 	return out, nil
 }
+
+// DeleteCompany deletes the company id read at version (admin, spec 4.4)
+// with store.Delete. A company that still has manufacturer parts or supplier
+// parts, active or inactive, is 409 in_use with details.manufacturerPartCount
+// and details.supplierPartCount.
+func (s *Service) DeleteCompany(ctx context.Context, actor store.Actor, id string, version int) error {
+	oid, ok := ParseID(id)
+	if !ok {
+		return apierr.NotFound("company not found")
+	}
+	return store.Delete(ctx, s.st, companyKind, actor, oid, version, store.DeleteHooks[*Company]{
+		InUse: func(ctx context.Context, c *Company) error {
+			mps, err := s.st.DB.Collection(store.ManufacturerParts).CountDocuments(ctx, bson.D{{Key: "companyId", Value: c.ID}})
+			if err != nil {
+				return err
+			}
+			sps, err := s.st.DB.Collection(store.SupplierParts).CountDocuments(ctx, bson.D{{Key: "companyId", Value: c.ID}})
+			if err != nil {
+				return err
+			}
+			if mps == 0 && sps == 0 {
+				return nil
+			}
+			return apierr.InUse("the company still has manufacturer parts or supplier parts").
+				WithDetails("manufacturerPartCount", mps).WithDetails("supplierPartCount", sps)
+		},
+	})
+}

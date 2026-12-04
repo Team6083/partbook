@@ -41,10 +41,11 @@ const (
 	TrackingPackaged   = "packaged"
 )
 
-// Part statuses. Only deactivate/activate (phase 6) change the status.
+// Part statuses (the shared store.StatusActive and store.StatusInactive).
+// Only SetStatus (deactivate/activate) changes the status.
 const (
-	StatusActive   = "active"
-	StatusInactive = "inactive"
+	StatusActive   = store.StatusActive
+	StatusInactive = store.StatusInactive
 )
 
 func validTrackingMode(s string) bool {
@@ -120,6 +121,10 @@ func (p *Part) View() PartView {
 	}
 	return v
 }
+
+// CurrentStatus and AssignStatus implement store.StatusDoc.
+func (p *Part) CurrentStatus() string { return p.Status }
+func (p *Part) AssignStatus(s string) { p.Status = s }
 
 // AuditView implements store.Doc: the stored fields only, never the computed
 // effective and missing parameters.

@@ -184,7 +184,9 @@ type rowSpec struct {
 
 // replaceRows makes the own rows of category cat equal to want and returns
 // the audit change for "parameters" (nil when nothing differs). Rows that are
-// unchanged are left alone; changed ones get their version bumped.
+// unchanged are left alone; changed ones get their version bumped. Every
+// template that gets a new or changed row is locked (store.LockReferenced) so
+// a concurrent delete of the template conflicts with this write.
 func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.ObjectID, input []BindingInput, want []rowSpec) (map[string]store.Change, error) {
 	// Templates must exist (field errors by input position).
 	ids := make([]bson.ObjectID, len(want))
@@ -242,10 +244,16 @@ func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.O
 		row, ok := have[w.tmpl]
 		switch {
 		case !ok:
+			if err := s.st.LockReferenced(ctx, templateKind, w.tmpl); err != nil {
+				return nil, err
+			}
 			r := &CategoryParameter{CategoryID: cat, TemplateID: w.tmpl, Required: w.required}
 			r.Init(actor)
 			insert = append(insert, r)
 		case row.Required != w.required:
+			if err := s.st.LockReferenced(ctx, templateKind, w.tmpl); err != nil {
+				return nil, err
+			}
 			row.Required = w.required
 			row.Touch(actor)
 			if _, err := coll.ReplaceOne(ctx, bson.D{{Key: "_id", Value: row.ID}}, row); err != nil {

@@ -273,3 +273,39 @@ func nullable(o optional.Optional[string]) *string {
 	v := o.Value
 	return &v
 }
+
+// DeleteManufacturerPart deletes the manufacturer part id read at version
+// (admin, spec 4.4) with store.Delete. A manufacturer part that any supplier
+// part (active or inactive) points at is 409 in_use with
+// details.supplierPartCount.
+func (s *Service) DeleteManufacturerPart(ctx context.Context, actor store.Actor, id string, version int) error {
+	oid, ok := ParseID(id)
+	if !ok {
+		return apierr.NotFound("manufacturer part not found")
+	}
+	return store.Delete(ctx, s.st, manufacturerPartKind, actor, oid, version, store.DeleteHooks[*ManufacturerPart]{
+		InUse: func(ctx context.Context, m *ManufacturerPart) error {
+			n, err := s.st.DB.Collection(store.SupplierParts).CountDocuments(ctx, bson.D{{Key: "manufacturerPartId", Value: m.ID}})
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return nil
+			}
+			return apierr.InUse("supplier parts still point at the manufacturer part").WithDetails("supplierPartCount", n)
+		},
+	})
+}
+
+// DeletePartChildren deletes every supplier part and manufacturer part of the
+// part partID (in that order, since supplier parts may point at manufacturer
+// parts), one delete audit event each. It is the cascade of deleting a part
+// and must run inside that delete's transaction.
+func DeletePartChildren(ctx context.Context, st *store.Store, actor store.Actor, partID bson.ObjectID) error {
+	filter := bson.D{{Key: "partId", Value: partID}}
+	if _, err := store.DeleteCascade[*SupplierPart](ctx, st, supplierPartKind, actor, filter); err != nil {
+		return err
+	}
+	_, err := store.DeleteCascade[*ManufacturerPart](ctx, st, manufacturerPartKind, actor, filter)
+	return err
+}

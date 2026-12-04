@@ -21,12 +21,14 @@ func (h *catalogHandlers) routes() []Route {
 		{Method: http.MethodPost, Path: "/categories", Access: auth.Maintainer, Handler: h.createCategory},
 		{Method: http.MethodGet, Path: "/categories/{id}", Access: auth.User, Handler: h.getCategory},
 		{Method: http.MethodPatch, Path: "/categories/{id}", Access: auth.Maintainer, Handler: h.patchCategory},
+		{Method: http.MethodDelete, Path: "/categories/{id}", Access: auth.Admin, Handler: h.deleteCategory},
 		{Method: http.MethodGet, Path: "/categories/{id}/parameters", Access: auth.User, Handler: h.getBindings},
 		{Method: http.MethodPut, Path: "/categories/{id}/parameters", Access: auth.Maintainer, Handler: h.putBindings},
 		{Method: http.MethodGet, Path: "/parameter-templates", Access: auth.User, Handler: h.listTemplates},
 		{Method: http.MethodPost, Path: "/parameter-templates", Access: auth.Maintainer, Handler: h.createTemplate},
 		{Method: http.MethodGet, Path: "/parameter-templates/{id}", Access: auth.User, Handler: h.getTemplate},
 		{Method: http.MethodPatch, Path: "/parameter-templates/{id}", Access: auth.Maintainer, Handler: h.patchTemplate},
+		{Method: http.MethodDelete, Path: "/parameter-templates/{id}", Access: auth.Admin, Handler: h.deleteTemplate},
 	}
 }
 
@@ -187,4 +189,12 @@ func (h *catalogHandlers) patchTemplate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	apierr.WriteJSON(w, http.StatusOK, t.View())
+}
+
+func (h *catalogHandlers) deleteCategory(w http.ResponseWriter, r *http.Request) {
+	deleteHandler(w, r, h.svc.DeleteCategory)
+}
+
+func (h *catalogHandlers) deleteTemplate(w http.ResponseWriter, r *http.Request) {
+	deleteHandler(w, r, h.svc.DeleteTemplate)
 }

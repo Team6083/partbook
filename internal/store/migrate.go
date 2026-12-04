@@ -78,11 +78,16 @@ func indexes() map[string][]mongo.IndexModel {
 		},
 		AuditEvents: {
 			idx("objectType_objectId_at", bson.D{{Key: "objectType", Value: 1}, {Key: "objectId", Value: 1}, {Key: "at", Value: 1}}),
-			// Not in the spec: listing by time, newest first.
-			idx("at_desc", bson.D{{Key: "at", Value: -1}}),
-			{Keys: bson.D{{Key: "importId", Value: 1}, {Key: "at", Value: -1}},
-				Options: options.Index().SetName("importId_at").SetPartialFilterExpression(stringOnly("importId"))},
-			idx("actor.id_at", bson.D{{Key: "actor.id", Value: 1}, {Key: "at", Value: -1}}),
+			// Not in the spec: GET /audit-events lists newest first, ordered by
+			// (at, _id) with a keyset cursor on the same pair, so every filter
+			// combination has an index that ends in at, _id (read backwards)
+			// and MongoDB never sorts in memory.
+			idx("at_id_desc", bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
+			idx("objectType_at_id", bson.D{{Key: "objectType", Value: 1}, {Key: "at", Value: 1}, {Key: "_id", Value: 1}}),
+			idx("objectType_objectId_at_id", bson.D{{Key: "objectType", Value: 1}, {Key: "objectId", Value: 1}, {Key: "at", Value: 1}, {Key: "_id", Value: 1}}),
+			{Keys: bson.D{{Key: "importId", Value: 1}, {Key: "at", Value: 1}, {Key: "_id", Value: 1}},
+				Options: options.Index().SetName("importId_at_id").SetPartialFilterExpression(stringOnly("importId"))},
+			idx("actor.id_at_id", bson.D{{Key: "actor.id", Value: 1}, {Key: "at", Value: 1}, {Key: "_id", Value: 1}}),
 		},
 	}
 }

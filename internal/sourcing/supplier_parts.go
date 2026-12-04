@@ -459,3 +459,14 @@ func (s *Service) ListSupplierParts(ctx context.Context, v url.Values) (*Supplie
 	}
 	return out, nil
 }
+
+// DeleteSupplierPart deletes the supplier part id read at version (admin,
+// spec 4.4) with store.Delete. Nothing references a supplier part, so there
+// are no in-use checks.
+func (s *Service) DeleteSupplierPart(ctx context.Context, actor store.Actor, id string, version int) error {
+	oid, ok := ParseID(id)
+	if !ok {
+		return apierr.NotFound("supplier part not found")
+	}
+	return store.Delete(ctx, s.st, supplierPartKind, actor, oid, version, store.DeleteHooks[*SupplierPart]{})
+}

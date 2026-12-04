@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/team6083/partbook/internal/audit"
 	"github.com/team6083/partbook/internal/auth"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/httpx"
@@ -18,6 +19,7 @@ type Deps struct {
 	Catalog  *catalog.Service
 	Parts    *parts.Service
 	Sourcing *sourcing.Service
+	Audit    *audit.Service
 }
 
 // Routes is the route table of the API. Every route must also be described
@@ -29,7 +31,8 @@ func Routes(d Deps) []Route {
 	}
 	routes = append(routes, (&catalogHandlers{svc: d.Catalog}).routes()...)
 	routes = append(routes, (&partHandlers{svc: d.Parts}).routes()...)
-	return append(routes, (&sourcingHandlers{svc: d.Sourcing}).routes()...)
+	routes = append(routes, (&sourcingHandlers{svc: d.Sourcing}).routes()...)
+	return append(routes, (&auditHandlers{svc: d.Audit}).routes()...)
 }
 
 // Options configure the HTTP handler.

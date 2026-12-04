@@ -304,3 +304,28 @@ func (s *Service) checkStoredValues(ctx context.Context, id bson.ObjectID, next 
 	}
 	return nil
 }
+
+// DeleteTemplate deletes the template id read at version (admin, spec 4.4)
+// with store.Delete. A template that a category still binds or that any
+// part's own parameters still hold a value for is 409 in_use with
+// details.categoryCount and details.partCount (the same counts as
+// TemplateUsage).
+func (s *Service) DeleteTemplate(ctx context.Context, actor store.Actor, id string, version int) error {
+	oid, ok := ParseID(id)
+	if !ok {
+		return apierr.NotFound("parameter template not found")
+	}
+	return store.Delete(ctx, s.st, templateKind, actor, oid, version, store.DeleteHooks[*ParameterTemplate]{
+		InUse: func(ctx context.Context, t *ParameterTemplate) error {
+			u, err := s.TemplateUsage(ctx, t.ID)
+			if err != nil {
+				return err
+			}
+			if u.CategoryCount == 0 && u.PartCount == 0 {
+				return nil
+			}
+			return apierr.InUse("the parameter template is still used by categories or parts").
+				WithDetails("categoryCount", u.CategoryCount).WithDetails("partCount", u.PartCount)
+		},
+	})
+}

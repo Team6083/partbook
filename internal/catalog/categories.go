@@ -250,3 +250,55 @@ func sameID(a, b *bson.ObjectID) bool {
 	}
 	return *a == *b
 }
+
+// DeleteCategory deletes the category id read at version (admin, spec 4.4)
+// with store.Delete. A category that still has subcategories or parts (any
+// status) is 409 in_use with details.subcategoryCount and details.partCount.
+// Its own binding rows are deleted with it and recorded in the delete event
+// as changes.parameters {before: [...], after: null}.
+func (s *Service) DeleteCategory(ctx context.Context, actor store.Actor, id string, version int) error {
+	oid, ok := ParseID(id)
+	if !ok {
+		return apierr.NotFound("category not found")
+	}
+	return store.Delete(ctx, s.st, categoryKind, actor, oid, version, store.DeleteHooks[*Category]{
+		InUse: func(ctx context.Context, c *Category) error {
+			subs, err := s.st.DB.Collection(store.Categories).CountDocuments(ctx, bson.D{{Key: "parentId", Value: c.ID}})
+			if err != nil {
+				return err
+			}
+			parts, err := s.st.DB.Collection(store.Parts).CountDocuments(ctx, bson.D{{Key: "categoryId", Value: c.ID}})
+			if err != nil {
+				return err
+			}
+			if subs == 0 && parts == 0 {
+				return nil
+			}
+			return apierr.InUse("the category still has subcategories or parts").
+				WithDetails("subcategoryCount", subs).WithDetails("partCount", parts)
+		},
+		Cascade: func(ctx context.Context, c *Category) (map[string]store.Change, error) {
+			coll := s.st.DB.Collection(store.CategoryParameters)
+			cur, err := coll.Find(ctx, bson.D{{Key: "categoryId", Value: c.ID}})
+			if err != nil {
+				return nil, err
+			}
+			var rows []CategoryParameter
+			if err := cur.All(ctx, &rows); err != nil {
+				return nil, err
+			}
+			if len(rows) == 0 {
+				return nil, nil
+			}
+			before := bindingList(func(yield func(bson.ObjectID, bool)) {
+				for _, r := range rows {
+					yield(r.TemplateID, r.Required)
+				}
+			})
+			if _, err := coll.DeleteMany(ctx, bson.D{{Key: "categoryId", Value: c.ID}}); err != nil {
+				return nil, err
+			}
+			return map[string]store.Change{"parameters": {Before: before}}, nil
+		},
+	})
+}

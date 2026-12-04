@@ -16,6 +16,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/team6083/partbook/internal/api"
+	"github.com/team6083/partbook/internal/audit"
 	"github.com/team6083/partbook/internal/auth"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/openapitest"
@@ -47,9 +48,10 @@ func newEnv(t *testing.T) *env {
 	v := fakeVerifier{
 		"alice": {Sub: "sub-alice", Name: "Alice", Roles: roles.Held{Realm: []string{"staff"}}},
 		"bob":   {Sub: "sub-bob", Name: "Bob", Roles: roles.Held{Realm: []string{"staff", "maint"}}},
+		"carol": {Sub: "sub-carol", Name: "Carol", Roles: roles.Held{Realm: []string{"admin"}}},
 	}
 	a := auth.New(v, auth.RoleConfig{Allowed: parse(t, "staff"), Maintainer: parse(t, "maint"), Admin: parse(t, "admin")})
-	h := api.NewHandler(a, api.Deps{Catalog: catalog.New(st), Parts: parts.New(st), Sourcing: sourcing.New(st)}, api.Options{Version: "1", Commit: "c", Logger: slog.New(slog.DiscardHandler)})
+	h := api.NewHandler(a, api.Deps{Catalog: catalog.New(st), Parts: parts.New(st), Sourcing: sourcing.New(st), Audit: audit.New(st)}, api.Options{Version: "1", Commit: "c", Logger: slog.New(slog.DiscardHandler)})
 	return &env{t: t, h: h, st: st, spec: openapitest.Load(t)}
 }
 
@@ -79,6 +81,9 @@ func (e *env) call(method, path, token string, body any) (int, obj) {
 	e.h.ServeHTTP(rec, req)
 	e.spec.AssertResponse(e.t, req, rec)
 	var out obj
+	if rec.Body.Len() == 0 { // 204 No Content
+		return rec.Code, nil
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		e.t.Fatalf("%s %s: body is not JSON: %v: %s", method, path, err, rec.Body)
 	}

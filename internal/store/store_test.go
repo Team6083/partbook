@@ -138,9 +138,11 @@ func TestMigrateIndexNames(t *testing.T) {
 	}
 	for _, tc := range []struct{ coll, index string }{
 		{store.AuditEvents, "objectType_objectId_at"},
-		{store.AuditEvents, "at_desc"},
-		{store.AuditEvents, "importId_at"},
-		{store.AuditEvents, "actor.id_at"},
+		{store.AuditEvents, "at_id_desc"},
+		{store.AuditEvents, "objectType_at_id"},
+		{store.AuditEvents, "objectType_objectId_at_id"},
+		{store.AuditEvents, "importId_at_id"},
+		{store.AuditEvents, "actor.id_at_id"},
 		{store.SupplierParts, "companyId_sku_ci_active_unique"},
 	} {
 		cur, err := st.DB.Collection(tc.coll).Indexes().List(ctx)
