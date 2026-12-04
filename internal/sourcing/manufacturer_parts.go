@@ -275,7 +275,7 @@ func nullable(o optional.Optional[string]) *string {
 }
 
 // DeleteManufacturerPart deletes the manufacturer part id read at version
-// (admin, spec 4.4) with store.Delete. A manufacturer part that any supplier
+// (admin) with store.Delete. A manufacturer part that any supplier
 // part (active or inactive) points at is 409 in_use with
 // details.supplierPartCount.
 func (s *Service) DeleteManufacturerPart(ctx context.Context, actor store.Actor, id string, version int) error {

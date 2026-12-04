@@ -40,7 +40,7 @@ type RoleConfig struct {
 	Admin      roles.List
 }
 
-// Authenticator applies spec section 5 in order: 401 unauthenticated, 403
+// Authenticator applies the checks in order: 401 unauthenticated, 403
 // missing_role, 403 forbidden. Roles are evaluated on every request from the
 // token; nothing is cached.
 type Authenticator struct {

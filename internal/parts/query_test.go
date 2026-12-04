@@ -138,7 +138,7 @@ func TestResolveParamFilters(t *testing.T) {
 
 func TestFilterExactUnitConversion(t *testing.T) {
 	cs := []Candidate{cand("a", "12.7", "mm"), cand("b", "1/2", "in"), cand("c", "13", "mm"), cand("d", "", ""), cand("e", "1.27", "cm")}
-	// The spec example: 1/2 in finds 12.7 mm (and 1/2 in and 1.27 cm), not 13 mm.
+	// 1/2 in finds 12.7 mm (and 1/2 in and 1.27 cm), not 13 mm.
 	if got := sel(t, resolve(t, "param.{len}=1/2 in"), cs); !reflect.DeepEqual(got, []string{"a", "b", "e"}) {
 		t.Errorf("eq: %v", got)
 	}

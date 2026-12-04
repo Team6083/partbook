@@ -32,7 +32,7 @@ func activeOnly() bson.D {
 	return bson.D{{Key: "status", Value: "active"}}
 }
 
-// indexes returns the indexes of every collection (spec section 3).
+// indexes returns the indexes of every collection.
 func indexes() map[string][]mongo.IndexModel {
 	return map[string][]mongo.IndexModel{
 		Categories: {
@@ -45,7 +45,7 @@ func indexes() map[string][]mongo.IndexModel {
 		CategoryParameters: {
 			{Keys: bson.D{{Key: "categoryId", Value: 1}, {Key: "templateId", Value: 1}},
 				Options: options.Index().SetName("categoryId_templateId_unique").SetUnique(true)},
-			// Not in the spec: finds the categories using a template (in-use checks).
+			// Finds the categories using a template (in-use checks).
 			idx("templateId", bson.D{{Key: "templateId", Value: 1}}),
 		},
 		Parts: {
@@ -72,13 +72,13 @@ func indexes() map[string][]mongo.IndexModel {
 				Options: options.Index().SetName("companyId_sku_ci_active_unique").SetUnique(true).
 					SetCollation(ciCollation()).SetPartialFilterExpression(append(stringOnly("sku"), activeOnly()...))},
 			idx("partId", bson.D{{Key: "partId", Value: 1}}),
-			// Not in the spec: in-use checks for companies and manufacturer parts.
+			// In-use checks for companies and manufacturer parts.
 			idx("companyId", bson.D{{Key: "companyId", Value: 1}}),
 			idx("manufacturerPartId", bson.D{{Key: "manufacturerPartId", Value: 1}}),
 		},
 		AuditEvents: {
 			idx("objectType_objectId_at", bson.D{{Key: "objectType", Value: 1}, {Key: "objectId", Value: 1}, {Key: "at", Value: 1}}),
-			// Not in the spec: GET /audit-events lists newest first, ordered by
+			// GET /audit-events lists newest first, ordered by
 			// (at, _id) with a keyset cursor on the same pair, so every filter
 			// combination has an index that ends in at, _id (read backwards)
 			// and MongoDB never sorts in memory.

@@ -13,8 +13,7 @@ import (
 	"github.com/team6083/partbook/internal/sourcing"
 )
 
-// Deps are the collaborators the handlers need. Later phases add services
-// here. Routes may be called with the zero Deps (the route table does not use
+// Deps are the collaborators the handlers need. Routes may be called with the zero Deps (the route table does not use
 // them until a request arrives).
 type Deps struct {
 	Catalog  *catalog.Service

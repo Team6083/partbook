@@ -33,13 +33,13 @@ type Effective struct {
 }
 
 // EffectiveParameters applies the bindings of a category chain, root first
-// and the category itself last (spec 4.2): a lower level may add templates
+// and the category itself last: a lower level may add templates
 // or change required of an inherited one, never remove one.
 //
 // Order: by depth of DefinedIn (root first), then template name compared
 // case-insensitively, then name, then id, so the result is deterministic and
 // reads top-down. names maps template id to name; a missing entry sorts as an
-// empty name. Phase 4 reuses this to get the effective templates of a part's
+// empty name. Parts reuse this to get the effective templates of a part's
 // category.
 func EffectiveParameters(chain []Level, names map[string]string) []Effective {
 	type state struct {

@@ -6,7 +6,7 @@
 //
 // Like internal/catalog, every Service method takes the ctx it should run
 // with and never starts a transaction of its own when ctx already carries one,
-// so the batch import (phase 7) can run the same methods inside its outer
+// so the batch import can run the same methods inside its outer
 // transaction with a store.WithImport context.
 package parts
 
@@ -34,7 +34,6 @@ var (
 	templateKind = store.Kind{Collection: store.ParameterTemplates, ObjectType: store.TypeParameterTemplate, Label: "parameter template"}
 )
 
-// Tracking modes (spec section 3).
 const (
 	TrackingSerialized = "serialized"
 	TrackingQuantity   = "quantity"

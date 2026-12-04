@@ -504,7 +504,7 @@ func TestAuditEventsFiltersAndShape(t *testing.T) {
 	}
 	e.ok(200, "PATCH", partPath(p), obj{"version": 1, "name": "p2"})
 	e.ok(200, "POST", partPath(p)+"/deactivate", obj{"version": 2})
-	// Events of a batch import (the import itself arrives in a later phase).
+	// Events of a batch import.
 	ctx := store.WithImport(context.Background(), "imp-1")
 	oid, _ := bson.ObjectIDFromHex(cat["id"].(string))
 	if err := e.st.RecordAudit(ctx, store.Actor{ID: "sub-bob", Name: "Bob"}, store.ActionCreate, store.TypeCategory, oid,

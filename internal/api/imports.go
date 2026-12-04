@@ -36,7 +36,7 @@ func parseDryRun(r *http.Request) (bool, error) {
 }
 
 // failedImport is the body of a real run that found errors: the report
-// (spec section 7) plus the standard error object.
+// plus the standard error object.
 type failedImport struct {
 	imports.Report
 	Error importError `json:"error"`

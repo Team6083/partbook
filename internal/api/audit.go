@@ -8,10 +8,10 @@ import (
 	"github.com/team6083/partbook/internal/auth"
 )
 
-// auditReadAccess is who may read the audit log (GET /audit-events). The
-// owner's answer to spec section 9, A4 is "maintainer and above" (admins are
-// always maintainers too). To open the log to every user, or to restrict it
-// to admins, change this one constant.
+// auditReadAccess is who may read the audit log (GET /audit-events):
+// maintainers and above (admins are always maintainers too). This policy is
+// provisional; to open the log to every user, or to restrict it to admins,
+// change this one constant.
 const auditReadAccess = auth.Maintainer
 
 // auditHandlers serve the audit log. They only decode the request, call the

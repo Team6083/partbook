@@ -20,7 +20,7 @@ type DeleteHooks[T Doc] struct {
 	Cascade func(ctx context.Context, doc T) (extra map[string]Change, err error)
 }
 
-// Delete is the shared implementation of the admin deletes (spec 4.4). In one
+// Delete is the shared implementation of the admin deletes. In one
 // transaction it loads the document (404 not_found), checks the version the
 // caller read (409 version_conflict, details.version = current), runs
 // h.InUse and h.Cascade, deletes the document with filter {_id, version} and

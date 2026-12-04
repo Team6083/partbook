@@ -17,7 +17,7 @@ import (
 )
 
 // DefaultPackQuantity is the packQuantity of a supplier part created without
-// one (spec section 3).
+// one.
 const DefaultPackQuantity = "1"
 
 // SupplierPart is a document of the supplierParts collection. The field names
@@ -115,7 +115,7 @@ func checkPackQuantity(f *domain.FieldErrors, v string) {
 	}
 }
 
-// checkSKUOrURL requires at least one of sku and url (spec section 3).
+// checkSKUOrURL requires at least one of sku and url.
 func checkSKUOrURL(f *domain.FieldErrors, sku, u *string) {
 	if sku == nil && u == nil {
 		msg := "at least one of sku and url is required"
@@ -139,7 +139,7 @@ func normalizePackUnit(f *domain.FieldErrors, raw string) (canon *string, unitEr
 	return &c, nil
 }
 
-// checkPackUnitFits implements spec 4.1: packUnit must be compatible with the
+// checkPackUnitFits requires packUnit to be compatible with the
 // part's unit, and a part without a unit allows none (400 incompatible_unit).
 func checkPackUnitFits(part *partRef, packUnit string) error {
 	if part.Unit == nil {
@@ -460,8 +460,8 @@ func (s *Service) ListSupplierParts(ctx context.Context, v url.Values) (*Supplie
 	return out, nil
 }
 
-// DeleteSupplierPart deletes the supplier part id read at version (admin,
-// spec 4.4) with store.Delete. Nothing references a supplier part, so there
+// DeleteSupplierPart deletes the supplier part id read at version (admin)
+// with store.Delete. Nothing references a supplier part, so there
 // are no in-use checks.
 func (s *Service) DeleteSupplierPart(ctx context.Context, actor store.Actor, id string, version int) error {
 	oid, ok := ParseID(id)

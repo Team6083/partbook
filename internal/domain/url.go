@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-// MaxURLLen is the longest accepted URL (judgment call; the spec gives none).
+// MaxURLLen is the longest accepted URL (judgment call).
 const MaxURLLen = 2000
 
 // URL validates an absolute web URL: at most MaxURLLen runes, no whitespace

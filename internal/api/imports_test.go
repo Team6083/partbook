@@ -121,7 +121,7 @@ func wantSummary(t *testing.T, rep obj, kind string, create, update, unchanged i
 
 func getObj(e *env, path string) obj { return e.ok(200, "GET", path, nil) }
 
-// ----- the spec example -----
+// ----- the example batch -----
 
 func specExampleBatch(parent string) obj {
 	return obj{

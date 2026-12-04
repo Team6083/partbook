@@ -251,7 +251,7 @@ func sameID(a, b *bson.ObjectID) bool {
 	return *a == *b
 }
 
-// DeleteCategory deletes the category id read at version (admin, spec 4.4)
+// DeleteCategory deletes the category id read at version (admin)
 // with store.Delete. A category that still has subcategories or parts (any
 // status) is 409 in_use with details.subcategoryCount and details.partCount.
 // Its own binding rows are deleted with it and recorded in the delete event

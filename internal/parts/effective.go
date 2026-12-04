@@ -20,12 +20,11 @@ type Env struct {
 	// Category maps a category id to its effective templates in catalog order.
 	Category map[bson.ObjectID][]CategoryTemplate
 	// TemplateParts maps the id of a template part to its own parameters;
-	// variants inherit from it (one level, spec 4.2).
+	// variants inherit from it (one level).
 	TemplateParts map[bson.ObjectID][]Parameter
 }
 
-// Effective computes the effective and the missing parameters of p (spec
-// 4.2).
+// Effective computes the effective and the missing parameters of p.
 //
 // A template has an effective value when p holds an own value for it, or,
 // when p is a variant, when its template part holds an own value (source
@@ -34,7 +33,7 @@ type Env struct {
 // value (values outside the category's set are allowed and stay after a
 // category change; they are never required) ordered by templateId.
 // Missing lists the required category templates without an effective value,
-// in catalog order. Missing values never block writes (policy.go, A1).
+// in catalog order. Missing values never block writes (see policy.go).
 func Effective(p *Part, env *Env) (eff []EffectiveParameter, missing []MissingParameter) {
 	own := make(map[bson.ObjectID]Parameter, len(p.Parameters))
 	for _, q := range p.Parameters {

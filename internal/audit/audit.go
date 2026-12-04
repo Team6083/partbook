@@ -20,7 +20,7 @@ import (
 // MaxListLimit is the largest page size of GET /audit-events.
 const MaxListLimit = pagination.MaxLimit
 
-// ObjectTypes are the valid objectType filter values (spec section 3).
+// ObjectTypes are the valid objectType filter values.
 var ObjectTypes = []string{
 	store.TypeCategory, store.TypeParameterTemplate, store.TypePart,
 	store.TypeCompany, store.TypeManufacturerPart, store.TypeSupplierPart,

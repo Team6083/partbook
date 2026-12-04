@@ -9,7 +9,7 @@
 // import can build the same struct), validation that accumulates domain
 // field errors, then store.Insert / store.Update with a store.Kind.
 //
-// Batch import (phase 7). Every Service method takes the ctx it should run
+// Batch import. Every Service method takes the ctx it should run
 // with and never starts a transaction of its own when ctx already carries
 // one. The import opens a single outer transaction with
 // store.Store.WithTransaction, derives ctx := store.WithImport(ctx, importID)

@@ -12,7 +12,7 @@ import (
 )
 
 // SetStatus implements deactivate and activate (to is StatusInactive or
-// StatusActive) with store.SetStatus (spec 4.4): the caller sends the version
+// StatusActive) with store.SetStatus: the caller sends the version
 // it read (409 version_conflict), repeating the current status is 409
 // invalid_transition, and one audit event (action deactivate or activate)
 // records changes.status. It returns the part's read model.
@@ -28,7 +28,7 @@ func (s *Service) SetStatus(ctx context.Context, actor store.Actor, id string, v
 	return s.readOne(ctx, p)
 }
 
-// Delete deletes the part id read at version (admin, spec 4.4) with
+// Delete deletes the part id read at version (admin) with
 // store.Delete. A template part that still has variants, active or inactive,
 // is 409 in_use with details.variantCount. The part's manufacturer parts and
 // supplier parts are deleted with it in the same transaction, each with its

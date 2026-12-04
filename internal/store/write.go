@@ -14,7 +14,7 @@ package store
 //     its audit event, so neither exists without the other;
 //   - duplicate-key errors (11000) become 409 duplicate naming the fields.
 //
-// Using it from the batch import (phase 7). Every operation takes a ctx and
+// Using it from the batch import. Every operation takes a ctx and
 // runs its reads and writes with it, and WithTransaction does not nest. So
 // the import opens one outer transaction with Store.WithTransaction, derives
 // ctx2 := store.WithImport(ctx, importID) inside it, and calls the same
@@ -35,7 +35,6 @@ import (
 	"github.com/team6083/partbook/internal/auth"
 )
 
-// Audit actions (spec section 3).
 const (
 	ActionCreate     = "create"
 	ActionUpdate     = "update"
@@ -45,7 +44,6 @@ const (
 	ActionImport     = "import"
 )
 
-// Audit object types (spec section 3).
 const (
 	TypeCategory          = "category"
 	TypeParameterTemplate = "parameter_template"
@@ -339,7 +337,7 @@ func replaceVersioned[T Doc](ctx context.Context, s *Store, k Kind, doc T, readV
 	return nil
 }
 
-// Statuses of the entities that can be deactivated (spec 4.4).
+// Statuses of the entities that can be deactivated.
 const (
 	StatusActive   = "active"
 	StatusInactive = "inactive"
@@ -353,7 +351,7 @@ type StatusDoc interface {
 }
 
 // SetStatus is the shared implementation of the deactivate and activate
-// endpoints (spec 4.4). In one transaction it loads the document (404),
+// endpoints. In one transaction it loads the document (404),
 // checks the version the caller read (409 version_conflict), refuses a
 // change to the status the document already has (409 invalid_transition),
 // sets the status, bumps version and updatedAt/updatedBy, replaces the

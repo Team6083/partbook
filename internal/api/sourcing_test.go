@@ -842,7 +842,7 @@ func TestSupplierPartDeactivateActivate(t *testing.T) {
 }
 
 // A real supplier part, created through the API, blocks a part unit change
-// that would make its packUnit incompatible (spec 4.3).
+// that would make its packUnit incompatible.
 func TestSupplierPartBlocksIncompatiblePartUnitChange(t *testing.T) {
 	e := newEnv(t)
 	cat := e.category("c", nil)

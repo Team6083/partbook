@@ -211,8 +211,7 @@ func (s *Service) templateInfos(ctx context.Context, ids []bson.ObjectID) (map[b
 // List implements GET /parts: a MongoDB prefilter on plain fields (name,
 // category subtree, status, flags, trackingMode, variantOf), then, in memory,
 // the effective parameters, the param and missingParameters filters, the sort
-// and the keyset page (see Query.Select). The data set is small (spec
-// section 3), so the in-memory step is deliberate.
+// and the keyset page (see Query.Select). The data set is small, so the in-memory step is deliberate.
 func (s *Service) List(ctx context.Context, vals url.Values) (*Page, error) {
 	raw, err := ParseListQuery(vals)
 	if err != nil {

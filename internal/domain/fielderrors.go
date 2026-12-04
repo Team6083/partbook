@@ -25,8 +25,7 @@ const (
 	FieldDuplicate  = "duplicate"
 )
 
-// Length limits. The spec states 2000 for category and part descriptions
-// only; every other description uses the same limit (judgment call).
+// Length limits. Every description uses the same limit (judgment call).
 const (
 	MaxNameLen        = 100
 	MaxDescriptionLen = 2000

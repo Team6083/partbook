@@ -511,7 +511,6 @@ func TestPartSearchSpecExampleAndRanges(t *testing.T) {
 	q := func(query string) []string { return itemNames(e.list(query)) }
 	enc := url.QueryEscape
 
-	// The spec example.
 	if got := q("?param." + tid + "=" + enc("1/2 in")); !reflect.DeepEqual(got, []string{"a-12.7mm", "b-half-in"}) {
 		t.Errorf("eq: %v", got)
 	}

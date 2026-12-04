@@ -59,7 +59,6 @@ func newHandler(t *testing.T) http.Handler {
 }
 
 // do performs a request and validates the response against the OpenAPI spec.
-// Later phases should route every handler test through a helper like this.
 func do(t *testing.T, h http.Handler, spec *openapitest.Spec, method, path, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, nil)

@@ -12,7 +12,6 @@ import (
 // TemplateType is the type of a parameter template.
 type TemplateType string
 
-// Template types (spec section 3).
 const (
 	TypeNumber  TemplateType = "number"
 	TypeText    TemplateType = "text"
@@ -46,7 +45,7 @@ type Template struct {
 //
 // Rules: unit only for number; choices only for choice, at least one, each
 // 1..200 runes without leading/trailing whitespace, no exact duplicates (the
-// choice rules beyond "at least one" are a judgment call; the spec is silent).
+// choice rules beyond "at least one" are a judgment call).
 func CheckTemplate(t Template) (Template, error) {
 	var f FieldErrors
 	if !t.Type.Valid() {
@@ -93,7 +92,7 @@ func CheckTemplate(t Template) (Template, error) {
 	return out, nil
 }
 
-// CheckValue validates one parameter value against template t (spec 4.1) and
+// CheckValue validates one parameter value against template t and
 // returns the canonical unit to store (nil when the value has no unit).
 //
 //   - number: value follows the number grammar (else 400 invalid_value). If

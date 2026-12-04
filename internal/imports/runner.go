@@ -47,7 +47,7 @@ func newRunner(s *Service, actor store.Actor, req Request) *runner {
 	return r
 }
 
-// run processes the items in the order of spec section 7.
+// run processes the items in dependency order.
 func (r *runner) run(ctx context.Context) error {
 	for _, it := range r.items[KindTemplates] {
 		if err := r.process(ctx, it, r.template); err != nil {

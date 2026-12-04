@@ -7,8 +7,8 @@ import (
 	"github.com/team6083/partbook/internal/apierr"
 )
 
-// Version returns the object version a modifying request is based on
-// (spec 4.5). A version in the JSON body (PATCH, PUT, POST actions) takes
+// Version returns the object version a modifying request is based on.
+// A version in the JSON body (PATCH, PUT, POST actions) takes
 // precedence over the ?version= query parameter (DELETE). A missing or
 // invalid (non-integer, < 1) version is a 400 invalid_request with a field
 // error on "version".

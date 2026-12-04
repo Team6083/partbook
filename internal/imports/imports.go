@@ -1,12 +1,11 @@
-// Package imports implements the batch import (POST /api/v1/imports, spec
-// section 7): many categories, parameter templates, companies, parts,
+// Package imports implements the batch import (POST /api/v1/imports): many categories, parameter templates, companies, parts,
 // manufacturer parts and supplier parts in one request, checked completely
 // before anything is written, and then written all or nothing.
 //
 // Execution model. A dry run and a real run take exactly the same path: one
 // outer MongoDB transaction (store.Store.WithTransaction), inside it a ctx
-// from store.WithImport, and the items processed in the fixed order of spec
-// section 7 by calling the regular service operations (internal/catalog,
+// from store.WithImport, and the items processed in a fixed dependency order
+// by calling the regular service operations (internal/catalog,
 // internal/parts, internal/sourcing). Every rule of the single-object
 // endpoints therefore applies to imported data unchanged, and an item sees
 // the uncommitted writes of the items before it. At the end the transaction

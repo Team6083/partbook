@@ -62,7 +62,7 @@ func (t *ParameterTemplate) View() TemplateView {
 func (t *ParameterTemplate) AuditView() any { return t.View() }
 
 // Spec returns the part of the template that decides which values are valid.
-// Phase 4 passes it to domain.CheckValue.
+// Parts pass it to domain.CheckValue.
 func (t *ParameterTemplate) Spec() domain.Template {
 	d := domain.Template{Type: domain.TemplateType(t.Type), Choices: t.Choices}
 	if t.Unit != nil {
@@ -202,7 +202,7 @@ func (t *ParameterTemplate) applySpec(d domain.Template) {
 //
 // A patch that changes type, unit or choices is refused with 409 in_use
 // (details.affectedParts = number of parts) when it would make a value stored
-// in a part invalid (spec 4.3). Changing a number's unit within the same
+// in a part invalid. Changing a number's unit within the same
 // category (mm to in) never invalidates anything.
 func (s *Service) UpdateTemplate(ctx context.Context, actor store.Actor, id string, version int, in TemplatePatch) (*ParameterTemplate, error) {
 	oid, ok := ParseID(id)
@@ -265,8 +265,8 @@ func (s *Service) UpdateTemplate(ctx context.Context, actor store.Actor, id stri
 		})
 }
 
-// checkStoredValues implements spec 4.3: no stored part value may become
-// invalid under the new template. It reads the stored shape
+// checkStoredValues checks that no stored part value becomes invalid under
+// the new template. It reads the stored shape
 // parameters[]{templateId, value, unit} of every part that has a value for
 // the template.
 func (s *Service) checkStoredValues(ctx context.Context, id bson.ObjectID, next domain.Template) error {
@@ -305,7 +305,7 @@ func (s *Service) checkStoredValues(ctx context.Context, id bson.ObjectID, next 
 	return nil
 }
 
-// DeleteTemplate deletes the template id read at version (admin, spec 4.4)
+// DeleteTemplate deletes the template id read at version (admin)
 // with store.Delete. A template that a category still binds or that any
 // part's own parameters still hold a value for is 409 in_use with
 // details.categoryCount and details.partCount (the same counts as

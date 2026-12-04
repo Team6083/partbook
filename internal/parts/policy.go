@@ -1,13 +1,13 @@
 package parts
 
-// Policies that the spec lists as undecided (api-spec.md section 9) live in
-// this file, so each can be changed in one place.
+// Policies that are still provisional live in this file, so each can be
+// changed in one place.
 
 import (
 	"github.com/team6083/partbook/internal/apierr"
 )
 
-// Defaults of new parts (spec section 9, A8): trackingMode quantity,
+// Defaults of new parts: trackingMode quantity,
 // isPurchaseable true, every other flag false. A status of a new part is
 // always active.
 const (
@@ -18,17 +18,17 @@ const (
 	DefaultIsAssembly     = false
 )
 
-// MaxNameLen is the longest part name (spec section 3).
+// MaxNameLen is the longest part name.
 const MaxNameLen = 200
 
-// BlockWritesOnMissingRequired is the policy of spec section 9, A1 (and 4.2):
+// BlockWritesOnMissingRequired is a provisional policy:
 // a part that lacks a value for a required parameter is still written; the
 // read model only reports it in missingParameters. Setting it to true would
 // need the write paths to refuse such parts (not implemented: it is a
-// documented switch for the owner's decision, not a feature).
+// documented switch, not a feature).
 const BlockWritesOnMissingRequired = false
 
-// checkVariant applies the template/variant rules of spec section 9, A2 (one
+// checkVariant applies the template/variant rules (one
 // level only; the variant's category equals its template's) to part p in its
 // final state. tmpl is the part p.VariantOfID points at, nil when p has no
 // variantOfId. Every violation is 409 invalid_variant. A target that does not
@@ -50,9 +50,8 @@ func checkVariant(p *Part, tmpl *Part) error {
 	return nil
 }
 
-// errTemplateHasVariants is the A2 rule for a template part that still has
-// variants: it cannot stop being a template (spec 4.2) or change category
-// (spec 4.3).
+// errTemplateHasVariants is the error for a template part that still has
+// variants: it cannot stop being a template or change category.
 func errTemplateHasVariants(what string) error {
 	return apierr.InvalidVariant("a template part that still has variants cannot " + what)
 }

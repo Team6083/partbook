@@ -150,8 +150,6 @@ func UpstreamTimeout(cause error) *Error {
 	return &Error{Status: http.StatusGatewayTimeout, Code: CodeUpstreamTimeout, Message: "upstream service timed out", Cause: cause}
 }
 
-// Business codes (spec section 6.5).
-
 func UnknownUnit(unit string) *Error {
 	return New(http.StatusBadRequest, CodeUnknownUnit, "unknown unit").WithDetails("unit", unit)
 }

@@ -15,7 +15,7 @@ import (
 )
 
 // CategoryParameter is a document of the categoryParameters collection: one
-// template bound by one category (spec section 3).
+// template bound by one category.
 type CategoryParameter struct {
 	store.Meta `bson:",inline"`
 	CategoryID bson.ObjectID `bson:"categoryId"`
@@ -55,7 +55,7 @@ type BindingsView struct {
 
 // EffectiveParameters returns the effective parameter templates of c: the
 // bindings of its ancestor chain (root first) combined by
-// domain.EffectiveParameters. Parts (phase 4) use it to learn which templates
+// domain.EffectiveParameters. Parts use it to learn which templates
 // and required flags apply to their category.
 func (s *Service) EffectiveParameters(ctx context.Context, c *Category) ([]domain.Effective, error) {
 	chain := append(append([]bson.ObjectID{}, c.AncestorIDs...), c.ID)

@@ -13,7 +13,7 @@ type spec struct {
 	aliases  []string
 }
 
-// want is written out independently of the table in units.go (spec 4.1).
+// want is written out independently of the table in units.go.
 var want = []spec{
 	{"mm", Length, "1", nil}, {"cm", Length, "10", nil}, {"m", Length, "1000", nil},
 	{"in", Length, "25.4", []string{"inch", `"`}}, {"ft", Length, "304.8", []string{"feet", "'"}},

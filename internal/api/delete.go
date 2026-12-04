@@ -9,7 +9,7 @@ import (
 	"github.com/team6083/partbook/internal/store"
 )
 
-// deleteHandler serves the DELETE endpoints (admin only, spec 4.4 and 6): the
+// deleteHandler serves the DELETE endpoints (admin only): the
 // object version comes from ?version= (400 when missing or invalid), the
 // service does the delete and its audit event, and success is 204 No Content.
 func deleteHandler(w http.ResponseWriter, r *http.Request,

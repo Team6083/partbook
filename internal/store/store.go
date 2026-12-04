@@ -14,7 +14,6 @@ import (
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/connstring"
 )
 
-// Collection names (spec section 3: eight collections).
 const (
 	Categories         = "categories"
 	ParameterTemplates = "parameterTemplates"

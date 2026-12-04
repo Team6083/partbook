@@ -19,10 +19,10 @@ import (
 // MaxLimit is the page size cap of GET /parts and GET /parts/{id}/variants.
 const MaxLimit = pagination.MaxLimit
 
-// Status filter values of GET /parts (spec 6.2); the default is active.
+// Status filter values of GET /parts; the default is active.
 const StatusAll = "all"
 
-// Sort values of GET /parts (spec 6.2); "param.{templateId}" is the third.
+// Sort values of GET /parts; "param.{templateId}" is the third.
 const (
 	SortName      = "name"
 	SortUpdatedAt = "-updatedAt"
@@ -278,7 +278,7 @@ func (r *RawQuery) TemplateIDs() []bson.ObjectID {
 //   - .min/.max need a number template (else 400 invalid_request);
 //   - number: the value is parsed with units.ParseQuantity; a template with a
 //     unit needs a unit in the filter and a template without one forbids it
-//     (400 invalid_request, decision A5); unknown units are 400 unknown_unit,
+//     (400 invalid_request); unknown units are 400 unknown_unit,
 //     units of another category 400 incompatible_unit.
 func Resolve(raw *RawQuery, templates map[bson.ObjectID]TemplateInfo) (*Query, error) {
 	var f domain.FieldErrors

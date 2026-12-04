@@ -6,13 +6,13 @@
 //
 // Like internal/catalog and internal/parts, every Service method takes the
 // ctx it should run with and never starts a transaction of its own when ctx
-// already carries one, so the batch import (phase 7) can run the same methods
+// already carries one, so the batch import can run the same methods
 // inside its outer transaction with a store.WithImport context.
 //
 // References. Every write that creates or changes a reference (partId,
 // companyId, manufacturerPartId) calls store.LockReferenced on the target
 // inside the transaction, so it conflicts with a concurrent write to that
-// target: a company losing a role, a delete (phase 6), or a part changing
+// target: a company losing a role, a delete, or a part changing
 // its unit. A supplier part that sets packUnit also locks its part, because
 // the compatibility check reads the part's unit.
 package sourcing
@@ -238,7 +238,7 @@ func (a pageKey) compare(b pageKey) int {
 // the first page) with at most limit items, and the cursor of the next page
 // (nil at the end). Like the part list it is keyset based: the cursor holds
 // the key and id of the last item, so it stays valid when other items are
-// added or removed. The data sets are small (spec section 3), so the
+// added or removed. The data sets are small, so the
 // filtered documents are sorted in memory.
 func paginate[T any](items []T, key func(T) pageKey, limit int, cursor string) ([]T, *string, error) {
 	var after *pageKey

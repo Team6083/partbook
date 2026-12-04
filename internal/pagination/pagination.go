@@ -15,7 +15,7 @@ import (
 const (
 	// DefaultLimit is used when the limit parameter is absent.
 	DefaultLimit = 50
-	// MaxLimit is the default per-endpoint maximum (spec section 6).
+	// MaxLimit is the default per-endpoint maximum.
 	MaxLimit = 200
 )
 

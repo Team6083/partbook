@@ -251,7 +251,7 @@ func (s *Service) ListCompanies(ctx context.Context, v url.Values) (*CompanyPage
 	return out, nil
 }
 
-// DeleteCompany deletes the company id read at version (admin, spec 4.4)
+// DeleteCompany deletes the company id read at version (admin)
 // with store.Delete. A company that still has manufacturer parts or supplier
 // parts, active or inactive, is 409 in_use with details.manufacturerPartCount
 // and details.supplierPartCount.

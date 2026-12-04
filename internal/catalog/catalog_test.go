@@ -36,7 +36,7 @@ func count(t *testing.T, ctx context.Context, st *store.Store, coll string) int6
 	return n
 }
 
-// batch is what the phase 7 import does: one outer transaction, import audit
+// batch is what the batch import does: one outer transaction, import audit
 // context, the regular operations, lookups seeing uncommitted writes.
 func batch(ctx context.Context, st *store.Store, svc *catalog.Service, tail func(context.Context) error) error {
 	return st.WithTransaction(ctx, func(ctx context.Context) error {

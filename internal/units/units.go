@@ -6,7 +6,7 @@ import (
 	"math/big"
 )
 
-// Category is a unit category (spec 4.1); values are the lower snake_case
+// Category is a unit category; values are the lower snake_case
 // names used in the API.
 type Category string
 
@@ -75,7 +75,7 @@ const (
 	degreeSym = "°"
 )
 
-// table is the unit table of spec 4.1, in spec order. Factors are decimal
+// table is the built-in unit table. Factors are decimal
 // strings turned into exact rationals at init.
 var table = []entry{
 	{"mm", Length, "1", nil, true},
@@ -249,8 +249,7 @@ func Compare(aVal *big.Rat, aUnit string, bVal *big.Rat, bUnit string) (int, err
 	return x.Cmp(y), nil
 }
 
-// All returns every unit in table order (the order of spec 4.1: categories as
-// listed there, units within a category as listed there). The result is a
+// All returns every unit in table order. The result is a
 // fresh slice and may be modified.
 func All() []Info {
 	out := make([]Info, len(table))

@@ -24,7 +24,7 @@ type ParameterInput struct {
 }
 
 // PartCreate is the input of Create (POST /parts). Absent flags and
-// trackingMode take the defaults of policy.go (spec section 9, A8); the
+// trackingMode take the defaults of policy.go; the
 // status of a new part is always active.
 type PartCreate struct {
 	Name           string           `json:"name"`
@@ -312,7 +312,7 @@ func validatePatch(in PartPatch) (patchInput, error) {
 // variant keeps its template's category; a template that still has variants
 // cannot set isTemplate to false or change category. Changing unit is refused
 // with 409 in_use (details.affectedSupplierParts) when it would make the
-// packUnit of an existing supplier part incompatible (spec 4.3). Newly
+// packUnit of an existing supplier part incompatible. Newly
 // referenced categories and template parts are locked
 // (store.LockReferenced).
 func (s *Service) Update(ctx context.Context, actor store.Actor, id string, version int, in PartPatch) (*PartRead, error) {
@@ -429,7 +429,7 @@ func (s *Service) applyPatch(ctx context.Context, p *Part, in PartPatch, pi patc
 	return nil
 }
 
-// checkPackUnits implements spec 4.3: the part's new unit must stay
+// checkPackUnits checks that the part's new unit must stay
 // compatible with the packUnit of its supplier parts (a part without unit
 // allows none). It reads the stored shape supplierParts{partId, packUnit}.
 func (s *Service) checkPackUnits(ctx context.Context, id bson.ObjectID, unit *string) error {

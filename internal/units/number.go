@@ -1,5 +1,5 @@
 // Package units implements the exact-number grammar, the built-in unit table
-// and rational unit arithmetic of partbook (spec sections 4.1 and 6.2).
+// and rational unit arithmetic of partbook.
 //
 // Everything is exact: values are *big.Rat built from decimal strings, and
 // float64 is never used. The package knows nothing about HTTP; callers map
@@ -15,7 +15,7 @@ import (
 
 // MaxNumberLen caps the length (bytes) of a number string. It bounds the
 // cost of big.Int parsing and of ParseQuantity's prefix search; no real part
-// parameter needs more. Not in the spec: a conservative input limit.
+// parameter needs more. A conservative input limit.
 const MaxNumberLen = 64
 
 // ErrInvalidNumber is wrapped by every number grammar failure.
