@@ -29,8 +29,9 @@ go test -race ./...
 
 Install the linter version CI uses with
 `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`.
-Pull requests also run a dependency review (it fails on high severity), and
-`govulncheck` runs on `main` and weekly.
+Pull requests also run a dependency review (it fails on high severity) and
+build the container image without pushing it. `govulncheck` (v1.10.0) runs on
+`main` and weekly.
 
 ## API changes
 
@@ -65,8 +66,8 @@ There is no CHANGELOG file; release notes live on the GitHub Release.
 - Every push to `main` publishes the image `ghcr.io/team6083/partbook` with
   the tags `main` and `sha-<7 characters>`.
 - A release is made by creating a GitHub Release whose tag is `vX.Y.Z`
-  (strict semver, no leading zeros, no build metadata). Publishing it
-  builds and pushes the tags `X.Y.Z`, `X.Y` and `latest`. A pre-release such
+  (strict semver, no leading zeros, no build metadata). Pushing the tag
+  builds and pushes the image tags `X.Y.Z`, `X.Y` and `latest`. A pre-release such
   as `v1.2.3-rc.1` only gets its full version tag. Image tags have no leading
   `v`.
 - A tag that is not strict semver fails the workflow before anything is

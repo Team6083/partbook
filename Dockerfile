@@ -1,6 +1,13 @@
 # syntax=docker/dockerfile:1
+#
+#   docker build --build-arg GO_VERSION="$(sed -n 's/^go //p' go.mod)" \
+#     --build-arg VERSION=1.2.3 --build-arg COMMIT="$(git rev-parse HEAD)" .
+#
+# The Go version lives in go.mod. CI passes it as GO_VERSION; the default is a
+# fallback for plain local builds, and CI fails if it differs from go.mod.
+ARG GO_VERSION=1.26.11
 
-FROM golang:1.26.11-bookworm AS build
+FROM golang:${GO_VERSION}-bookworm AS build
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.mod go.sum ./

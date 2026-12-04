@@ -1,0 +1,36 @@
+name: vulnerabilities
+
+# Scans the whole dependency tree on pushes to main and weekly, so a newly
+# published advisory does not block unrelated pull requests. Pull requests are
+# checked only for vulnerabilities they introduce (dependency review in ci.yml).
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulnerabilities-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Run the same version locally (see CONTRIBUTING.md).
+  GOVULNCHECK_VERSION: v1.10.0
+
+jobs:
+  scan:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: govulncheck
+        run: go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
