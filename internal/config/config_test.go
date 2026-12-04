@@ -168,12 +168,15 @@ func TestMongoURIErrors(t *testing.T) {
 
 func TestMaskMongoURI(t *testing.T) {
 	tests := map[string]string{
-		"mongodb://user:s3cr3t@mongo:27017/partbook?x=1": "mongodb://user:xxxxx@mongo:27017/partbook?x=1",
-		"mongodb+srv://u:p%40ss@c.example.net/db":        "mongodb+srv://u:xxxxx@c.example.net/db",
-		"mongodb://u:pa@ss@h1:1,h2:2/db":                 "mongodb://u:xxxxx@h1:1,h2:2/db",
-		"mongodb://mongo:27017/partbook":                 "mongodb://mongo:27017/partbook",
-		"mongodb://onlyuser@mongo/partbook":              "mongodb://onlyuser@mongo/partbook",
-		"mongodb://mongo/partbook?authSource=a@b":        "mongodb://mongo/partbook?authSource=a@b",
+		"mongodb://user:s3cr3t@mongo:27017/partbook?x=1":                           "mongodb://user:xxxxx@mongo:27017/partbook?x=1",
+		"mongodb+srv://u:p%40ss@c.example.net/db":                                  "mongodb+srv://u:xxxxx@c.example.net/db",
+		"mongodb://u:pa@ss@h1:1,h2:2/db":                                           "mongodb://u:xxxxx@h1:1,h2:2/db",
+		"mongodb://mongo:27017/partbook":                                           "mongodb://mongo:27017/partbook",
+		"mongodb://onlyuser@mongo/partbook":                                        "mongodb://onlyuser@mongo/partbook",
+		"mongodb://mongo/partbook?authSource=a@b":                                  "mongodb://mongo/partbook?authSource=a@b",
+		"mongodb://mongo/db?tls=true&tlsCertificateKeyFilePassword=k3y&w=majority": "mongodb://mongo/db?tls=true&tlsCertificateKeyFilePassword=xxxxx&w=majority",
+		"mongodb://u:p@mongo/db?PASSWORDx=1":                                       "mongodb://u:xxxxx@mongo/db?PASSWORDx=xxxxx",
+		"mongodb://u:pa?ss@mongo/db":                                               "mongodb://u:xxxxx@mongo/db",
 	}
 	for in, want := range tests {
 		if got := MaskMongoURI(in); got != want {

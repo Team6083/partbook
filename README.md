@@ -1,0 +1,281 @@
+# partbook
+
+partbook is a parts master-data service: one shared, searchable catalogue of the
+parts, equipment and materials a team works with, with their categories,
+typed parameters, manufacturers and suppliers. The MVP is a REST API only; there
+is no web UI yet. The API contract is [`api/openapi.yaml`](api/openapi.yaml)
+(OpenAPI 3.1).
+
+## Features
+
+- Category tree with parameter templates (number with unit, text, choice,
+  boolean) bound to categories; child categories inherit and may tighten the
+  bindings of their parents.
+- Parts with parameter values, template/variant relations (a variant inherits
+  the values it does not set from its template part) and search by name,
+  category, flags and parameter values (including ranges with unit conversion).
+- Companies (manufacturers and suppliers), manufacturer parts (company + MPN)
+  and supplier parts (company + SKU or URL, pack size).
+- Soft deactivation of parts, manufacturer parts and supplier parts; hard
+  deletes for admins only.
+- Audit log of every change, written in the same transaction as the change.
+- Batch import (many kinds of objects in one request) with a preview step.
+- Authentication with OIDC access tokens, roles read from the token.
+- Operations endpoints: health, readiness and Prometheus metrics on a separate port.
+
+## Quick start
+
+You need Docker with the Compose plugin.
+
+```sh
+cd examples
+docker compose up --build
+```
+
+This starts a single-node MongoDB replica set, runs `partbook migrate` once
+(creates the indexes), then starts the server:
+
+- API: <http://localhost:8080/api/v1>
+- Ops: <http://localhost:9090/readyz>
+
+`examples/partbook.env` holds the configuration. Its `OIDC_ISSUER` is a
+placeholder: point it at your identity provider (see
+[docs/keycloak.md](docs/keycloak.md)) before expecting authenticated requests
+to succeed. Without a reachable issuer the server still starts, but every
+authenticated call answers 503 `upstream_unavailable`.
+
+Every setting is documented in [docs/configuration.md](docs/configuration.md);
+[`.env.example`](.env.example) lists them all with their defaults.
+
+## Subcommands
+
+The image's entrypoint is `/partbook`; the default command is `serve`.
+
+| Command   | What it does |
+| --------- | ------------ |
+| `serve`   | Runs the API server and the ops server (default). |
+| `migrate` | Creates the MongoDB indexes, then exits. Idempotent. |
+| `help`    | Prints usage. |
+
+`migrate` is a one-off job that uses the same image and the same configuration
+as `serve`. Run it once per release, before starting the new version (in
+Compose it is the `migrate` service; on an orchestrator, a one-shot job). The
+server never creates indexes, so a database that has not been migrated has no
+uniqueness guarantees.
+
+Any configuration error is printed to stderr, all at once, and the process
+exits with code 1. A server that cannot start (for example, the port is in
+use) also exits with 1.
+
+## Running the tests
+
+```sh
+go test -race ./...
+```
+
+The integration tests start a real MongoDB (a single-node replica set) with
+[testcontainers](https://golang.testcontainers.org/), so Docker must be
+running. To use a MongoDB replica set you already have, set
+`PARTBOOK_TEST_MONGO_URI` to its URI (without a database path); every test gets
+its own database:
+
+```sh
+PARTBOOK_TEST_MONGO_URI='mongodb://localhost:27017/?replicaSet=rs0' go test -race ./...
+```
+
+The handler tests also validate every response against `api/openapi.yaml`, so
+the spec and the implementation cannot drift apart. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the other checks.
+
+## Project layout
+
+```
+cmd/partbook/       main package (version and commit are set with -ldflags)
+internal/app/       serve and migrate subcommands, graceful shutdown
+internal/config/    environment variables: parsing, validation, masking
+internal/auth/      access token verification, roles middleware
+internal/roles/     role list syntax and matching
+internal/api/       HTTP handlers and routing for /api/v1
+internal/httpx/     shared middleware: request id, headers, CORS, access log
+internal/ops/       /healthz, /readyz, /metrics
+internal/store/     MongoDB access, transactions, indexes (migrate)
+internal/catalog/   categories, parameter templates, bindings
+internal/parts/     parts, parameter values, inheritance, search, lifecycle
+internal/sourcing/  companies, manufacturer parts, supplier parts
+internal/units/     unit table and exact number/quantity arithmetic
+internal/imports/   batch import
+internal/audit/     audit events
+api/openapi.yaml    API contract (OpenAPI 3.1)
+examples/           docker-compose.yml and its environment file
+docs/               configuration and identity provider setup
+```
+
+## Operations endpoints
+
+Served on `METRICS_LISTEN_ADDR` (default `:9090`), never on the API port. Keep
+this port off the ingress. Set it to `off` to disable the ops server.
+
+| Path       | Meaning |
+| ---------- | ------- |
+| `/healthz` | The process is alive. Does not check dependencies. |
+| `/readyz`  | 200 when MongoDB answers a ping; 503 otherwise, and 503 immediately after SIGTERM/SIGINT. |
+| `/metrics` | Prometheus metrics: `partbook_http_requests_total{route,method,status}`, `partbook_http_request_duration_seconds{route,method}`, and the Go and process collectors. `route` is the route pattern, not the raw path. |
+
+On SIGTERM or SIGINT the server first makes `/readyz` answer 503, keeps
+accepting connections for about 5 seconds so load balancers notice, then stops
+accepting and waits for in-flight requests for up to `SHUTDOWN_TIMEOUT`.
+
+Logs are JSON, one object per line, on stdout. Each request writes one
+`http_request` line with `method`, `route`, `status`, `duration_ms` and
+`request_id`; successful health checks are not logged. Tokens, headers and
+query strings are never logged. The `X-Request-ID` request header is used when
+present, otherwise one is generated; it is echoed in the response.
+
+## API overview
+
+Everything is under `/api/v1`; [`api/openapi.yaml`](api/openapi.yaml) is the
+authoritative description of every endpoint, field and error. In short:
+
+- `GET /me`, `GET /units`
+- Categories and parameter templates: `/categories`, `/categories/{id}/parameters`,
+  `/parameter-templates`
+- Parts: `/parts` (search and filter), `/parts/{id}`, parameter values
+  (`/parts/{id}/parameters/{templateId}`), `/parts/{id}/variants`,
+  `deactivate` and `activate`
+- Companies, `/manufacturer-parts`, `/supplier-parts` (each with `deactivate`
+  and `activate`; supplier and manufacturer parts of a part are also under
+  `/parts/{id}/...`)
+- `GET /audit-events`
+- `POST /imports`
+
+Conventions: JSON fields and query parameters are camelCase, enum values are
+lower snake_case, times are RFC 3339 in UTC, ids are 24-character hex strings,
+and exact numbers are decimal strings. Growing lists use `?cursor=&limit=` and
+return `{items, nextCursor}`. Errors always have the shape
+`{"error": {"code", "message", "details"}}`. Every response carries
+`X-App-Version`, `X-App-Commit`, `X-Request-ID` and `X-Content-Type-Options: nosniff`.
+Request bodies are limited to 10 MB.
+
+## Roles
+
+Roles are read from the access token on every request; nothing is cached.
+
+| Role       | May |
+| ---------- | --- |
+| user       | Read everything (including inactive objects) and use `/me` and `/units`. |
+| maintainer | Everything a user can, plus create, change and deactivate/activate objects, run imports, and read the audit log. |
+| admin      | Everything a maintainer can, plus delete objects. |
+
+Three settings decide who has which role (each is a comma-separated list of
+`role` for a realm role or `client-id:role` for a client role; any single
+match is enough):
+
+- `ADMIN_ROLES` (required): admins.
+- `MAINTAINER_ROLES` (required): maintainers. Admins are always maintainers.
+- `ALLOWED_ROLES` (optional): who may use the service at all. Unset means no
+  restriction: every authenticated caller is a user. Maintainers and admins
+  always pass.
+
+So admin implies maintainer, and maintainer implies user. The order of checks
+is 401 `unauthenticated`, then 403 `missing_role` (not in `ALLOWED_ROLES`),
+then 403 `forbidden` (the action needs maintainer or admin).
+
+## Data rules worth knowing
+
+- **Values are stored as written.** The server validates but does not rewrite
+  them (units are the exception: an accepted alias is stored as the canonical
+  symbol). A parameter value is a string; numbers can be decimals (`12.7`),
+  fractions (`1/2`) or mixed (`1 1/4`). Exact rational conversion between
+  units happens only at query time, for filtering and sorting, and its result
+  is never stored or returned.
+- **Inheritance is computed when reading.** A category's effective parameters
+  are the bindings from the root down to it; a variant part shows its template
+  part's values for parameters it does not set, each marked with its source
+  (`own` or `template`). Nothing inherited is written to the database.
+- **Missing required parameters do not block writes.** A part response lists
+  `missingParameters`, and `GET /parts` can filter on them.
+- **Optimistic concurrency.** Every object has a `version`. Updates, deletes,
+  deactivate and activate must send the current `version`; a stale one is 409
+  `version_conflict` and `details.version` holds the current value.
+- **Names are not trimmed.** Names with leading or trailing whitespace are
+  rejected with 400 rather than silently changed. Uniqueness of names, MPNs and
+  SKUs is case-insensitive.
+- **Deactivate, do not delete.** Parts, manufacturer parts and supplier parts
+  are deactivated (they stay readable; lists show only active ones by
+  default). Deletes are admin-only and refused with 409 `in_use` while
+  something still refers to the object.
+
+## Batch import
+
+`POST /api/v1/imports` creates and updates many kinds of objects in one
+request (maintainer or admin). CSV-to-JSON conversion is the caller's job.
+
+1. Send the batch with `dryRun=true`. This is the default, so a forgotten
+   parameter never writes. The server checks everything as the real run would
+   and returns a report per item (what it would do, errors, warnings). Nothing
+   is written.
+2. Fix the errors in the report; check the warnings (for example
+   `possible_duplicate`, which never blocks).
+3. Send the same body with `dryRun=false`. The server checks again and writes
+   only if there is no error. The write is all or nothing: one transaction.
+   If any item has an error, nothing is written and the answer is 400 with the
+   same report.
+
+An item without `id` creates an object; an item with `id` and `version`
+updates it. Items in one batch refer to each other with `ref` (a temporary
+name, unique in the batch): wherever an object is referenced you give either
+`xxxId` (an existing object) or `xxxRef` (an item of this batch). A batch may
+hold at most `IMPORT_MAX_ITEMS` items (default 1000); more is 413
+`payload_too_large`.
+
+## Audit
+
+Every write records an audit event in the same transaction as the change, so
+there is never a change without an event or the reverse. An event has `actor`
+(`{id, name}`, the token `sub` and display name), `action`, `objectType`,
+`objectId`, `at`, `changes`, and `importId`. `changes` maps each changed field
+to `{before, after}`.
+
+- `create`: every field, with `before` null.
+- `update`: only the fields that changed.
+- `deactivate` and `activate`: the `status` field.
+- `delete`: every field of the object as it was, with `after` null. Deleting a
+  part also writes one `delete` event per manufacturer part and supplier part
+  deleted with it.
+- Batch imports: the action is always `import` and all events of one batch share
+  an `importId`. **`changes.before` null means the object was created by the
+  import**; an object that already existed shows `before` values for the fields
+  the import changed.
+
+Reading the audit log (`GET /audit-events`) needs the maintainer role. Filter by
+`objectType` (+ `objectId`), `actor` or `importId`; results are newest first.
+
+## Design notes
+
+Deliberate behaviours that may surprise you:
+
+- **Lazy OIDC discovery.** The server does not contact the identity provider
+  at startup. Discovery and the JWKS fetch happen on the first token
+  verification, so partbook starts even when the IdP is down. While the IdP is
+  unreachable, authenticated requests answer 503 `upstream_unavailable`
+  (never 401). Unknown key ids trigger a JWKS refetch at most once a minute.
+- **405 for wrong methods.** A known path with an unsupported method answers 405
+  `method_not_allowed` with an `Allow` header, in the standard error format;
+  unknown paths answer 404 `not_found`.
+- **Strict JSON.** Unknown fields in a request body are rejected with 400
+  `invalid_request`. (In an import, an unknown field is an error of that item.)
+- **MongoDB must be a replica set.** Writes, the audit log and imports use
+  transactions, which MongoDB only supports on a replica set (a single-node
+  one is enough).
+- **In-memory filtering and sorting.** `GET /parts` filters on parameter values
+  and sorts on effective values in memory after a database prefilter on plain
+  fields; the company and part-number lists also sort and page in memory.
+  Categories and parameter templates are sorted by the database, and audit
+  events are filtered, sorted and paged by the database. This is fine for the intended
+  data volume (thousands of parts, not millions).
+- **The server never creates indexes.** Run `partbook migrate` (see above).
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). To report a vulnerability, see
+[SECURITY.md](SECURITY.md); to contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).

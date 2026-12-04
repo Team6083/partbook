@@ -154,6 +154,14 @@ func TestServeLifecycle(t *testing.T) {
 	if code, _ := status(t, "GET", opsURL+"/healthz", ""); code != 200 {
 		t.Errorf("healthz %d", code)
 	}
+	if resp, err := http.Get(opsURL + "/healthz"); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.Header.Get("X-App-Version") != "9.9.9" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("ops response headers: %v", resp.Header)
+		}
+	}
 	if code, _ := status(t, "GET", opsURL+"/readyz", ""); code != 200 {
 		t.Errorf("readyz %d", code)
 	}

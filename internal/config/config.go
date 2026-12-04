@@ -263,9 +263,32 @@ func checkOrigin(o string) error {
 	return nil
 }
 
-// MaskMongoURI replaces the password in a MongoDB connection string with
-// "xxxxx". URIs without credentials are returned unchanged.
+// MaskMongoURI replaces the password in a MongoDB connection string, and the
+// value of every query option whose name contains "password" (such as
+// tlsCertificateKeyFilePassword), with "xxxxx".
 func MaskMongoURI(uri string) string {
+	return maskURIPassword(maskQueryPasswords(uri))
+}
+
+// maskQueryPasswords masks the values of query options whose name contains
+// "password" (case-insensitive).
+func maskQueryPasswords(uri string) string {
+	base, query, ok := strings.Cut(uri, "?")
+	if !ok {
+		return uri
+	}
+	opts := strings.Split(query, "&")
+	for i, o := range opts {
+		k, _, hasVal := strings.Cut(o, "=")
+		if hasVal && strings.Contains(strings.ToLower(k), "password") {
+			opts[i] = k + "=xxxxx"
+		}
+	}
+	return base + "?" + strings.Join(opts, "&")
+}
+
+// maskURIPassword masks the password of the user info, if any.
+func maskURIPassword(uri string) string {
 	_, rest, ok := strings.Cut(uri, "://")
 	if !ok {
 		return uri

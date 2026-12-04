@@ -14,6 +14,7 @@ import (
 	"github.com/team6083/partbook/internal/auth"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/config"
+	"github.com/team6083/partbook/internal/httpx"
 	"github.com/team6083/partbook/internal/imports"
 	"github.com/team6083/partbook/internal/ops"
 	"github.com/team6083/partbook/internal/parts"
@@ -94,7 +95,8 @@ func Serve(ctx context.Context, cfg config.Config, o ServeOptions) error {
 	var opsSrv *http.Server
 	var opsAddr net.Addr
 	if opsLn != nil {
-		opsSrv = newServer(opsState.Handler(), logger)
+		// The standard puts the version headers on every response, ops included.
+		opsSrv = newServer(httpx.VersionHeaders(o.Build.Version, o.Build.Commit)(opsState.Handler()), logger)
 		opsAddr = opsLn.Addr()
 		go func() {
 			if err := ignoreClosed(opsSrv.Serve(opsLn)); err != nil {

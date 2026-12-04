@@ -87,8 +87,7 @@ paths:
       operationId: listUnits
       summary: Unit table
       description: |
-        Returns every built-in unit in table order (categories and units as in the design
-        spec), so a client can build dropdowns. Input may use any alias; stored and returned
+        Returns every built-in unit in table order, so a client can build dropdowns. Input may use any alias; stored and returned
         values always use the canonical `symbol`. Any authenticated user may call it.
       responses:
         "200":
