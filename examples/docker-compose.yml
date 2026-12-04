@@ -13,6 +13,8 @@ services:
   mongo:
     image: mongo:8
     command: ["--replSet", "rs0", "--bind_ip_all"]
+    ulimits:
+      nofile: { soft: 64000, hard: 64000 } # MongoDB's recommended minimum
     volumes:
       - mongo-data:/data/db
     healthcheck:
