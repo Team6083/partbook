@@ -94,6 +94,7 @@ func TestParseListQueryValidation(t *testing.T) {
 		"categoryId=zzz", "variantOf=12", "isTemplate=yes", "isVirtual=1", "isPurchaseable=True",
 		"missingParameters=maybe", "includeSubcategories=no", "status=deleted", "trackingMode=bulk",
 		"sort=updatedAt", "sort=param.zzz", "param.zzz=1", "param.{len}.avg=1", "limit=0", "limit=x", "param.=1",
+		"param." + tMat.Hex() + "=", "param." + tActive.Hex() + "=", "param.{len}.min=",
 	}
 	for _, qs := range bad {
 		_, err := resolveErr(qs)

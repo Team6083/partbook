@@ -155,6 +155,10 @@ func ParseListQuery(v url.Values) (*RawQuery, error) {
 			q.Params[id] = rp
 		}
 		val := v.Get(k)
+		if val == "" {
+			fieldErr(&f, k, domain.FieldRequired, "must not be empty")
+			continue
+		}
 		switch kind {
 		case "min":
 			rp.Min = &val

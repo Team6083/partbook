@@ -18,11 +18,40 @@ info:
       values below 1 or non-numeric are rejected with 400 `invalid_request`.
     - Unknown routes answer 404 `not_found`; a known path with an unsupported method answers
       405 `method_not_allowed` (with an `Allow` header). Both use the standard error body.
+    - Status codes: a create answers 201 with the new object; PATCH, PUT, activate and
+      deactivate answer 200 with the full object; DELETE of an object answers 204 without a
+      body, while DELETE of a part's parameter value answers 200 with the part.
+    - Request bodies are strict: an unknown field is 400 `invalid_request`. An id that is
+      malformed or unknown in the path is 404 `not_found`; a malformed id in a body or query
+      is 400 `invalid_request`, and a well-formed id that names nothing is a 400 field error
+      with code `not_found`.
+    - Names, `mpn`, `sku` and choices must not start or end with whitespace. Every
+      `description` is at most 2000 characters. A URL is at most 2000 characters, has a host
+      and contains no whitespace; an empty string is rejected (send null for no URL).
+    - A PATCH or PUT whose result equals the stored object writes nothing: the version does
+      not change, no audit event is recorded, and the current object is returned.
+    - A write that is refused because other objects still depend on the object is 409
+      `in_use`; objects with status `inactive` count as dependents.
+
+    Numbers. Exact numbers are strings in one of three forms: decimal `-?\d+(\.\d+)?`,
+    fraction `-?\d+/\d+` (denominator greater than 0) and mixed number `-?\d+ \d+/\d+`
+    (exactly one space, proper fraction part, the sign applies to the whole number).
+    Digits are ASCII. Leading zeros (`007`) and improper fractions (`6/4`) are accepted;
+    `.5`, `5.`, `1e3`, `+3` and surrounding whitespace are not. A number string is at most 64
+    characters. A value is stored as written. Units are case-sensitive (`MM` is
+    `unknown_unit`); the OHM SIGN (U+2126) is accepted as an alias of the canonical Greek
+    capital omega. In a filter, a number is followed by an optional unit, separated by at
+    most one space (`12mm`, `1 1/4 in`, `1/2"`); the whole filter value is at most 96
+    characters. The text after the longest valid number must be a known unit, so `1e3 mm`
+    is read as the number `1` and the unit `e3 mm`: 400 `unknown_unit`.
 
     Authentication: an OIDC access token in `Authorization: Bearer`. Roles are read from the
     token on every request. Authorization order: 401 `unauthenticated`, then 403
     `missing_role` (the caller has none of the roles allowed to use the service), then 403
-    `forbidden` (the route needs maintainer or admin).
+    `forbidden` (the route needs maintainer or admin). Maintainers and admins always pass the
+    `missing_role` check, whether or not they hold a role allowed to use the service. The
+    identity provider is contacted on first use, so the service starts while it is down and
+    answers 503 `upstream_unavailable` until it is reachable.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -335,17 +364,19 @@ paths:
         **Parameter filters (dynamic names).** OpenAPI cannot express wildcard parameter names, so the family is described here:
         - `param.{templateId}=value` equality; `param.{templateId}.min=value` and `param.{templateId}.max=value` an inclusive range (number templates only). `{templateId}` is a 24-character hex id; an unknown template is 400 `invalid_request`.
         - number templates: `value` is a number with an optional unit as in the number grammar (`12.7 mm`, `1/2 in`, `1 1/4 in`, `1/2"`). When the template has a unit the filter must carry a unit (else 400 `invalid_request`); when it has none the filter must not. An unknown unit is 400 `unknown_unit`, a unit of another category 400 `incompatible_unit`. Comparison is exact with unit conversion: `param.{id}=1/2 in` matches a part whose value is `12.7 mm`.
-        - text, choice and boolean templates: `value` must equal the stored string exactly (`.min` and `.max` are 400).
+        - text, choice and boolean templates: `value` must equal the stored string exactly, case included (`.min` and `.max` are 400).
+        - A number filter value is at most 96 characters (number, optional single space, unit); longer, empty or malformed values are 400 `invalid_request`. A number needs the longest valid number prefix followed by a known unit, so `1e3 mm` is 400 `unknown_unit`.
+        - A part with no effective value for a template never matches a filter on it. An empty filter value is 400 `invalid_request`.
 
         **Sort.** `sort=name` (default) orders by name case-insensitively, then id. `sort=-updatedAt` is newest first, then id. `sort=param.{templateId}` orders by the effective value (numbers by exact value converted to the base unit, others by string); parts without a value come last; ties are ordered by id. Paging is keyset based on the last item's sort key and id, so a cursor is only valid with the same `sort`.
       parameters:
         - name: q
           in: query
-          description: Case-insensitive substring of the name.
+          description: Case-insensitive substring of the name. An empty `q` is ignored.
           schema: {type: string}
         - name: categoryId
           in: query
-          description: Only parts of this category and (unless `includeSubcategories=false`) of its subcategories.
+          description: Only parts of this category and (unless `includeSubcategories=false`) of its subcategories. A well-formed id that names no category gives an empty list.
           schema: {$ref: "#/components/schemas/Id"}
         - name: includeSubcategories
           in: query
@@ -377,7 +408,7 @@ paths:
           schema: {type: boolean}
         - name: sort
           in: query
-          description: "`name` (default), `-updatedAt` or `param.{templateId}`."
+          description: "`name` (default), `-updatedAt` or `param.{templateId}`. Any other value, or an unknown template, is 400 `invalid_request`."
           schema: {type: string, default: name}
         - {$ref: "#/components/parameters/Cursor"}
         - name: limit
@@ -1090,18 +1121,18 @@ paths:
 
         - An item without `id` creates an object with the fields of the matching `POST` (parts, manufacturer parts and supplier parts additionally name their part with `partId` or `partRef`, because their POST has the part in the path). `ref` is a temporary name, unique in the whole batch, that other items of the batch use to refer to it.
         - An item with `id` updates the object, with the fields of the matching `PATCH` (only the fields given change); `version` is required and `ref` is not allowed. The part of a manufacturer or supplier part cannot change.
-        - Wherever an object is referenced there is a pair `xxxId` (an existing object) and `xxxRef` (an object created in this batch): exactly one of them. The pairs are `parentId`/`parentRef` and `parameters[].templateId`/`templateRef` (categories); `categoryId`/`categoryRef`, `variantOfId`/`variantOfRef` and `parameters[].templateId`/`templateRef` (parts); `partId`/`partRef`, `companyId`/`companyRef` (manufacturer parts); `partId`/`partRef`, `companyId`/`companyRef` and `manufacturerPartId`/`manufacturerPartRef` (supplier parts). A ref that is unknown, names an object of another kind or names an item that has errors is an error of the referencing item.
+        - Wherever an object is referenced there is a pair `xxxId` (an existing object) and `xxxRef` (an object created in this batch): exactly one of them. The pairs are `parentId`/`parentRef` and `parameters[].templateId`/`templateRef` (categories); `categoryId`/`categoryRef`, `variantOfId`/`variantOfRef` and `parameters[].templateId`/`templateRef` (parts); `partId`/`partRef`, `companyId`/`companyRef` (manufacturer parts); `partId`/`partRef`, `companyId`/`companyRef` and `manufacturerPartId`/`manufacturerPartRef` (supplier parts). A ref that is unknown, names an object of another kind or names an item that has errors is an error of the referencing item. When a ref is used twice, the later item gets the error and the first keeps the name.
         - A category item with `parameters` replaces the category's own bindings as `PUT /categories/{id}/parameters` does (the list is complete; `[]` removes them all); without `parameters` the bindings are untouched. A part create item sets `parameters` as `POST /parts` does; on a part update item `parameters` sets only the templates listed (as `PUT /parts/{id}/parameters/{templateId}` for each) and leaves the others.
 
-        **Order.** Items are processed in the fixed order parameterTemplates, categories (sorted so that a `parentRef` target comes first; a cycle is an error on every category of the cycle), companies, template parts (part items that are templates after the import), other parts, manufacturerParts, supplierParts, and within a kind in request order. Every rule of the single-object endpoints applies to each item, and an item sees the writes of the items before it. Items that would conflict with a unique rule (duplicate name, mpn, sku) are reported as `duplicate` errors and do not stop the other items from being checked.
+        **Order.** Items are processed in the fixed order parameterTemplates, categories (sorted so that a `parentRef` target comes first; a cycle is an error on every category of the cycle), companies, template parts (part items that are templates after the import), other parts, manufacturerParts, supplierParts, and within a kind in request order. Every rule of the single-object endpoints applies to each item, and an item sees the writes of the items before it. Items that would conflict with a unique rule (duplicate name, mpn, sku) are reported as `duplicate` errors and do not stop the other items from being checked; an item that has a duplicate error is reported with that error first, before any field errors of the same item. For a part update item, "is a template" means `isTemplate` is set to true, or is not given and the part already is a template; for a create item, `isTemplate: true`.
 
-        **Report.** `summary` counts, per kind, the items without errors by `create`, `update` and `unchanged` (an update that changes nothing), and the total number of `errors` and `warnings`. `items` lists every item in request-key order and request order with its `kind`, `index` (position in its array), `ref` (create items) or `id` (update items), `action` (what the item would do; for an item with errors, what it tried to do), `errors` and `warnings`. An error is `{code, message, field?, details?}` with the codes of the single-object endpoints (`invalid_request`, `duplicate`, `in_use`, `invalid_variant`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, `invalid_parent`, ...); an `invalid_request` carries one error per invalid field, with the field's own code in `details.fieldCode`. `field` names the field as the item spelled it (`categoryRef`, not `categoryId`). The only warning is `possible_duplicate`: a created part has the same name (ignoring case and surrounding spaces) and category as an existing part of any status or as another part created in the batch; `matches` lists them as `{id}` (existing) or `{kind, index, ref}` (batch item). Warnings never block the write.
+        **Report.** `summary` counts, per kind, the items without errors by `create`, `update` and `unchanged` (an update that changes nothing), and the total number of `errors` and `warnings`. `items` lists every item in the order described below with its `kind`, `index` (position in its array), `ref` (create items) or `id` (update items), `action` (what the item would do; for an item with errors, what it tried to do), `errors` and `warnings`. An error is `{code, message, field?, details?}` with the codes of the single-object endpoints (`invalid_request`, `duplicate`, `in_use`, `invalid_variant`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, `invalid_parent`, ...); an `invalid_request` carries one error per invalid field, with the field's own code in `details.fieldCode`. `field` names the field as the item spelled it (`categoryRef`, not `categoryId`). The only warning is `possible_duplicate`: a created part has the same name (ignoring case and surrounding spaces) and category as an existing part of any status or as another part created in the batch; `matches` lists them as `{id}` (existing) or `{kind, index, ref}` (batch item); when two items of the batch match each other, both get the warning. Warnings never block the write.
 
-        `importId` and `createdIds` (ref to new id) are present only when the real run committed.
+        `importId` and `createdIds` (ref to new id) are present only when the real run committed; `createdIds` is `{}` when no item has a ref. `items` is ordered by kind in the fixed order categories, parameterTemplates, companies, parts, manufacturerParts, supplierParts (not the processing order, and not the order of the keys in the body), and by position within a kind. A `summary` count never includes an item that has errors.
 
         **Outcomes.** 200: a dry run (with or without errors in the report), or a real run that committed. 400: a malformed request, or a real run in which some item has errors; nothing is written. In the second case the body is the report plus the standard `error` object (`invalid_request`), so the report fields are at the top level next to `error`. 409 `duplicate` (the batch lost a race for a unique name to a concurrent request, nothing is written, retry) and 409 `version_conflict` are possible for the whole request in rare races.
 
-        **Audit.** Every write of a committed import records one audit event with action `import` and the shared `importId`; `changes.before` null means the object was created. Each service write is one event: creating a category and replacing its bindings are two events of the same import, as are updating a part and each parameter value set on it.
+        **Audit.** Every write of a committed import records one audit event with action `import` and the shared `importId`; `changes.before` null means the object was created. Each service write is one event: creating a category and replacing its bindings are two events of the same import, as are updating a part and each parameter value set on it. Creating a part with `parameters` is one event that includes the values.
       parameters:
         - name: dryRun
           in: query
@@ -1422,7 +1453,7 @@ components:
       additionalProperties: false
       properties:
         templateId: {$ref: "#/components/schemas/Id"}
-        value: {type: string, description: The value as entered (exact number string, text, choice or boolean).}
+        value: {type: string, minLength: 1, maxLength: 200, description: "The value as entered: a number string (at most 64 characters), text or a choice (1 to 200 characters), or `true`/`false`."}
         unit: {type: [string, "null"], description: Canonical unit symbol for numbers of a template with a unit; null otherwise.}
     ParameterValueInput:
       type: object
@@ -1430,7 +1461,7 @@ components:
       additionalProperties: false
       properties:
         templateId: {$ref: "#/components/schemas/Id"}
-        value: {type: string}
+        value: {type: string, minLength: 1, maxLength: 200}
         unit: {type: [string, "null"], description: Symbol or alias; required for numbers of a template with a unit, not allowed otherwise.}
     PartEffectiveParameter:
       type: object
@@ -1438,7 +1469,7 @@ components:
       additionalProperties: false
       properties:
         templateId: {$ref: "#/components/schemas/Id"}
-        value: {type: string}
+        value: {type: string, minLength: 1, maxLength: 200}
         unit: {type: [string, "null"]}
         source:
           type: string
@@ -1542,7 +1573,7 @@ components:
       additionalProperties: false
       properties:
         version: {type: integer, minimum: 1, description: The part's version.}
-        value: {type: string}
+        value: {type: string, minLength: 1, maxLength: 200}
         unit: {type: [string, "null"], description: Required for numbers of a template with a unit, not allowed otherwise.}
     Company:
       type: object
@@ -1556,7 +1587,7 @@ components:
         createdBy: {$ref: "#/components/schemas/Actor"}
         updatedBy: {$ref: "#/components/schemas/Actor"}
         name: {type: string, minLength: 1, maxLength: 100}
-        website: {type: [string, "null"], description: Absolute https URL; null when not given.}
+        website: {type: [string, "null"], maxLength: 2000, description: Absolute https URL; null when not given.}
         description: {type: string, maxLength: 2000}
         isManufacturer: {type: boolean}
         isSupplier: {type: boolean}
@@ -1577,7 +1608,7 @@ components:
       additionalProperties: false
       properties:
         name: {type: string, minLength: 1, maxLength: 100, description: No leading or trailing whitespace; unique case-insensitively.}
-        website: {type: [string, "null"], description: Absolute https URL.}
+        website: {type: [string, "null"], maxLength: 2000, description: Absolute https URL.}
         description: {type: string, maxLength: 2000}
         isManufacturer: {type: boolean, default: false}
         isSupplier: {type: boolean, default: false}
@@ -1588,7 +1619,7 @@ components:
       properties:
         version: {type: integer, minimum: 1}
         name: {type: string, minLength: 1, maxLength: 100}
-        website: {type: [string, "null"], description: null clears it.}
+        website: {type: [string, "null"], maxLength: 2000, description: "Absolute https URL; null clears it."}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
         isManufacturer: {type: boolean}
         isSupplier: {type: boolean}
@@ -1613,7 +1644,7 @@ components:
         partId: {$ref: "#/components/schemas/Id"}
         companyId: {$ref: "#/components/schemas/Id"}
         mpn: {type: string, minLength: 1, maxLength: 100}
-        url: {type: [string, "null"], description: Absolute http or https URL; null when not given.}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL; null when not given.}
         description: {type: string, maxLength: 2000}
         status: {$ref: "#/components/schemas/PartStatus"}
     ManufacturerPartList:
@@ -1642,7 +1673,7 @@ components:
       properties:
         companyId: {$ref: "#/components/schemas/Id"}
         mpn: {type: string, minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
-        url: {type: [string, "null"], description: Absolute http or https URL.}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
         description: {type: string, maxLength: 2000}
     ManufacturerPartPatch:
       type: object
@@ -1653,7 +1684,7 @@ components:
         version: {type: integer, minimum: 1}
         companyId: {$ref: "#/components/schemas/Id"}
         mpn: {type: string, minLength: 1, maxLength: 100}
-        url: {type: [string, "null"], description: null clears it.}
+        url: {type: [string, "null"], maxLength: 2000, description: "Absolute http or https URL; null clears it."}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
     SupplierPart:
       type: object
@@ -1672,8 +1703,8 @@ components:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
           description: A manufacturer part of the same part (it may be inactive).
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
-        url: {type: [string, "null"], description: Absolute http or https URL.}
-        packQuantity: {type: string, description: "Number grammar (decimal, fraction or mixed number), greater than 0, as given."}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        packQuantity: {type: string, maxLength: 64, description: "Number grammar (decimal, fraction or mixed number), greater than 0, as given."}
         packUnit: {type: [string, "null"], description: Canonical unit symbol compatible with the part's unit; null follows the part's unit.}
         status: {$ref: "#/components/schemas/PartStatus"}
         description: {type: string, maxLength: 2000}
@@ -1706,8 +1737,8 @@ components:
         manufacturerPartId:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         sku: {type: [string, "null"], minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
-        url: {type: [string, "null"], description: Absolute http or https URL.}
-        packQuantity: {type: string, default: "1", description: "Number grammar (decimal, fraction or mixed number), greater than 0."}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        packQuantity: {type: string, maxLength: 64, default: "1", description: "Number grammar (decimal, fraction or mixed number), greater than 0."}
         packUnit: {type: [string, "null"], description: Symbol or alias from the unit table; null follows the part's unit.}
         description: {type: string, maxLength: 2000}
     SupplierPartPatch:
@@ -1721,8 +1752,8 @@ components:
         manufacturerPartId:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
-        url: {type: [string, "null"]}
-        packQuantity: {type: string}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        packQuantity: {type: string, maxLength: 64, description: Number string, greater than 0.}
         packUnit: {type: [string, "null"]}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
     AuditObjectType:
@@ -1825,7 +1856,7 @@ components:
       properties:
         templateId: {$ref: "#/components/schemas/Id"}
         templateRef: {$ref: "#/components/schemas/ImportRef"}
-        value: {type: string}
+        value: {type: string, minLength: 1, maxLength: 200}
         unit: {type: [string, "null"], description: Symbol or alias; required for numbers of a template with a unit, not allowed otherwise.}
     ImportCategoryCreate:
       type: object
@@ -1896,7 +1927,7 @@ components:
       properties:
         ref: {$ref: "#/components/schemas/ImportRef"}
         name: {type: string, minLength: 1, maxLength: 100}
-        website: {type: [string, "null"]}
+        website: {type: [string, "null"], maxLength: 2000, description: Absolute https URL.}
         description: {type: string, maxLength: 2000}
         isManufacturer: {type: boolean}
         isSupplier: {type: boolean}
@@ -1909,7 +1940,7 @@ components:
         id: {$ref: "#/components/schemas/Id"}
         version: {type: integer, minimum: 1}
         name: {type: string, minLength: 1, maxLength: 100}
-        website: {type: [string, "null"]}
+        website: {type: [string, "null"], maxLength: 2000, description: Absolute https URL.}
         description: {type: [string, "null"], maxLength: 2000}
         isManufacturer: {type: boolean}
         isSupplier: {type: boolean}
@@ -1973,7 +2004,7 @@ components:
         companyId: {$ref: "#/components/schemas/Id"}
         companyRef: {$ref: "#/components/schemas/ImportRef"}
         mpn: {type: string, minLength: 1, maxLength: 100}
-        url: {type: [string, "null"]}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
         description: {type: string, maxLength: 2000}
     ImportManufacturerPartUpdate:
       type: object
@@ -1986,7 +2017,7 @@ components:
         companyId: {$ref: "#/components/schemas/Id"}
         companyRef: {$ref: "#/components/schemas/ImportRef"}
         mpn: {type: string, minLength: 1, maxLength: 100}
-        url: {type: [string, "null"]}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
         description: {type: [string, "null"], maxLength: 2000}
     ImportSupplierPartCreate:
       type: object
@@ -2002,8 +2033,8 @@ components:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         manufacturerPartRef: {$ref: "#/components/schemas/ImportRef"}
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
-        url: {type: [string, "null"]}
-        packQuantity: {type: string}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        packQuantity: {type: string, maxLength: 64, description: Number string, greater than 0.}
         packUnit: {type: [string, "null"]}
         description: {type: string, maxLength: 2000}
     ImportSupplierPartUpdate:
@@ -2020,8 +2051,8 @@ components:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         manufacturerPartRef: {$ref: "#/components/schemas/ImportRef"}
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
-        url: {type: [string, "null"]}
-        packQuantity: {type: string}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        packQuantity: {type: string, maxLength: 64, description: Number string, greater than 0.}
         packUnit: {type: [string, "null"]}
         description: {type: [string, "null"], maxLength: 2000}
     ImportKindSummary:
@@ -2158,7 +2189,8 @@ components:
         details:
           type: object
           description: |
-            Extra data, depending on the code. For `invalid_request`, `fields` lists the
+            Extra data, depending on the code. For `payload_too_large` on an import, `items` is the
+            number of items sent and `maxItems` the limit. For `invalid_request`, `fields` lists the
             invalid fields (every problem at once); `duplicate` also lists the conflicting
             fields there. For `version_conflict`, `version` is the current version. For
             `in_use` on a parameter template, `affectedParts` is the number of parts whose
@@ -2176,6 +2208,8 @@ components:
             partCount: {type: integer}
             categoryCount: {type: integer}
             variantCount: {type: integer}
+            items: {type: integer, description: Number of items in an oversized import.}
+            maxItems: {type: integer, description: The import item limit.}
             manufacturerPartCount: {type: integer}
             supplierPartCount: {type: integer}
     FieldError:
@@ -2185,7 +2219,8 @@ components:
         field: {type: string, description: "JSON name of the field, e.g. `name`, `parentId`, `choices[1]`, `parameters[0].templateId`."}
         code:
           type: string
-          description: "One of `required`, `invalid`, `too_long`, `surrounding_whitespace`, `not_found`, `duplicate`."
+          enum: [required, invalid, too_long, surrounding_whitespace, not_found, duplicate]
+          description: "`required` (missing, or an empty string where null is meant), `invalid`, `too_long`, `surrounding_whitespace`, `not_found` (a referenced object does not exist), `duplicate`."
         message: {type: string}
   responses:
     BadRequest:
