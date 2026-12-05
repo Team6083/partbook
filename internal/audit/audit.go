@@ -137,7 +137,7 @@ func (s *Service) List(ctx context.Context, v url.Values) (*Page, error) {
 	if err := found.All(ctx, &evs); err != nil {
 		return nil, err
 	}
-	page := &Page{Items: make([]EventView, 0, min(len(evs), limit))}
+	page := &Page{}
 	if len(evs) > limit {
 		evs = evs[:limit]
 		last := evs[limit-1]
@@ -147,6 +147,7 @@ func (s *Service) List(ctx context.Context, v url.Values) (*Page, error) {
 		}
 		page.NextCursor = &next
 	}
+	page.Items = make([]EventView, 0, len(evs))
 	for _, ev := range evs {
 		page.Items = append(page.Items, view(ev))
 	}
