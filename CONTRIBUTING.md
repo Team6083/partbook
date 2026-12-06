@@ -28,7 +28,10 @@ go test -race ./...
 ```
 
 Install the linter version CI uses with
-`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`.
+`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`,
+or run the `golangci/golangci-lint:v2.15.0` image. The linter must be built
+with a Go at least as new as the one in `go.mod`; an older build stops with
+"can't load config" (check with `golangci-lint version`).
 Pull requests also run a dependency review (it fails on high severity) and
 build the container image without pushing it. `govulncheck` (v1.10.0) runs on
 `main` and weekly.
