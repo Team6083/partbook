@@ -47,6 +47,8 @@ var ErrInvalidToken = errors.New("invalid token")
 // something unusable (503 upstream_unavailable).
 var ErrUpstream = errors.New("identity provider unavailable")
 
+var errNoUsableKeys = errors.New("jwks: no usable signing keys")
+
 // TokenVerifier turns a raw bearer token into a Principal.
 type TokenVerifier interface {
 	Verify(ctx context.Context, rawToken string) (*Principal, error)
@@ -67,7 +69,8 @@ type VerifierConfig struct {
 // Verifier validates access tokens against an OIDC issuer. Discovery and the
 // JWKS fetch are lazy: nothing touches the network until the first token is
 // verified, so the service starts even when the IdP is down; requests made
-// while it is unreachable fail with ErrUpstream.
+// while it is unreachable (or its JWKS has no usable signing key) fail with
+// ErrUpstream. After a successful load, failed refreshes keep the old keys.
 type Verifier struct {
 	cfg    VerifierConfig
 	parser *jwt.Parser
@@ -161,7 +164,15 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (*Principal, err
 }
 
 // key returns the signing key for kid, refetching the JWKS at most once per
-// MinJWKSRefetch.
+// MinJWKSRefetch (every retryBackoff while nothing is loaded).
+//
+// Failure handling: once a usable key set is cached, later refetch failures
+// (network, HTTP status, bad JSON) are logged at WARN and the old cache keeps
+// serving. A fetch that succeeds but contains no usable signing key at all
+// (every key filtered out) is an IdP misconfiguration: it is logged at ERROR,
+// never replaces a non-empty cache, and with nothing cached yet fails with
+// ErrUpstream (503), not ErrInvalidToken. An unknown kid while usable keys
+// exist is a plain invalid token (401).
 func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -183,7 +194,12 @@ func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) 
 	}
 	if v.lastFetch.IsZero() || now.Sub(v.lastFetch) >= gap {
 		v.lastFetch = now
-		keys, err := v.fetchJWKS(ctx)
+		keys, received, err := v.fetchJWKS(ctx)
+		if err == nil && len(keys) == 0 {
+			v.cfg.Logger.Error("jwks has no usable signing keys",
+				"jwks_uri", v.jwksURI, "keys_received", received, "keys_ignored", received-len(keys))
+			err = errNoUsableKeys
+		}
 		switch {
 		case err == nil:
 			v.keys, v.loaded, v.lastErr = keys, true, nil
@@ -191,8 +207,11 @@ func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) 
 			v.lastErr = err
 			return nil, fmt.Errorf("%w: %v", ErrUpstream, err)
 		default:
-			// Keep serving from the old keys.
-			v.cfg.Logger.Warn("jwks refresh failed", "error", err.Error())
+			// Keep serving from the old keys. The empty-set case was
+			// already logged at ERROR above.
+			if !errors.Is(err, errNoUsableKeys) {
+				v.cfg.Logger.Warn("jwks refresh failed", "error", err.Error())
+			}
 		}
 		k, found = v.keys[kid]
 	} else if !v.loaded {
@@ -249,12 +268,14 @@ type jwk struct {
 	E   string `json:"e"`
 }
 
-func (v *Verifier) fetchJWKS(ctx context.Context) (map[string]*rsa.PublicKey, error) {
+// fetchJWKS returns the usable signing keys by kid and the number of keys the
+// endpoint returned. The map may be empty; the caller decides what that means.
+func (v *Verifier) fetchJWKS(ctx context.Context) (map[string]*rsa.PublicKey, int, error) {
 	var set struct {
 		Keys []jwk `json:"keys"`
 	}
 	if err := v.getJSON(ctx, v.jwksURI, &set); err != nil {
-		return nil, fmt.Errorf("jwks: %w", err)
+		return nil, 0, fmt.Errorf("jwks: %w", err)
 	}
 	keys := make(map[string]*rsa.PublicKey, len(set.Keys))
 	for _, k := range set.Keys {
@@ -273,7 +294,7 @@ func (v *Verifier) fetchJWKS(ctx context.Context) (map[string]*rsa.PublicKey, er
 		}
 		keys[k.Kid] = pub
 	}
-	return keys, nil
+	return keys, len(set.Keys), nil
 }
 
 func parseRSA(k jwk) (*rsa.PublicKey, error) {

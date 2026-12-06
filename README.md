@@ -263,6 +263,8 @@ Deliberate behaviours that may surprise you:
   verification, so partbook starts even when the IdP is down. While the IdP is
   unreachable, authenticated requests answer 503 `upstream_unavailable`
   (never 401). Unknown key ids trigger a JWKS refetch at most once a minute.
+  Once keys are cached, failed refreshes keep the old keys; a JWKS with no
+  usable signing key is logged as an error and also answers 503.
 - **405 for wrong methods.** A known path with an unsupported method answers 405
   `method_not_allowed` with an `Allow` header, in the standard error format;
   unknown paths answer 404 `not_found`.

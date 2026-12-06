@@ -7,9 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -381,5 +383,204 @@ func TestJWKSFailureBeforeFirstLoadIsUpstream(t *testing.T) {
 	tok := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
 	if _, err := v.Verify(context.Background(), tok); !errors.Is(err, ErrUpstream) {
 		t.Fatalf("want ErrUpstream (not 401), got %v", err)
+	}
+}
+
+// logBuf is a goroutine-safe buffer for capturing slog JSON output.
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+// records returns the captured log records as decoded JSON objects.
+func (l *logBuf) records(t *testing.T) []map[string]any {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(l.b.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("bad log line %q: %v", line, err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func (l *logBuf) has(t *testing.T, level, msg string) bool {
+	for _, r := range l.records(t) {
+		if r["level"] == level && r["msg"] == msg {
+			return true
+		}
+	}
+	return false
+}
+
+func newLoggedVerifier(f *fakeIdP, c *clock) (*Verifier, *logBuf) {
+	lb := &logBuf{}
+	v := NewVerifier(VerifierConfig{
+		Issuer: f.issuer(), Audience: testAudience, ClockSkew: time.Minute,
+		HTTPClient: f.srv.Client(), Now: c.Now,
+		Logger: slog.New(slog.NewJSONHandler(lb, nil)),
+	})
+	return v, lb
+}
+
+// breakJWKS makes the /jwks endpoint answer 500 while discovery keeps working.
+func breakJWKS(f *fakeIdP) {
+	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/jwks" {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": f.issuer(), "jwks_uri": f.srv.URL + "/jwks"})
+	})
+}
+
+func TestJWKSRefreshFailureKeepsOldCache(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		advance time.Duration
+		kid     string // kid of the probing token's refetch trigger
+	}{
+		{"stale cache", 2 * time.Hour, testKid},
+		{"unknown kid after min refetch", 2 * MinJWKSRefetch, "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFakeIdP(t), newClock()
+			v, lb := newLoggedVerifier(f, c)
+			ctx := context.Background()
+			if _, err := v.Verify(ctx, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))); err != nil {
+				t.Fatal(err)
+			}
+			breakJWKS(f)
+			c.Advance(tc.advance)
+			if tc.kid != testKid { // unknown kid forces the refetch attempt
+				if _, err := v.Verify(ctx, sign(t, jwt.SigningMethodRS256, testKey(t, 1), tc.kid, claimsFor(f, c))); !errors.Is(err, ErrInvalidToken) {
+					t.Fatalf("unknown kid: want ErrInvalidToken, got %v", err)
+				}
+			}
+			// The cached key still verifies; a stale cache triggers the failing refetch here.
+			if _, err := v.Verify(ctx, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))); err != nil {
+				t.Fatalf("cached key rejected after refresh failure: %v", err)
+			}
+			if !lb.has(t, "WARN", "jwks refresh failed") {
+				t.Fatalf("no WARN \"jwks refresh failed\" record: %v", lb.records(t))
+			}
+		})
+	}
+}
+
+func unusableKeys(t *testing.T) []map[string]string {
+	ec := map[string]string{"kty": "EC", "kid": "ec-kid", "use": "sig", "crv": "P-256", "x": "AAAA", "y": "AAAA"}
+	return []map[string]string{
+		jwkFor("enc-kid", "enc", "", testKey(t, 1)),
+		jwkFor("rs512-kid", "sig", "RS512", testKey(t, 1)),
+		ec,
+	}
+}
+
+func TestJWKSWithNoUsableKeysIsUpstream(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	f.setJWKS(unusableKeys(t)...)
+	v, lb := newLoggedVerifier(f, c)
+	ctx := context.Background()
+	tok := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+
+	if _, err := v.Verify(ctx, tok); !errors.Is(err, ErrUpstream) {
+		t.Fatalf("want ErrUpstream, got %v", err)
+	}
+	var rec map[string]any
+	for _, r := range lb.records(t) {
+		if r["level"] == "ERROR" && r["msg"] == "jwks has no usable signing keys" {
+			rec = r
+		}
+	}
+	if rec == nil {
+		t.Fatalf("no ERROR record: %v", lb.records(t))
+	}
+	if rec["keys_received"] != float64(3) || rec["keys_ignored"] != float64(3) || rec["jwks_uri"] != f.srv.URL+"/jwks" {
+		t.Errorf("unexpected log attributes: %v", rec)
+	}
+
+	// Backoff applies while nothing is loaded: no hammering.
+	if _, err := v.Verify(ctx, tok); !errors.Is(err, ErrUpstream) {
+		t.Fatalf("want ErrUpstream, got %v", err)
+	}
+	if got := f.jwksHits.Load(); got != 1 {
+		t.Fatalf("jwks hits = %d, want 1 within backoff", got)
+	}
+
+	// The IdP is fixed; the verifier recovers after the backoff.
+	f.setJWKS(jwkFor(testKid, "sig", "RS256", testKey(t, 0)))
+	c.Advance(retryBackoff + time.Second)
+	if _, err := v.Verify(ctx, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))); err != nil {
+		t.Fatalf("after recovery: %v", err)
+	}
+}
+
+func TestJWKSNoUsableKeysIs503AtMiddleware(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	f.setJWKS(unusableKeys(t)...)
+	v, _ := newLoggedVerifier(f, c)
+	h := New(v, RoleConfig{}).Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", "Bearer "+sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c)))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), "upstream_unavailable") {
+		t.Fatalf("got %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestUnknownKidWithUsableKeysIsInvalidToken(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	v, lb := newLoggedVerifier(f, c)
+	ctx := context.Background()
+	tok := sign(t, jwt.SigningMethodRS256, testKey(t, 1), "other-kid", claimsFor(f, c))
+	if _, err := v.Verify(ctx, tok); !errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrUpstream) {
+		t.Fatalf("want ErrInvalidToken, got %v", err)
+	}
+	c.Advance(2 * MinJWKSRefetch) // allow the refetch; the kid is still missing
+	if _, err := v.Verify(ctx, tok); !errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrUpstream) {
+		t.Fatalf("after refetch: want ErrInvalidToken, got %v", err)
+	}
+	if got := f.jwksHits.Load(); got != 2 {
+		t.Fatalf("jwks hits = %d, want 2", got)
+	}
+	if lb.has(t, "ERROR", "jwks has no usable signing keys") {
+		t.Fatal("unexpected no-usable-keys error for a JWKS with usable keys")
+	}
+}
+
+func TestOldCacheSurvivesJWKSWithNoUsableKeys(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	v, lb := newLoggedVerifier(f, c)
+	ctx := context.Background()
+	if _, err := v.Verify(ctx, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))); err != nil {
+		t.Fatal(err)
+	}
+	f.setJWKS(unusableKeys(t)...)
+	c.Advance(2 * time.Hour) // stale: forces a refetch that yields nothing usable
+	if _, err := v.Verify(ctx, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))); err != nil {
+		t.Fatalf("old key rejected: %v", err)
+	}
+	if got := f.jwksHits.Load(); got != 2 {
+		t.Fatalf("jwks hits = %d, want 2", got)
+	}
+	if !lb.has(t, "ERROR", "jwks has no usable signing keys") {
+		t.Fatalf("no ERROR record: %v", lb.records(t))
 	}
 }
