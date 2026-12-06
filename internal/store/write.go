@@ -253,11 +253,11 @@ func Load[T any](ctx context.Context, s *Store, k Kind, id bson.ObjectID) (T, er
 }
 
 // Update applies a change to the document id, which the caller read at
-// `version` (from the request body or the ?version= query, see
-// httpx.Version).
+// `version` (from the If-Match header, see
+// httpx.IfMatch).
 //
 // In one transaction it loads the document (404 not_found), checks the
-// version (409 version_conflict, details.version = current), calls mutate to
+// version (412 version_conflict, details.version = current), calls mutate to
 // change it in place, and, when the API representation changed, bumps
 // version, sets updatedAt/updatedBy, replaces the document with filter
 // {_id, version} and writes the audit event. mutate runs with the
@@ -318,7 +318,7 @@ func Update[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.O
 
 // replaceVersioned replaces doc (already touched: its version is the new one)
 // if the stored document still has the version the caller read, else it
-// reports 409 version_conflict (or 404 when the document is gone). Duplicate
+// reports 412 version_conflict (or 404 when the document is gone). Duplicate
 // keys become 409 duplicate.
 func replaceVersioned[T Doc](ctx context.Context, s *Store, k Kind, doc T, readVersion int) error {
 	id := doc.Common().ID
@@ -352,7 +352,7 @@ type StatusDoc interface {
 
 // SetStatus is the shared implementation of the deactivate and activate
 // endpoints. In one transaction it loads the document (404),
-// checks the version the caller read (409 version_conflict), refuses a
+// checks the version the caller read (412 version_conflict), refuses a
 // change to the status the document already has (409 invalid_transition),
 // sets the status, bumps version and updatedAt/updatedBy, replaces the
 // document with filter {_id, version} and writes the audit event with action

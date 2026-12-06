@@ -60,7 +60,7 @@ type CompanyCreate struct {
 // fields that are present change; null clears website and description and is
 // a 400 for the other fields.
 type CompanyPatch struct {
-	Version        *int                      `json:"version"`
+	Version        *int                      `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
 	Name           optional.Optional[string] `json:"name"`
 	Website        optional.Optional[string] `json:"website"`
 	Description    optional.Optional[string] `json:"description"`

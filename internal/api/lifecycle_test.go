@@ -109,9 +109,9 @@ func TestPartDeactivateActivate(t *testing.T) {
 	p := e.newPart("Resistor", cat, nil)
 	e.newPart("Capacitor", cat, nil)
 
-	e.expectErr("POST", partPath(p)+"/deactivate", nil, 400, "invalid_request")
-	e.expectErr("POST", partPath(p)+"/deactivate", obj{}, 400, "invalid_request")
-	d := e.expectErr("POST", partPath(p)+"/deactivate", obj{"version": 7}, 409, "version_conflict")
+	e.expectErr("POST", partPath(p)+"/deactivate", nil, 428, "if_match_required")
+	e.expectErr("POST", partPath(p)+"/deactivate", obj{}, 428, "if_match_required")
+	d := e.expectErr("POST", partPath(p)+"/deactivate", obj{"version": 7}, 412, "version_conflict")
 	if d["version"] != float64(1) {
 		t.Errorf("details: %v", d)
 	}
@@ -182,15 +182,18 @@ func TestDeleteNeedsAdminAndVersion(t *testing.T) {
 			code, out := e.call("DELETE", p+"?version=1", tok, nil)
 			errBody(t, code, 403, "forbidden", out)
 		}
-		// Missing and invalid versions are 400, a stale one 409 with the current version.
-		for _, v := range []any{nil, "x", "0"} {
-			code, out := e.del(p, v)
-			if details := errBody(t, code, 400, "invalid_request", out); fieldCodes(details)["version"] == "" {
-				t.Errorf("%s version %v: details %v", p, v, details)
-			}
+		// A missing If-Match is 428, a malformed one 400, a stale or
+		// unusable (0) one 412 with the current version.
+		code, out := e.callH("DELETE", p, "carol", nil, nil)
+		errBody(t, code, 428, "if_match_required", out)
+		code, out = e.callH("DELETE", p, "carol", nil, map[string]string{"If-Match": "1"})
+		if details := errBody(t, code, 400, "invalid_request", out); fieldCodes(details)["If-Match"] != "invalid" {
+			t.Errorf("%s unquoted: details %v", p, details)
 		}
-		code, out := e.del(p, 9)
-		if d := errBody(t, code, 409, "version_conflict", out); d["version"] != float64(1) {
+		code, out = e.del(p, "0")
+		errBody(t, code, 412, "version_conflict", out)
+		code, out = e.del(p, 9)
+		if d := errBody(t, code, 412, "version_conflict", out); d["version"] != float64(1) {
 			t.Errorf("%s: details %v", p, d)
 		}
 		// Unknown and malformed ids are 404.

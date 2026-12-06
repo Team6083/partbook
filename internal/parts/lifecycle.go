@@ -13,7 +13,7 @@ import (
 
 // SetStatus implements deactivate and activate (to is StatusInactive or
 // StatusActive) with store.SetStatus: the caller sends the version
-// it read (409 version_conflict), repeating the current status is 409
+// it read (412 version_conflict), repeating the current status is 409
 // invalid_transition, and one audit event (action deactivate or activate)
 // records changes.status. It returns the part's read model.
 func (s *Service) SetStatus(ctx context.Context, actor store.Actor, id string, version int, to string) (*PartRead, error) {

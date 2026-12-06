@@ -181,7 +181,7 @@ func TestCORS(t *testing.T) {
 	req.Header.Set("Origin", "https://app.example.com")
 	h.ServeHTTP(rec, req)
 	if rec.Header().Get("Access-Control-Allow-Origin") != "https://app.example.com" ||
-		rec.Header().Get("Access-Control-Expose-Headers") != "X-App-Version, X-App-Commit, X-Request-ID" ||
+		rec.Header().Get("Access-Control-Expose-Headers") != "X-App-Version, X-App-Commit, X-Request-ID, ETag" ||
 		rec.Header().Get("Access-Control-Allow-Credentials") != "" {
 		t.Errorf("%v", rec.Header())
 	}
@@ -195,6 +195,8 @@ func TestCORS(t *testing.T) {
 	if rec.Code != 204 || rec.Header().Get("Access-Control-Max-Age") != "600" ||
 		!strings.Contains(rec.Header().Get("Access-Control-Allow-Methods"), "PATCH") ||
 		!strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "Authorization") ||
+		!strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "If-Match") ||
+		!strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "If-None-Match") ||
 		rec.Header().Get("Access-Control-Allow-Credentials") != "" {
 		t.Errorf("preflight: %d %v", rec.Code, rec.Header())
 	}

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/parts"
 	"github.com/team6083/partbook/internal/sourcing"
@@ -209,7 +210,7 @@ func parseItem(kind string, index int, raw json.RawMessage) (it *item, probeRef 
 		}
 		switch {
 		case h.version == nil:
-			it.invalid("version", "version is required on update items")
+			it.addErr(apierr.CodeIfMatchRequired, "version", "version is required on update items")
 		case *h.version < 1:
 			it.invalid("version", "must be an integer >= 1")
 		default:

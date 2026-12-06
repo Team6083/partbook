@@ -45,7 +45,7 @@ type PartCreate struct {
 // rejected by the strict decoder). Only fields that are present change;
 // null clears description, unit and variantOfId and is a 400 for the rest.
 type PartPatch struct {
-	Version        *int                      `json:"version"`
+	Version        *int                      `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
 	Name           optional.Optional[string] `json:"name"`
 	Description    optional.Optional[string] `json:"description"`
 	CategoryID     optional.Optional[string] `json:"categoryId"`
@@ -60,7 +60,7 @@ type PartPatch struct {
 
 // ParameterPut is the input of SetParameter (PUT /parts/{id}/parameters/{templateId}).
 type ParameterPut struct {
-	Version *int    `json:"version"`
+	Version *int    `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
 	Value   *string `json:"value"`
 	Unit    *string `json:"unit"`
 }

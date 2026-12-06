@@ -21,8 +21,12 @@ func (e *env) callQuiet(method, path string, body any) (int, obj) {
 
 // callQuietAs is callQuiet as another user ("carol" is the admin).
 func (e *env) callQuietAs(token, method, path string, body any) (int, obj) {
+	body, path, hdr := ifMatchFromVersion(method, path, body)
 	raw, _ := json.Marshal(body)
 	req := httptest.NewRequest(method, "/api/v1"+path, bytes.NewReader(raw))
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()

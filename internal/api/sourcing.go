@@ -43,21 +43,6 @@ func (h *sourcingHandlers) routes() []Route {
 	}
 }
 
-// statusChange is the body of the deactivate and activate endpoints.
-type statusChange struct {
-	Version *int `json:"version"`
-}
-
-// decodeStatusVersion reads the {version} body of deactivate and activate; a
-// missing version is 400.
-func decodeStatusVersion(r *http.Request) (int, error) {
-	var in statusChange
-	if err := httpx.DecodeJSON(r, &in); err != nil {
-		return 0, err
-	}
-	return httpx.Version(r, in.Version)
-}
-
 // ----- companies -----
 
 func (h *sourcingHandlers) listCompanies(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +65,7 @@ func (h *sourcingHandlers) createCompany(w http.ResponseWriter, r *http.Request)
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusCreated, c.View())
+	writeVersioned(w, http.StatusCreated, c.Version, c.View())
 }
 
 func (h *sourcingHandlers) getCompany(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +74,7 @@ func (h *sourcingHandlers) getCompany(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, c.View())
+	writeVersioned(w, http.StatusOK, c.Version, c.View())
 }
 
 func (h *sourcingHandlers) patchCompany(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +83,7 @@ func (h *sourcingHandlers) patchCompany(w http.ResponseWriter, r *http.Request) 
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.Version(r, in.Version)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -108,7 +93,7 @@ func (h *sourcingHandlers) patchCompany(w http.ResponseWriter, r *http.Request) 
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, c.View())
+	writeVersioned(w, http.StatusOK, c.Version, c.View())
 }
 
 // ----- manufacturer parts -----
@@ -141,7 +126,7 @@ func (h *sourcingHandlers) createMP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusCreated, m.View())
+	writeVersioned(w, http.StatusCreated, m.Version, m.View())
 }
 
 func (h *sourcingHandlers) listMPs(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +144,7 @@ func (h *sourcingHandlers) getMP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, m.View())
+	writeVersioned(w, http.StatusOK, m.Version, m.View())
 }
 
 func (h *sourcingHandlers) patchMP(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +153,7 @@ func (h *sourcingHandlers) patchMP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.Version(r, in.Version)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -178,13 +163,13 @@ func (h *sourcingHandlers) patchMP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, m.View())
+	writeVersioned(w, http.StatusOK, m.Version, m.View())
 }
 
 // mpStatus serves deactivate (to = inactive) or activate (to = active).
 func (h *sourcingHandlers) mpStatus(to string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		version, err := decodeStatusVersion(r)
+		version, err := httpx.IfMatch(r)
 		if err != nil {
 			apierr.Write(w, r, err)
 			return
@@ -194,7 +179,7 @@ func (h *sourcingHandlers) mpStatus(to string) http.HandlerFunc {
 			apierr.Write(w, r, err)
 			return
 		}
-		apierr.WriteJSON(w, http.StatusOK, m.View())
+		writeVersioned(w, http.StatusOK, m.Version, m.View())
 	}
 }
 
@@ -228,7 +213,7 @@ func (h *sourcingHandlers) createSP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusCreated, p.View())
+	writeVersioned(w, http.StatusCreated, p.Version, p.View())
 }
 
 func (h *sourcingHandlers) listSPs(w http.ResponseWriter, r *http.Request) {
@@ -246,7 +231,7 @@ func (h *sourcingHandlers) getSP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, p.View())
+	writeVersioned(w, http.StatusOK, p.Version, p.View())
 }
 
 func (h *sourcingHandlers) patchSP(w http.ResponseWriter, r *http.Request) {
@@ -255,7 +240,7 @@ func (h *sourcingHandlers) patchSP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.Version(r, in.Version)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -265,13 +250,13 @@ func (h *sourcingHandlers) patchSP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, p.View())
+	writeVersioned(w, http.StatusOK, p.Version, p.View())
 }
 
 // spStatus serves deactivate (to = inactive) or activate (to = active).
 func (h *sourcingHandlers) spStatus(to string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		version, err := decodeStatusVersion(r)
+		version, err := httpx.IfMatch(r)
 		if err != nil {
 			apierr.Write(w, r, err)
 			return
@@ -281,7 +266,7 @@ func (h *sourcingHandlers) spStatus(to string) http.HandlerFunc {
 			apierr.Write(w, r, err)
 			return
 		}
-		apierr.WriteJSON(w, http.StatusOK, p.View())
+		writeVersioned(w, http.StatusOK, p.Version, p.View())
 	}
 }
 

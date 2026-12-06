@@ -85,7 +85,7 @@ type TemplateCreate struct {
 // must be valid as a whole, so changing type from number to text also needs
 // "unit": null.
 type TemplatePatch struct {
-	Version     *int                        `json:"version"`
+	Version     *int                        `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
 	Name        optional.Optional[string]   `json:"name"`
 	Description optional.Optional[string]   `json:"description"`
 	Type        optional.Optional[string]   `json:"type"`

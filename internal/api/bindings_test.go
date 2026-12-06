@@ -115,7 +115,7 @@ func TestBindingsAndInheritance(t *testing.T) {
 		t.Errorf("clear: %v", put)
 	}
 	// Binding changes bump the category's version for later PATCHes too.
-	e.expectErr("PATCH", "/categories/"+mid["id"].(string), obj{"version": 3, "name": "x"}, 409, "version_conflict")
+	e.expectErr("PATCH", "/categories/"+mid["id"].(string), obj{"version": 3, "name": "x"}, 412, "version_conflict")
 }
 
 func TestBindingsValidation(t *testing.T) {
@@ -132,7 +132,7 @@ func TestBindingsValidation(t *testing.T) {
 		code   string
 		fields map[string]string
 	}{
-		{"missing version", obj{"parameters": []any{}}, 400, "invalid_request", map[string]string{"version": "required"}},
+		{"missing If-Match", obj{"parameters": []any{}}, 428, "if_match_required", nil},
 		{"missing parameters", obj{"version": 1}, 400, "invalid_request", map[string]string{"parameters": "required"}},
 		{"unknown template", obj{"version": 1, "parameters": []obj{{"templateId": unknown, "required": true}}}, 400, "invalid_request",
 			map[string]string{"parameters[0].templateId": "not_found"}},
@@ -141,7 +141,7 @@ func TestBindingsValidation(t *testing.T) {
 		{"bad id and missing required", obj{"version": 1, "parameters": []obj{{"templateId": "zz"}}}, 400, "invalid_request",
 			map[string]string{"parameters[0].templateId": "invalid", "parameters[0].required": "required"}},
 		{"unknown field", obj{"version": 1, "parameters": []any{}, "x": 1}, 400, "invalid_request", nil},
-		{"stale version", obj{"version": 5, "parameters": []any{}}, 409, "version_conflict", nil},
+		{"stale version", obj{"version": 5, "parameters": []any{}}, 412, "version_conflict", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -2,6 +2,7 @@ package imports
 
 import (
 	"fmt"
+	"net/http"
 
 	"github.com/team6083/partbook/internal/apierr"
 )
@@ -18,6 +19,36 @@ type Report struct {
 
 // Failed reports whether any item has an error.
 func (r *Report) Failed() bool { return r.Summary.Errors > 0 }
+
+// FailureError turns the report of a failed real run into the API error of the
+// request: 412 version_conflict when any item has a version mismatch, else 428
+// if_match_required when an update item lacks its version, else 400
+// invalid_request. The per-item results are in details.items and the summary
+// in details.summary.
+func (r *Report) FailureError() *apierr.Error {
+	var conflict, missing bool
+	for _, it := range r.Items {
+		for _, e := range it.Errors {
+			switch e.Code {
+			case apierr.CodeVersionConflict:
+				conflict = true
+			case apierr.CodeIfMatchRequired:
+				missing = true
+			}
+		}
+	}
+	var e *apierr.Error
+	switch {
+	case conflict:
+		e = apierr.New(http.StatusPreconditionFailed, apierr.CodeVersionConflict,
+			"an update item's version does not match the current version; nothing was written")
+	case missing:
+		e = apierr.IfMatchRequired("an update item has no version; nothing was written")
+	default:
+		e = apierr.InvalidRequest("the import has errors; nothing was written")
+	}
+	return e.WithDetails("items", r.Items).WithDetails("summary", r.Summary)
+}
 
 // KindSummary counts the items of one kind that have no error.
 type KindSummary struct {

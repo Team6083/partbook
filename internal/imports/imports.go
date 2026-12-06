@@ -140,7 +140,7 @@ var errAbort = errors.New("import: abort transaction")
 // the report. The report says whether the batch had errors (Report.Failed);
 // a real run with errors wrote nothing. A returned error is a failure of the
 // request as a whole: 413 for too many items, 409 duplicate when a concurrent
-// writer won a unique key between check and write (nothing is written), 409
+// writer won a unique key between check and write (nothing is written), 412
 // version_conflict or 500 for other failures.
 func (s *Service) Run(ctx context.Context, actor store.Actor, dryRun bool, req Request) (*Report, error) {
 	if n := req.Count(); n > s.maxItems {

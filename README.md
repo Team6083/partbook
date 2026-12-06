@@ -198,9 +198,17 @@ then 403 `forbidden` (the action needs maintainer or admin).
   (`own` or `template`). Nothing inherited is written to the database.
 - **Missing required parameters do not block writes.** A part response lists
   `missingParameters`, and `GET /parts` can filter on them.
-- **Optimistic concurrency.** Every object has a `version`. Updates, deletes,
-  deactivate and activate must send the current `version`; a stale one is 409
-  `version_conflict` and `details.version` holds the current value.
+- **Optimistic concurrency.** Every object has a `version`. `GET` of one
+  object returns it as a strong `ETag` (`"12"`), and so does every write that
+  returns the object. PATCH, PUT, DELETE, deactivate and activate must send
+  it as `If-Match`: absent is 428 `if_match_required`, a stale one is 412
+  `version_conflict` (`details.version` holds the current value), a header
+  that is not quoted entity-tags is 400. Weak tags never match and `*` is not
+  accepted. `version` in a body or list item is read-only and ignored on
+  input. Setting a part's parameter value uses the part's ETag; replacing a
+  category's bindings uses the category's ETag (also returned by
+  `GET /categories/{id}/parameters`). The batch import is the exception, see
+  below.
 - **Names are not trimmed.** Names with leading or trailing whitespace are
   rejected with 400 rather than silently changed. Uniqueness of names, MPNs and
   SKUs is case-insensitive.
@@ -222,11 +230,15 @@ request (maintainer or admin). CSV-to-JSON conversion is the caller's job.
    `possible_duplicate`, which never blocks).
 3. Send the same body with `dryRun=false`. The server checks again and writes
    only if there is no error. The write is all or nothing: one transaction.
-   If any item has an error, nothing is written and the answer is 400 with the
-   same report.
+   If any item has an error, nothing is written and the answer is the
+   standard error body with the per-item results in `error.details.items` and
+   the counts in `error.details.summary`: 412 `version_conflict` if any update
+   item's `version` is stale, else 428 `if_match_required` if an update item
+   has no `version`, else 400 `invalid_request`.
 
 An item without `id` creates an object; an item with `id` and `version`
-updates it. Items in one batch refer to each other with `ref` (a temporary
+updates it (the batch carries each version in its item instead of
+`If-Match`). Items in one batch refer to each other with `ref` (a temporary
 name, unique in the batch): wherever an object is referenced you give either
 `xxxId` (an existing object) or `xxxRef` (an item of this batch). A batch may
 hold at most `IMPORT_MAX_ITEMS` items (default 1000); more is 413

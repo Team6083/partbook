@@ -35,19 +35,6 @@ func parseDryRun(r *http.Request) (bool, error) {
 		apierr.FieldError{Field: "dryRun", Code: "invalid", Message: "must be true or false"})
 }
 
-// failedImport is the body of a real run that found errors: the report
-// plus the standard error object.
-type failedImport struct {
-	imports.Report
-	Error importError `json:"error"`
-}
-
-type importError struct {
-	Code    string         `json:"code"`
-	Message string         `json:"message"`
-	Details map[string]any `json:"details"`
-}
-
 func (h *importHandlers) run(w http.ResponseWriter, r *http.Request) {
 	dryRun, err := parseDryRun(r)
 	if err != nil {
@@ -65,11 +52,7 @@ func (h *importHandlers) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rep.Failed() && !dryRun {
-		apierr.WriteJSON(w, http.StatusBadRequest, failedImport{Report: *rep, Error: importError{
-			Code:    apierr.CodeInvalidRequest,
-			Message: "the import has errors; nothing was written",
-			Details: map[string]any{"errorCount": rep.Summary.Errors},
-		}})
+		apierr.Write(w, r, rep.FailureError())
 		return
 	}
 	apierr.WriteJSON(w, http.StatusOK, rep)

@@ -20,6 +20,7 @@ const (
 	CodeNotFound           = "not_found"
 	CodeMethodNotAllowed   = "method_not_allowed"
 	CodeVersionConflict    = "version_conflict"
+	CodeIfMatchRequired    = "if_match_required"
 	CodeInvalidTransition  = "invalid_transition"
 	CodePayloadTooLarge    = "payload_too_large"
 	CodeRateLimited        = "rate_limited"
@@ -113,11 +114,18 @@ func MethodNotAllowed() *Error {
 	return New(http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed for this resource")
 }
 
-// VersionConflict is a 409; current is the object's current version.
+// VersionConflict is a 412 (If-Match does not match); current is the object's
+// current version.
 func VersionConflict(current int) *Error {
-	e := New(http.StatusConflict, CodeVersionConflict, "the object was modified by someone else")
+	e := New(http.StatusPreconditionFailed, CodeVersionConflict, "the object was modified by someone else")
 	e.Details = map[string]any{"version": current}
 	return e
+}
+
+// IfMatchRequired is a 428: the request had to carry If-Match (or, in a batch
+// import, a version) and did not.
+func IfMatchRequired(message string) *Error {
+	return New(http.StatusPreconditionRequired, CodeIfMatchRequired, message)
 }
 
 // InvalidTransition is a 409.

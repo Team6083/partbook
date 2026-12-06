@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -33,18 +34,35 @@ func (e *env) impOK(dry string, body any) obj {
 	return rep
 }
 
-// impFail runs a real import expecting the 400 report.
-func (e *env) impFail(body any) obj {
+// impFail runs a real import expecting the 400 error; it returns the report
+// held in error.details (items, summary) with dryRun false added, so tests
+// can read it like a report.
+func (e *env) impFail(body any) obj { return e.impFailWith(400, "invalid_request", body) }
+
+// impFailWith is impFail for another failure status and code (412
+// version_conflict, 428 if_match_required).
+func (e *env) impFailWith(status int, code string, body any) obj {
 	e.t.Helper()
-	code, rep := e.imp("false", body)
-	if code != 400 {
-		e.t.Fatalf("import status %d, want 400: %v", code, rep)
+	got, out := e.imp("false", body)
+	if got != status {
+		e.t.Fatalf("import status %d, want %d: %v", got, status, out)
 	}
-	if rep["error"].(obj)["code"] != "invalid_request" || rep["dryRun"] != false {
-		e.t.Fatalf("400 report: %v", rep)
+	if _, top := out["items"]; top || out["error"].(obj)["code"] != code {
+		e.t.Fatalf("failed import body: %v", out)
 	}
-	if _, has := rep["importId"]; has {
-		e.t.Fatalf("a failed import has an importId: %v", rep)
+	d := out["error"].(obj)["details"].(obj)
+	if _, ok := d["items"].([]any); !ok {
+		e.t.Fatalf("no details.items: %v", out)
+	}
+	if _, ok := d["summary"].(obj); !ok {
+		e.t.Fatalf("no details.summary: %v", out)
+	}
+	if _, has := out["importId"]; has {
+		e.t.Fatalf("a failed import has an importId: %v", out)
+	}
+	rep := obj{"dryRun": false}
+	for k, v := range d {
+		rep[k] = v
 	}
 	return rep
 }
@@ -335,7 +353,7 @@ func TestImportUpdateItems(t *testing.T) {
 		t.Fatalf("part import events: %+v", evs)
 	}
 	// Repeating the same batch now fails on every stale version.
-	rep = e.impFail(body)
+	rep = e.impFailWith(412, "version_conflict", body)
 	wantErrs(t, rep, "parts", 0, "version_conflict:")
 	wantErrs(t, rep, "companies", 0, "version_conflict:")
 }
@@ -352,7 +370,7 @@ func TestImportUpdateVersionProblems(t *testing.T) {
 		obj{"id": "", "version": 1},
 	}}
 	rep := e.impOK("", body)
-	wantErrs(t, rep, "companies", 0, "invalid_request:version")
+	wantErrs(t, rep, "companies", 0, "if_match_required:version")
 	wantErrs(t, rep, "companies", 1, "invalid_request:version")
 	wantErrs(t, rep, "companies", 2, "invalid_request:ref")
 	wantErrs(t, rep, "companies", 3, "not_found:")
@@ -377,7 +395,7 @@ func TestImportStaleVersionAfterPreview(t *testing.T) {
 
 	e.ok(200, "PATCH", "/companies/"+co["id"].(string), obj{"version": 1, "website": "https://elsewhere.example.com"})
 	before := e.counts()
-	rep = e.impFail(body)
+	rep = e.impFailWith(412, "version_conflict", body)
 	it := wantErrs(t, rep, "companies", 0, "version_conflict:")
 	if d := it["errors"].([]any)[0].(obj)["details"].(obj); d["version"] != float64(2) {
 		t.Fatalf("details: %v", d)
@@ -1005,6 +1023,108 @@ func TestImportConcurrentWithRoleRemoval(t *testing.T) {
 		}
 		if i != 200 && i != 400 && i != 409 || p != 200 && p != 409 && p != 400 {
 			t.Fatalf("round %d: statuses %d, %d", round, i, p)
+		}
+	}
+}
+
+// A real run that fails answers with the standard error body: 412 when any
+// item has a version mismatch, else 428 when an update item lacks its
+// version, else 400; per-item results in details.items, counts in
+// details.summary. Dry runs stay 200 with the report at the top level.
+func TestImportFailureStatusesAndPrecedence(t *testing.T) {
+	e := newEnv(t)
+	a := e.company("Alpha", true, true)
+	b := e.company("Beta", true, true)
+	cat := e.category("Cat", nil)
+	before := e.counts()
+
+	stale := obj{"id": a["id"], "version": 7, "description": "stale"}
+	missing := obj{"id": b["id"], "description": "no version"}
+	other := obj{"name": "Alpha"} // duplicate name
+	body := obj{"companies": []any{stale, missing, other}}
+
+	// Dry run: 200, report on top level, item codes as documented.
+	rep := e.impOK("true", body)
+	wantErrs(t, rep, "companies", 0, "version_conflict:")
+	wantErrs(t, rep, "companies", 1, "if_match_required:version")
+	wantErrs(t, rep, "companies", 2, "duplicate:name")
+
+	// Mismatch beats missing beats other errors.
+	rep = e.impFailWith(412, "version_conflict", body)
+	wantErrs(t, rep, "companies", 0, "version_conflict:")
+	wantErrs(t, rep, "companies", 1, "if_match_required:version")
+	wantErrs(t, rep, "companies", 2, "duplicate:name")
+	if rep["summary"].(obj)["errors"] != float64(3) {
+		t.Errorf("summary: %v", rep["summary"])
+	}
+	// The failure carries no ETag-less top-level report fields and no version
+	// details of a single object.
+	code, out := e.imp("false", body)
+	if _, has := out["summary"]; has || code != 412 {
+		t.Errorf("report fields at the top level: %d %v", code, out)
+	}
+
+	rep = e.impFailWith(428, "if_match_required", obj{"companies": []any{missing, other}})
+	wantErrs(t, rep, "companies", 0, "if_match_required:version")
+	wantErrs(t, rep, "companies", 1, "duplicate:name")
+
+	rep = e.impFailWith(400, "invalid_request", obj{"companies": []any{other, obj{"id": a["id"], "version": 0}}})
+	wantErrs(t, rep, "companies", 0, "duplicate:name")
+	wantErrs(t, rep, "companies", 1, "invalid_request:version")
+
+	// A mismatch in another kind wins as well.
+	e.impFailWith(412, "version_conflict", obj{
+		"categories": []any{obj{"id": cat["id"], "version": 5, "name": "x"}},
+		"companies":  []any{missing, other},
+	})
+	e.requireUnchanged(before)
+
+	// With the right versions the batch commits (and an If-Match header is not involved).
+	rep = e.impOK("false", obj{"companies": []any{
+		obj{"id": a["id"], "version": 1, "description": "ok"},
+		obj{"id": b["id"], "version": 1, "description": "ok"},
+	}})
+	if rep["importId"] == nil {
+		t.Errorf("not committed: %v", rep)
+	}
+}
+
+// An update item's version may go stale between the check and the write: the
+// import and a concurrent PATCH race, exactly one wins, and the import never
+// fails any other way than 412 version_conflict (same shape as above).
+func TestImportConflictRacesWithPatch(t *testing.T) {
+	e := newEnv(t)
+	for round := 0; round < 10; round++ {
+		co := e.company(fmt.Sprintf("co%d", round), true, true)
+		type result struct {
+			code int
+			body obj
+		}
+		start := make(chan struct{})
+		imp, pat := make(chan result, 1), make(chan result, 1)
+		go func() {
+			<-start
+			code, body := e.callQuiet("POST", "/imports?dryRun=false", obj{"companies": []any{obj{"id": co["id"], "version": 1, "description": "import"}}})
+			imp <- result{code, body}
+		}()
+		go func() {
+			<-start
+			code, body := e.callQuiet("PATCH", path("/companies", co), obj{"version": 1, "website": "https://example.com"})
+			pat <- result{code, body}
+		}()
+		close(start)
+		i, p := <-imp, <-pat
+		switch {
+		case i.code == 200 && p.code == 412, i.code == 412 && p.code == 200:
+		default:
+			t.Fatalf("round %d: import %d %v / patch %d %v", round, i.code, i.body, p.code, p.body)
+		}
+		if i.code == 412 {
+			er := i.body["error"].(obj)
+			items := er["details"].(obj)["items"].([]any)
+			if er["code"] != "version_conflict" || len(items) != 1 || items[0].(obj)["errors"].([]any)[0].(obj)["code"] != "version_conflict" {
+				t.Fatalf("round %d: shape %v", round, i.body)
+			}
 		}
 	}
 }

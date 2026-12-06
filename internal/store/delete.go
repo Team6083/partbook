@@ -22,7 +22,7 @@ type DeleteHooks[T Doc] struct {
 
 // Delete is the shared implementation of the admin deletes. In one
 // transaction it loads the document (404 not_found), checks the version the
-// caller read (409 version_conflict, details.version = current), runs
+// caller read (412 version_conflict, details.version = current), runs
 // h.InUse and h.Cascade, deletes the document with filter {_id, version} and
 // writes the audit event: action "delete" (a WithAudit override still
 // applies), changes = every field of the API view as {before: value, after:
@@ -68,7 +68,7 @@ func Delete[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.O
 }
 
 // deleteVersioned deletes the document if it still has the version the caller
-// read, else it reports 409 version_conflict (or 404 when it is gone).
+// read, else it reports 412 version_conflict (or 404 when it is gone).
 func deleteVersioned[T Doc](ctx context.Context, s *Store, k Kind, id bson.ObjectID, version int) error {
 	res, err := s.DB.Collection(k.Collection).DeleteOne(ctx, bson.D{{Key: "_id", Value: id}, {Key: "version", Value: version}})
 	if err != nil {

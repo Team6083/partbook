@@ -53,7 +53,7 @@ only uses `MONGO_URI`, but a missing `OIDC_ISSUER` still stops it).
 | `MAINTAINER_ROLES` | yes | none | role list, at least one entry | May create, change and deactivate/activate data, run imports and read the audit log. Admins are always maintainers. |
 | `ADMIN_ROLES` | yes | none | role list, at least one entry | Everything a maintainer can, plus deletes. |
 | `MONGO_URI` | yes | none | MongoDB connection string that names the database in its path | Connection to MongoDB; the database is the URI path (`mongodb://host:27017/partbook`). MongoDB must be a replica set (transactions). **Secret: the password is masked.** |
-| `CORS_ALLOWED_ORIGINS` | no | unset (CORS off) | list of exact origins `scheme://host[:port]`; no path, query, fragment, userinfo or trailing slash | Origins allowed to call the API from a browser. Matching is exact; credentials are never allowed; preflight results are cached for 600 seconds. When it is set, `X-App-Version`, `X-App-Commit` and `X-Request-ID` are exposed to the browser. |
+| `CORS_ALLOWED_ORIGINS` | no | unset (CORS off) | list of exact origins `scheme://host[:port]`; no path, query, fragment, userinfo or trailing slash | Origins allowed to call the API from a browser. Matching is exact; credentials are never allowed; preflight results are cached for 600 seconds. When it is set, `If-Match` and `If-None-Match` are allowed as request headers, and `X-App-Version`, `X-App-Commit`, `X-Request-ID` and `ETag` are exposed to the browser. |
 | `IMPORT_MAX_ITEMS` | no | `1000` | integer greater than 0 | Maximum number of items, all kinds together, in one batch import. More is 413 `payload_too_large`. |
 
 Hard-coded values (not configurable): request body limit 10 MB,

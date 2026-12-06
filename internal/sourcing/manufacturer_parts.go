@@ -66,7 +66,7 @@ type ManufacturerPartCreate struct {
 // status cannot be sent (the strict decoder rejects them). null clears url and
 // description and is a 400 for companyId and mpn.
 type ManufacturerPartPatch struct {
-	Version     *int                      `json:"version"`
+	Version     *int                      `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
 	CompanyID   optional.Optional[string] `json:"companyId"`
 	MPN         optional.Optional[string] `json:"mpn"`
 	URL         optional.Optional[string] `json:"url"`

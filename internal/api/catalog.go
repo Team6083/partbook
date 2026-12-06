@@ -63,7 +63,7 @@ func (h *catalogHandlers) createCategory(w http.ResponseWriter, r *http.Request)
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusCreated, c.View())
+	writeVersioned(w, http.StatusCreated, c.Version, c.View())
 }
 
 func (h *catalogHandlers) getCategory(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +72,7 @@ func (h *catalogHandlers) getCategory(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, c.View())
+	writeVersioned(w, http.StatusOK, c.Version, c.View())
 }
 
 func (h *catalogHandlers) patchCategory(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +81,7 @@ func (h *catalogHandlers) patchCategory(w http.ResponseWriter, r *http.Request) 
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.Version(r, in.Version)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -91,7 +91,7 @@ func (h *catalogHandlers) patchCategory(w http.ResponseWriter, r *http.Request) 
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, c.View())
+	writeVersioned(w, http.StatusOK, c.Version, c.View())
 }
 
 func (h *catalogHandlers) getBindings(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +100,7 @@ func (h *catalogHandlers) getBindings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, v)
+	writeVersioned(w, http.StatusOK, v.Version, v)
 }
 
 func (h *catalogHandlers) putBindings(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +109,7 @@ func (h *catalogHandlers) putBindings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.Version(r, in.Version)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -119,7 +119,7 @@ func (h *catalogHandlers) putBindings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, v)
+	writeVersioned(w, http.StatusOK, v.Version, v)
 }
 
 type templateList struct {
@@ -155,7 +155,7 @@ func (h *catalogHandlers) createTemplate(w http.ResponseWriter, r *http.Request)
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusCreated, t.View())
+	writeVersioned(w, http.StatusCreated, t.Version, t.View())
 }
 
 func (h *catalogHandlers) getTemplate(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +169,7 @@ func (h *catalogHandlers) getTemplate(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, templateDetail{TemplateView: t.View(), Usage: usage})
+	writeVersioned(w, http.StatusOK, t.Version, templateDetail{TemplateView: t.View(), Usage: usage})
 }
 
 func (h *catalogHandlers) patchTemplate(w http.ResponseWriter, r *http.Request) {
@@ -178,7 +178,7 @@ func (h *catalogHandlers) patchTemplate(w http.ResponseWriter, r *http.Request) 
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.Version(r, in.Version)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -188,7 +188,7 @@ func (h *catalogHandlers) patchTemplate(w http.ResponseWriter, r *http.Request) 
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, t.View())
+	writeVersioned(w, http.StatusOK, t.Version, t.View())
 }
 
 func (h *catalogHandlers) deleteCategory(w http.ResponseWriter, r *http.Request) {

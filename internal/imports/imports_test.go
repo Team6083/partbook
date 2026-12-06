@@ -48,8 +48,12 @@ func TestParseItemShapes(t *testing.T) {
 			var got []string
 			for _, e := range it.errs {
 				got = append(got, e.Field)
-				if e.Code != apierr.CodeInvalidRequest {
-					t.Errorf("code %s", e.Code)
+				want := apierr.CodeInvalidRequest
+				if tt.name == "update without version" {
+					want = apierr.CodeIfMatchRequired
+				}
+				if e.Code != want {
+					t.Errorf("code %s, want %s", e.Code, want)
 				}
 			}
 			if !reflect.DeepEqual(got, tt.fields) {

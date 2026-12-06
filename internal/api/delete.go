@@ -10,11 +10,11 @@ import (
 )
 
 // deleteHandler serves the DELETE endpoints (admin only): the
-// object version comes from ?version= (400 when missing or invalid), the
+// object version comes from If-Match (see httpx.IfMatch), the
 // service does the delete and its audit event, and success is 204 No Content.
 func deleteHandler(w http.ResponseWriter, r *http.Request,
 	del func(ctx context.Context, actor store.Actor, id string, version int) error) {
-	version, err := httpx.Version(r, nil)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -24,4 +24,11 @@ func deleteHandler(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeVersioned writes v as JSON and sets the strong ETag of the object it
+// describes (its version).
+func writeVersioned(w http.ResponseWriter, status, version int, v any) {
+	httpx.SetETag(w, version)
+	apierr.WriteJSON(w, status, v)
 }

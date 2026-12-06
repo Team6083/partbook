@@ -33,7 +33,7 @@ type BindingInput struct {
 // Parameters replaces the category's own bindings entirely; an empty list
 // removes them all. A nil Parameters (field absent) is a 400.
 type BindingsPut struct {
-	Version    *int            `json:"version"`
+	Version    *int            `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
 	Parameters *[]BindingInput `json:"parameters"`
 }
 

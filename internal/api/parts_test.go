@@ -92,11 +92,11 @@ func TestPartCreateDefaultsGetPatchAndAudit(t *testing.T) {
 		t.Errorf("no-op bumped version: %v", same)
 	}
 	// Stale version.
-	d := e.expectErr("PATCH", partPath(q), obj{"version": 1, "name": "x"}, 409, "version_conflict")
+	d := e.expectErr("PATCH", partPath(q), obj{"version": 1, "name": "x"}, 412, "version_conflict")
 	if d["version"] != float64(2) {
 		t.Errorf("details: %v", d)
 	}
-	e.expectErr("PATCH", partPath(q), obj{"name": "x"}, 400, "invalid_request")
+	e.expectErr("PATCH", partPath(q), obj{"name": "x"}, 428, "if_match_required")
 	e.expectErr("PATCH", "/parts/"+bson.NewObjectID().Hex(), obj{"version": 1, "name": "x"}, 404, "not_found")
 	e.expectErr("GET", "/parts/nothex", nil, 404, "not_found")
 
@@ -184,8 +184,6 @@ func TestPartValidation(t *testing.T) {
 		"bad tracking":    {"version": 1, "trackingMode": "x"},
 		"missing cat":     {"version": 1, "categoryId": bson.NewObjectID().Hex()},
 		"bad variantOf":   {"version": 1, "variantOfId": "zz"},
-		"version zero":    {"version": 0, "name": "q"},
-		"empty body":      {},
 	} {
 		code, out := e.call("PATCH", partPath(p), "bob", body)
 		if code != 400 {
@@ -335,7 +333,6 @@ func TestPartParameterValues(t *testing.T) {
 		"unit on text":          {mat, obj{"version": v, "value": "x", "unit": "mm"}, "invalid_value"},
 		"bad boolean":           {stray, obj{"version": v, "value": "yes"}, "invalid_value"},
 		"missing value":         {mat, obj{"version": v}, "invalid_request"},
-		"missing version":       {mat, obj{"value": "x"}, "invalid_request"},
 		"unknown template":      {obj{"id": bson.NewObjectID().Hex()}, obj{"version": v, "value": "x"}, "invalid_request"},
 		"malformed template id": {obj{"id": "zz"}, obj{"version": v, "value": "x"}, "invalid_request"},
 	} {
@@ -343,13 +340,13 @@ func TestPartParameterValues(t *testing.T) {
 		errBody(t, code, 400, tc.code, out)
 		_ = name
 	}
-	e.expectErr("PUT", paramPath(p, mat), obj{"version": v + 5, "value": "x"}, 409, "version_conflict")
+	e.expectErr("PUT", paramPath(p, mat), obj{"version": v + 5, "value": "x"}, 412, "version_conflict")
 
 	// DELETE: version required; unset value 404; version conflict.
-	e.expectErr("DELETE", paramPath(p, mat), nil, 400, "invalid_request")
+	e.expectErr("DELETE", paramPath(p, mat), nil, 428, "if_match_required")
 	e.expectErr("DELETE", paramPath(p, color)+"?version="+fmt.Sprint(v), nil, 404, "not_found")
 	e.expectErr("DELETE", paramPath(p, obj{"id": "zz"})+"?version="+fmt.Sprint(v), nil, 404, "not_found")
-	e.expectErr("DELETE", paramPath(p, mat)+"?version=1", nil, 409, "version_conflict")
+	e.expectErr("DELETE", paramPath(p, mat)+"?version=1", nil, 412, "version_conflict")
 	del := e.ok(200, "DELETE", paramPath(p, mat)+"?version="+fmt.Sprint(v), nil)
 	if ver(del) != v+1 || !reflect.DeepEqual(del["missingParameters"], []any{obj{"templateId": mat["id"]}}) {
 		t.Errorf("after DELETE: %v", del)

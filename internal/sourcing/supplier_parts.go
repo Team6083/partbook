@@ -87,7 +87,7 @@ type SupplierPartCreate struct {
 // cannot be sent. null clears manufacturerPartId, sku, url, packUnit and
 // description and is a 400 for companyId and packQuantity.
 type SupplierPartPatch struct {
-	Version            *int                      `json:"version"`
+	Version            *int                      `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
 	CompanyID          optional.Optional[string] `json:"companyId"`
 	ManufacturerPartID optional.Optional[string] `json:"manufacturerPartId"`
 	SKU                optional.Optional[string] `json:"sku"`

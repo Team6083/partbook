@@ -63,7 +63,7 @@ type CategoryCreate struct {
 // Only fields that are present change; "parentId": null moves the category to
 // the root and "description": null clears it.
 type CategoryPatch struct {
-	Version     *int                      `json:"version"`
+	Version     *int                      `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
 	Name        optional.Optional[string] `json:"name"`
 	Description optional.Optional[string] `json:"description"`
 	ParentID    optional.Optional[string] `json:"parentId"`

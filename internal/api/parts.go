@@ -57,7 +57,7 @@ func (h *partHandlers) create(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusCreated, p)
+	writeVersioned(w, http.StatusCreated, p.Version, p)
 }
 
 func (h *partHandlers) get(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +66,7 @@ func (h *partHandlers) get(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, p)
+	writeVersioned(w, http.StatusOK, p.Version, p)
 }
 
 func (h *partHandlers) patch(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +75,7 @@ func (h *partHandlers) patch(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.Version(r, in.Version)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -85,7 +85,7 @@ func (h *partHandlers) patch(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, p)
+	writeVersioned(w, http.StatusOK, p.Version, p)
 }
 
 func (h *partHandlers) putParameter(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +94,7 @@ func (h *partHandlers) putParameter(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.Version(r, in.Version)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -104,11 +104,11 @@ func (h *partHandlers) putParameter(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, p)
+	writeVersioned(w, http.StatusOK, p.Version, p)
 }
 
 func (h *partHandlers) deleteParameter(w http.ResponseWriter, r *http.Request) {
-	version, err := httpx.Version(r, nil)
+	version, err := httpx.IfMatch(r)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
@@ -118,13 +118,13 @@ func (h *partHandlers) deleteParameter(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, p)
+	writeVersioned(w, http.StatusOK, p.Version, p)
 }
 
 // status serves deactivate (to = inactive) or activate (to = active).
 func (h *partHandlers) status(to string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		version, err := decodeStatusVersion(r)
+		version, err := httpx.IfMatch(r)
 		if err != nil {
 			apierr.Write(w, r, err)
 			return
@@ -134,7 +134,7 @@ func (h *partHandlers) status(to string) http.HandlerFunc {
 			apierr.Write(w, r, err)
 			return
 		}
-		apierr.WriteJSON(w, http.StatusOK, p)
+		writeVersioned(w, http.StatusOK, p.Version, p)
 	}
 }
 

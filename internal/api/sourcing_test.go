@@ -181,8 +181,8 @@ func TestCompanyValidation(t *testing.T) {
 			t.Errorf("patch %v: field %s code %q, want %q", tc.body, tc.field, got, tc.code)
 		}
 	}
-	e.expectErr("PATCH", path("/companies", c), obj{"name": "x"}, 400, "invalid_request") // no version
-	d = e.expectErr("PATCH", path("/companies", c), obj{"version": 9, "name": "x"}, 409, "version_conflict")
+	e.expectErr("PATCH", path("/companies", c), obj{"name": "x"}, 428, "if_match_required") // no If-Match
+	d = e.expectErr("PATCH", path("/companies", c), obj{"version": 9, "name": "x"}, 412, "version_conflict")
 	if d["version"] != float64(1) {
 		t.Errorf("version_conflict details: %v", d)
 	}
@@ -403,8 +403,8 @@ func TestManufacturerPartValidation(t *testing.T) {
 		}
 	}
 	e.expectErr("PATCH", path("/manufacturer-parts", m), obj{"version": 1, "companyId": mfr2["id"]}, 409, "duplicate")
-	e.expectErr("PATCH", path("/manufacturer-parts", m), obj{"mpn": "x"}, 400, "invalid_request")
-	e.expectErr("PATCH", path("/manufacturer-parts", m), obj{"version": 5, "mpn": "x"}, 409, "version_conflict")
+	e.expectErr("PATCH", path("/manufacturer-parts", m), obj{"mpn": "x"}, 428, "if_match_required")
+	e.expectErr("PATCH", path("/manufacturer-parts", m), obj{"version": 5, "mpn": "x"}, 412, "version_conflict")
 	e.expectErr("GET", "/manufacturer-parts/"+bson.NewObjectID().Hex(), nil, 404, "not_found")
 	e.expectErr("GET", "/manufacturer-parts/zz", nil, 404, "not_found")
 }
@@ -491,10 +491,10 @@ func TestManufacturerPartDeactivateActivate(t *testing.T) {
 
 	// Errors: repeated deactivate, missing/stale version.
 	e.expectErr("POST", oldPath+"/deactivate", obj{"version": 2}, 409, "invalid_transition")
-	e.expectErr("POST", oldPath+"/activate", obj{}, 400, "invalid_request")
-	e.expectErr("POST", oldPath+"/activate", nil, 400, "invalid_request")
-	e.expectErr("POST", oldPath+"/activate", obj{"version": 0}, 400, "invalid_request")
-	if d := e.expectErr("POST", oldPath+"/activate", obj{"version": 1}, 409, "version_conflict"); d["version"] != float64(2) {
+	e.expectErr("POST", oldPath+"/activate", obj{}, 428, "if_match_required")
+	e.expectErr("POST", oldPath+"/activate", nil, 428, "if_match_required")
+	e.expectErr("POST", oldPath+"/activate", obj{"version": 0}, 412, "version_conflict")
+	if d := e.expectErr("POST", oldPath+"/activate", obj{"version": 1}, 412, "version_conflict"); d["version"] != float64(2) {
 		t.Errorf("version_conflict details: %v", d)
 	}
 	e.expectErr("POST", "/manufacturer-parts/"+bson.NewObjectID().Hex()+"/deactivate", obj{"version": 1}, 404, "not_found")
@@ -729,7 +729,7 @@ func TestSupplierPartPatchRules(t *testing.T) {
 	// A part without a unit never gets a packUnit.
 	plainSP := e.spart(plain, shop, obj{"sku": "P-1"})
 	e.expectErr("PATCH", path("/supplier-parts", plainSP), obj{"version": 1, "packUnit": "m"}, 400, "incompatible_unit")
-	e.expectErr("PATCH", pp, obj{"version": 99, "sku": "zz"}, 409, "version_conflict")
+	e.expectErr("PATCH", pp, obj{"version": 99, "sku": "zz"}, 412, "version_conflict")
 	e.expectErr("PATCH", "/supplier-parts/"+bson.NewObjectID().Hex(), obj{"version": 1}, 404, "not_found")
 	// Moving to another supplier company is allowed.
 	shop2 := e.company("Shop2", true, true)
@@ -813,8 +813,8 @@ func TestSupplierPartDeactivateActivate(t *testing.T) {
 		t.Errorf("part list status=all: %v", got)
 	}
 	e.expectErr("POST", oldPath+"/deactivate", obj{"version": 2}, 409, "invalid_transition")
-	e.expectErr("POST", oldPath+"/activate", obj{}, 400, "invalid_request")
-	e.expectErr("POST", oldPath+"/activate", obj{"version": 1}, 409, "version_conflict")
+	e.expectErr("POST", oldPath+"/activate", obj{}, 428, "if_match_required")
+	e.expectErr("POST", oldPath+"/activate", obj{"version": 1}, 412, "version_conflict")
 	e.expectErr("POST", "/supplier-parts/"+bson.NewObjectID().Hex()+"/activate", obj{"version": 1}, 404, "not_found")
 
 	repl := e.spart(part, shop, obj{"sku": "k-1"})

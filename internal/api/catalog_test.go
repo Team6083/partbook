@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,7 +65,61 @@ func newEnvLimit(t *testing.T, maxItems int) *env {
 
 // call performs a request as token, checks the response against the OpenAPI
 // spec and returns the status and decoded JSON body.
+//
+// Most tests state the version an object was read at the way the old API
+// took it: `version` in a PATCH/PUT/action body, `?version=` on DELETE. call
+// turns that into the standard protocol (an If-Match header carrying the
+// strong ETag, no body field) so those tests exercise If-Match; the import
+// endpoint keeps its own item versions. Use callH to control the headers.
 func (e *env) call(method, path, token string, body any) (int, obj) {
+	e.t.Helper()
+	body, path, hdr := ifMatchFromVersion(method, path, body)
+	return e.callH(method, path, token, body, hdr)
+}
+
+// ifMatchFromVersion moves a version given as test input into If-Match.
+func ifMatchFromVersion(method, path string, body any) (any, string, map[string]string) {
+	hdr := map[string]string{}
+	if strings.HasPrefix(path, "/imports") {
+		return body, path, hdr
+	}
+	if method == http.MethodDelete {
+		if base, q, ok := strings.Cut(path, "?version="); ok {
+			hdr["If-Match"] = `"` + q + `"`
+			path = base
+		}
+		return body, path, hdr
+	}
+	m, ok := body.(obj)
+	if !ok {
+		return body, path, hdr
+	}
+	v, has := m["version"]
+	if !has {
+		return body, path, hdr
+	}
+	hdr["If-Match"] = fmt.Sprintf(`"%v"`, v)
+	rest := obj{}
+	for k, val := range m {
+		if k != "version" {
+			rest[k] = val
+		}
+	}
+	if len(rest) == 0 && (strings.HasSuffix(path, "/activate") || strings.HasSuffix(path, "/deactivate")) {
+		return nil, path, hdr
+	}
+	return rest, path, hdr
+}
+
+// callH is call with explicit extra request headers and no translation.
+func (e *env) callH(method, path, token string, body any, hdr map[string]string) (int, obj) {
+	e.t.Helper()
+	code, out, _ := e.callFull(method, path, token, body, hdr)
+	return code, out
+}
+
+// callFull is callH that also returns the response headers.
+func (e *env) callFull(method, path, token string, body any, hdr map[string]string) (int, obj, http.Header) {
 	e.t.Helper()
 	var rd *bytes.Reader
 	switch b := body.(type) {
@@ -80,6 +136,9 @@ func (e *env) call(method, path, token string, body any) (int, obj) {
 	}
 	req := httptest.NewRequest(method, "/api/v1"+path, rd)
 	req.Header.Set("Authorization", "Bearer "+token)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -88,12 +147,12 @@ func (e *env) call(method, path, token string, body any) (int, obj) {
 	e.spec.AssertResponse(e.t, req, rec)
 	var out obj
 	if rec.Body.Len() == 0 { // 204 No Content
-		return rec.Code, nil
+		return rec.Code, nil, rec.Header()
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		e.t.Fatalf("%s %s: body is not JSON: %v: %s", method, path, err, rec.Body)
 	}
-	return rec.Code, out
+	return rec.Code, out, rec.Header()
 }
 
 // ok calls as maintainer and requires the status.
@@ -300,20 +359,15 @@ func TestCategoryPatchVersionRules(t *testing.T) {
 	c := e.category("a", nil)
 	id := "/categories/" + c["id"].(string)
 
-	d := e.expectErr("PATCH", id, obj{"name": "b"}, 400, "invalid_request")
-	if fieldCodes(d)["version"] != "required" {
-		t.Errorf("missing version: %v", d)
-	}
-	d = e.expectErr("PATCH", id, obj{"name": "b", "version": 0}, 400, "invalid_request")
-	if fieldCodes(d)["version"] != "invalid" {
-		t.Errorf("version 0: %v", d)
-	}
+	e.expectErr("PATCH", id, obj{"name": "b"}, 428, "if_match_required")
+	// Version 0 can never be current.
+	e.expectErr("PATCH", id, obj{"name": "b", "version": 0}, 412, "version_conflict")
 
 	upd := e.ok(200, "PATCH", id, obj{"version": 1, "name": "b"})
 	if upd["version"] != float64(2) || upd["name"] != "b" || upd["updatedAt"].(string) < c["updatedAt"].(string) {
 		t.Errorf("updated: %v", upd)
 	}
-	d = e.expectErr("PATCH", id, obj{"version": 1, "name": "c"}, 409, "version_conflict")
+	d := e.expectErr("PATCH", id, obj{"version": 1, "name": "c"}, 412, "version_conflict")
 	if d["version"] != float64(2) {
 		t.Errorf("conflict details: %v", d)
 	}
@@ -603,8 +657,8 @@ func TestTemplatePatchRules(t *testing.T) {
 	}
 
 	// Version rules and duplicates.
-	e.expectErr("PATCH", lp, obj{"name": "x"}, 400, "invalid_request")
-	d = e.expectErr("PATCH", lp, obj{"version": 1, "name": "x"}, 409, "version_conflict")
+	e.expectErr("PATCH", lp, obj{"name": "x"}, 428, "if_match_required")
+	d = e.expectErr("PATCH", lp, obj{"version": 1, "name": "x"}, 412, "version_conflict")
 	if d["version"] != float64(3) {
 		t.Errorf("conflict %v", d)
 	}
