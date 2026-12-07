@@ -56,6 +56,11 @@ func indexes() map[string][]mongo.IndexModel {
 		},
 		Companies: {
 			uniqueCI("name_ci_unique", bson.D{{Key: "name", Value: 1}}),
+			// nameKeys holds the name and every alias, so this multikey index
+			// makes them unique across all companies, with the same collation
+			// as name_ci_unique. Companies must have nameKeys before it is
+			// created (see backfillCompanies).
+			uniqueCI("nameKeys_ci_unique", bson.D{{Key: "nameKeys", Value: 1}}),
 		},
 		ManufacturerParts: {
 			// Unique only among active manufacturer parts, so a future part
@@ -102,9 +107,37 @@ func Migrate(ctx context.Context, db *mongo.Database) error {
 		if len(models) == 0 {
 			return fmt.Errorf("no index definitions for collection %q", coll)
 		}
+		if coll == Companies {
+			if err := backfillCompanies(ctx, db); err != nil {
+				return err
+			}
+		}
 		if _, err := db.Collection(coll).Indexes().CreateMany(ctx, models); err != nil {
 			return fmt.Errorf("create indexes on %s: %w", coll, err)
 		}
+	}
+	return nil
+}
+
+// backfillCompanies gives companies written before aliases existed the new
+// fields: aliases [], nameKeys [name], defaultCurrency null. It runs before
+// the nameKeys index is created (documents without the field would all index
+// as null and collide) and is idempotent. It is a schema migration, so it
+// neither bumps version nor writes audit events.
+func backfillCompanies(ctx context.Context, db *mongo.Database) error {
+	missing := bson.D{{Key: "$or", Value: bson.A{
+		bson.D{{Key: "aliases", Value: bson.D{{Key: "$exists", Value: false}}}},
+		bson.D{{Key: "nameKeys", Value: bson.D{{Key: "$exists", Value: false}}}},
+		bson.D{{Key: "defaultCurrency", Value: bson.D{{Key: "$exists", Value: false}}}},
+	}}}
+	update := mongo.Pipeline{{{Key: "$set", Value: bson.D{
+		{Key: "aliases", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$aliases", bson.A{}}}}},
+		{Key: "nameKeys", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$nameKeys", bson.D{{Key: "$concatArrays", Value: bson.A{
+			bson.A{"$name"}, bson.D{{Key: "$ifNull", Value: bson.A{"$aliases", bson.A{}}}}}}}}}}},
+		{Key: "defaultCurrency", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$defaultCurrency", nil}}}},
+	}}}}
+	if _, err := db.Collection(Companies).UpdateMany(ctx, missing, update); err != nil {
+		return fmt.Errorf("backfill companies: %w", err)
 	}
 	return nil
 }

@@ -77,8 +77,7 @@ func (r *runner) template(ctx context.Context, it *item) error {
 func (r *runner) company(ctx context.Context, it *item) error {
 	if !it.isUpdate {
 		p := it.payload.(*companyCreate)
-		if dup, err := r.duplicate(ctx, it, store.Companies, bson.D{{Key: "name", Value: p.Name}},
-			"name", "a company with this name already exists"); err != nil || dup {
+		if dup, err := r.companyKeysTaken(ctx, it, bson.ObjectID{}, &p.Name, p.Aliases); err != nil || dup {
 			return err
 		}
 		c, err := r.s.src.CreateCompany(ctx, r.actor, p.CompanyCreate)
@@ -93,12 +92,16 @@ func (r *runner) company(ctx context.Context, it *item) error {
 	if err != nil || !ok {
 		return err
 	}
+	var name *string
 	if p.Name.HasValue() {
-		if dup, err := r.duplicate(ctx, it, store.Companies,
-			bson.D{{Key: "name", Value: p.Name.Value}, notSelf(cur.ID)},
-			"name", "a company with this name already exists"); err != nil || dup {
-			return err
-		}
+		name = &p.Name.Value
+	}
+	var aliases []string
+	if p.Aliases.HasValue() {
+		aliases = p.Aliases.Value
+	}
+	if dup, err := r.companyKeysTaken(ctx, it, cur.ID, name, aliases); err != nil || dup {
+		return err
 	}
 	c, err := r.s.src.UpdateCompany(ctx, r.actor, it.id, it.version, p.CompanyPatch)
 	if ferr := r.handle(it, err); ferr != nil || err != nil {
@@ -106,6 +109,38 @@ func (r *runner) company(ctx context.Context, it *item) error {
 	}
 	it.updated(c.ID.Hex(), c.Version)
 	return nil
+}
+
+// companyKeysTaken checks the name (when not nil) and the aliases against the
+// name and aliases (nameKeys) of the other companies, with the collation of
+// the unique index. The check runs in the import's transaction, so it also
+// sees the companies written by earlier items of the batch. self is the
+// company being updated (zero for a create).
+func (r *runner) companyKeysTaken(ctx context.Context, it *item, self bson.ObjectID, name *string, aliases []string) (bool, error) {
+	check := func(field, value string) (bool, error) {
+		filter := bson.D{{Key: "nameKeys", Value: value}}
+		if !self.IsZero() {
+			filter = append(filter, notSelf(self))
+		}
+		return r.duplicate(ctx, it, store.Companies, filter, field,
+			"a company with this name or alias already exists")
+	}
+	found := false
+	if name != nil {
+		dup, err := check("name", *name)
+		if err != nil {
+			return false, err
+		}
+		found = found || dup
+	}
+	for i, a := range aliases {
+		dup, err := check(fmt.Sprintf("aliases[%d]", i), a)
+		if err != nil {
+			return false, err
+		}
+		found = found || dup
+	}
+	return found, nil
 }
 
 // --- categories -------------------------------------------------------------

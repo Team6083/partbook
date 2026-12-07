@@ -54,7 +54,15 @@ func (r *runner) run(ctx context.Context) error {
 			return err
 		}
 	}
-	for _, it := range r.categoryOrder() {
+	// Items that failed to decode never run, but their version is still
+	// checked (see process); they depend on nothing, so they go first.
+	order := r.categoryOrder()
+	for _, it := range r.items[KindCategories] {
+		if it.failed {
+			order = append([]*item{it}, order...)
+		}
+	}
+	for _, it := range order {
 		if err := r.process(ctx, it, r.category); err != nil {
 			return err
 		}
@@ -90,10 +98,55 @@ func (r *runner) run(ctx context.Context) error {
 
 func (r *runner) process(ctx context.Context, it *item, f func(context.Context, *item) error) error {
 	defer func() { it.done = true }()
+	// The version comes first for every update item, also one that already
+	// has errors, so that a stale version is always reported (412) and not
+	// hidden behind other problems of the item.
+	if it.isUpdate {
+		if ok, err := r.checkVersion(ctx, it); err != nil || !ok {
+			return err
+		}
+	}
 	if it.failed {
 		return nil
 	}
 	return f(ctx, it)
+}
+
+// collections maps a kind to its MongoDB collection.
+var collections = map[string]string{
+	KindCategories: store.Categories, KindTemplates: store.ParameterTemplates, KindCompanies: store.Companies,
+	KindParts: store.Parts, KindMPs: store.ManufacturerParts, KindSPs: store.SupplierParts,
+}
+
+// checkVersion compares the version of an update item with the current
+// version of its object. A mismatch adds version_conflict (details.version is
+// the current version) and reports ok false: the item is not processed
+// further. An item without a usable id or version, or whose object does not
+// exist, passes; the item's own processing reports those.
+func (r *runner) checkVersion(ctx context.Context, it *item) (ok bool, err error) {
+	if it.id == "" || it.version < 1 {
+		return true, nil
+	}
+	oid, valid := catalog.ParseID(it.id)
+	if !valid {
+		return true, nil
+	}
+	var cur struct {
+		Version int `bson:"version"`
+	}
+	err = r.s.st.DB.Collection(collections[it.kind]).FindOne(ctx, bson.D{{Key: "_id", Value: oid}},
+		options.FindOne().SetProjection(bson.D{{Key: "version", Value: 1}})).Decode(&cur)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if cur.Version != it.version {
+		it.addAPI(apierr.VersionConflict(cur.Version), nil)
+		return false, nil
+	}
+	return true, nil
 }
 
 // handle records a business error of a service call on the item and returns

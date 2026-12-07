@@ -2,11 +2,15 @@ package sourcing
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/domain"
@@ -15,31 +19,65 @@ import (
 	"github.com/team6083/partbook/internal/store"
 )
 
+// Limits of the company fields (the name is longer than other entities' names
+// because company names often are).
+const (
+	MaxCompanyNameLen = 200
+	MaxAliasLen       = 100
+	MaxAliases        = 20
+)
+
+var currencyRE = regexp.MustCompile(`^[A-Z]{3}$`)
+
 // Company is a document of the companies collection.
 type Company struct {
 	store.Meta     `bson:",inline"`
 	Name           string  `bson:"name"`
-	Website        *string `bson:"website"` // https URL; nil when not given
+	Website        *string `bson:"website"` // http or https URL; nil when not given
 	Description    string  `bson:"description"`
 	IsManufacturer bool    `bson:"isManufacturer"`
 	IsSupplier     bool    `bson:"isSupplier"`
+	// Aliases are other names of the company; the name and every alias are
+	// unique among all companies (case-insensitively).
+	Aliases         []string `bson:"aliases"`
+	DefaultCurrency *string  `bson:"defaultCurrency"` // ISO 4217 code form; nil when not given
+	// NameKeys is server-maintained: the name and every alias. A unique
+	// multikey index on it makes them unique across companies. Never in the
+	// API (not in CompanyView).
+	NameKeys []string `bson:"nameKeys"`
+}
+
+// syncKeys normalizes the document before it is written: aliases is never
+// nil, and nameKeys is the name followed by the aliases.
+func (c *Company) syncKeys() {
+	if c.Aliases == nil {
+		c.Aliases = []string{}
+	}
+	c.NameKeys = append([]string{c.Name}, c.Aliases...)
 }
 
 // CompanyView is the API representation of a company.
 type CompanyView struct {
 	store.MetaView
-	Name           string  `json:"name"`
-	Website        *string `json:"website"`
-	Description    string  `json:"description"`
-	IsManufacturer bool    `json:"isManufacturer"`
-	IsSupplier     bool    `json:"isSupplier"`
+	Name            string   `json:"name"`
+	Website         *string  `json:"website"`
+	Description     string   `json:"description"`
+	IsManufacturer  bool     `json:"isManufacturer"`
+	IsSupplier      bool     `json:"isSupplier"`
+	Aliases         []string `json:"aliases"`
+	DefaultCurrency *string  `json:"defaultCurrency"`
 }
 
 // View returns the API representation.
 func (c *Company) View() CompanyView {
+	aliases := c.Aliases
+	if aliases == nil {
+		aliases = []string{} // documents from before aliases existed
+	}
 	return CompanyView{
 		MetaView: c.Meta.View(), Name: c.Name, Website: c.Website, Description: c.Description,
 		IsManufacturer: c.IsManufacturer, IsSupplier: c.IsSupplier,
+		Aliases: aliases, DefaultCurrency: c.DefaultCurrency,
 	}
 }
 
@@ -49,11 +87,13 @@ func (c *Company) AuditView() any { return c.View() }
 // CompanyCreate is the input of CreateCompany (POST /companies). At least one
 // of isManufacturer and isSupplier must be true.
 type CompanyCreate struct {
-	Name           string  `json:"name"`
-	Website        *string `json:"website"`
-	Description    string  `json:"description"`
-	IsManufacturer bool    `json:"isManufacturer"`
-	IsSupplier     bool    `json:"isSupplier"`
+	Name            string   `json:"name"`
+	Website         *string  `json:"website"`
+	Description     string   `json:"description"`
+	IsManufacturer  bool     `json:"isManufacturer"`
+	IsSupplier      bool     `json:"isSupplier"`
+	Aliases         []string `json:"aliases"` // absent or null: none
+	DefaultCurrency *string  `json:"defaultCurrency"`
 }
 
 // CompanyPatch is the input of UpdateCompany (PATCH /companies/{id}). Only
@@ -66,6 +106,9 @@ type CompanyPatch struct {
 	Description    optional.Optional[string] `json:"description"`
 	IsManufacturer optional.Optional[bool]   `json:"isManufacturer"`
 	IsSupplier     optional.Optional[bool]   `json:"isSupplier"`
+	// Aliases replaces the whole list; null is a 400. DefaultCurrency null clears it.
+	Aliases         optional.Optional[[]string] `json:"aliases"`
+	DefaultCurrency optional.Optional[string]   `json:"defaultCurrency"`
 }
 
 // CompanyPage is one page of a company list.
@@ -82,23 +125,102 @@ func checkRoles(f *domain.FieldErrors, manufacturer, supplier bool) {
 	}
 }
 
+// checkAliasList validates the aliases on their own: at most MaxAliases, each
+// a valid name of at most MaxAliasLen characters, none repeated.
+//
+// Repeats are found with strings.EqualFold, which approximates the
+// case-insensitive collation of the unique index (locale en, strength 2); a
+// pair the two disagree on is still caught across companies by the index.
+func checkAliasList(f *domain.FieldErrors, aliases []string) {
+	if len(aliases) > MaxAliases {
+		f.Add("aliases", domain.FieldTooLong, fmt.Sprintf("must have at most %d entries", MaxAliases))
+	}
+	for i, a := range aliases {
+		field := fmt.Sprintf("aliases[%d]", i)
+		domain.Name(f, field, a, MaxAliasLen)
+		for _, b := range aliases[:i] {
+			if strings.EqualFold(a, b) {
+				f.Add(field, domain.FieldDuplicate, "must not repeat another alias of the company (ignoring case)")
+				break
+			}
+		}
+	}
+}
+
+// checkAliasesVsName rejects an alias equal to the company's own name
+// (strings.EqualFold, an approximation of the index collation).
+func checkAliasesVsName(f *domain.FieldErrors, name string, aliases []string) {
+	for i, a := range aliases {
+		if strings.EqualFold(a, name) {
+			f.Add(fmt.Sprintf("aliases[%d]", i), domain.FieldDuplicate, "must differ from the company's name (ignoring case)")
+		}
+	}
+}
+
+func checkCurrency(f *domain.FieldErrors, v string) {
+	if !currencyRE.MatchString(v) {
+		f.Add("defaultCurrency", domain.FieldInvalid, "must be a currency code of 3 uppercase letters, such as TWD or USD")
+	}
+}
+
+// checkNameKeys reports 409 duplicate when the name or an alias of c is the
+// name or an alias of another company (case-insensitively, like the unique
+// index nameKeys_ci_unique, which still guards against a concurrent writer).
+// details.fields names the colliding field and details.value the value.
+func (s *Service) checkNameKeys(ctx context.Context, c *Company) error {
+	coll := s.st.DB.Collection(store.Companies)
+	for i, key := range c.NameKeys {
+		field := "name"
+		if i > 0 {
+			field = fmt.Sprintf("aliases[%d]", i-1)
+		}
+		err := coll.FindOne(ctx, bson.D{{Key: "nameKeys", Value: key}, {Key: "_id", Value: bson.D{{Key: "$ne", Value: c.ID}}}},
+			options.FindOne().SetCollation(&options.Collation{Locale: "en", Strength: 2}).
+				SetProjection(bson.D{{Key: "_id", Value: 1}})).Err()
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		return apierr.Duplicate("another company already has the name or alias "+fmt.Sprintf("%q", key)).
+			WithDetails("fields", []apierr.FieldError{{Field: field, Code: domain.FieldDuplicate, Message: "conflicts with the name or an alias of an existing company"}}).
+			WithDetails("value", key)
+	}
+	return nil
+}
+
 // CreateCompany validates and stores a new company with its audit event.
 func (s *Service) CreateCompany(ctx context.Context, actor store.Actor, in CompanyCreate) (*Company, error) {
 	var f domain.FieldErrors
-	domain.Name(&f, "name", in.Name, domain.MaxNameLen)
+	domain.Name(&f, "name", in.Name, MaxCompanyNameLen)
 	if in.Website != nil {
-		domain.URL(&f, "website", *in.Website, false)
+		domain.URL(&f, "website", *in.Website, true)
 	}
 	domain.Description(&f, "description", in.Description, domain.MaxDescriptionLen)
 	checkRoles(&f, in.IsManufacturer, in.IsSupplier)
+	checkAliasList(&f, in.Aliases)
+	checkAliasesVsName(&f, in.Name, in.Aliases)
+	if in.DefaultCurrency != nil {
+		checkCurrency(&f, *in.DefaultCurrency)
+	}
 	if err := f.Err(); err != nil {
 		return nil, err
 	}
 	c := &Company{
 		Name: in.Name, Website: in.Website, Description: in.Description,
 		IsManufacturer: in.IsManufacturer, IsSupplier: in.IsSupplier,
+		Aliases: append([]string{}, in.Aliases...), DefaultCurrency: in.DefaultCurrency,
 	}
-	if err := s.st.Insert(ctx, companyKind, actor, c); err != nil {
+	c.syncKeys()
+	err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
+		c.ID = bson.NewObjectID() // so the check can exclude the company itself
+		if err := s.checkNameKeys(ctx, c); err != nil {
+			return err
+		}
+		return s.st.Insert(ctx, companyKind, actor, c)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -133,11 +255,18 @@ func (s *Service) UpdateCompany(ctx context.Context, actor store.Actor, id strin
 		}
 	}
 	notNull("name", in.Name.Set, in.Name.Null)
+	notNull("aliases", in.Aliases.Set, in.Aliases.Null)
 	if in.Name.HasValue() {
-		domain.Name(&f, "name", in.Name.Value, domain.MaxNameLen)
+		domain.Name(&f, "name", in.Name.Value, MaxCompanyNameLen)
 	}
 	if in.Website.HasValue() {
-		domain.URL(&f, "website", in.Website.Value, false)
+		domain.URL(&f, "website", in.Website.Value, true)
+	}
+	if in.Aliases.HasValue() {
+		checkAliasList(&f, in.Aliases.Value)
+	}
+	if in.DefaultCurrency.HasValue() {
+		checkCurrency(&f, in.DefaultCurrency.Value)
 	}
 	if in.Description.HasValue() {
 		domain.Description(&f, "description", in.Description.Value, domain.MaxDescriptionLen)
@@ -165,9 +294,22 @@ func (s *Service) UpdateCompany(ctx context.Context, actor store.Actor, id strin
 			if in.IsSupplier.HasValue() {
 				c.IsSupplier = in.IsSupplier.Value
 			}
+			if in.Aliases.HasValue() {
+				c.Aliases = append([]string{}, in.Aliases.Value...)
+			}
+			if in.DefaultCurrency.Set {
+				c.DefaultCurrency = nullable(in.DefaultCurrency)
+			}
 			var rf domain.FieldErrors
 			checkRoles(&rf, c.IsManufacturer, c.IsSupplier)
+			if in.Name.HasValue() || in.Aliases.HasValue() {
+				checkAliasesVsName(&rf, c.Name, c.Aliases)
+			}
 			if err := rf.Err(); err != nil {
+				return nil, err
+			}
+			c.syncKeys()
+			if err := s.checkNameKeys(ctx, c); err != nil {
 				return nil, err
 			}
 			return nil, s.checkRoleRemoval(ctx, &old, c)
@@ -207,7 +349,7 @@ func (s *Service) checkRoleRemoval(ctx context.Context, old, c *Company) error {
 }
 
 // ListCompanies implements GET /companies: filters q (case-insensitive
-// substring of the name), isManufacturer and isSupplier, sorted by name
+// substring of the name or of any alias), isManufacturer and isSupplier, sorted by name
 // (case-insensitive) then id, in cursor pages (limit default 50, maximum 200).
 func (s *Service) ListCompanies(ctx context.Context, v url.Values) (*CompanyPage, error) {
 	var f domain.FieldErrors
@@ -222,7 +364,10 @@ func (s *Service) ListCompanies(ctx context.Context, v url.Values) (*CompanyPage
 	}
 	filter := bson.D{}
 	if q := v.Get("q"); q != "" {
-		filter = append(filter, bson.E{Key: "name", Value: bson.D{{Key: "$regex", Value: regexp.QuoteMeta(q)}, {Key: "$options", Value: "i"}}})
+		re := bson.D{{Key: "$regex", Value: regexp.QuoteMeta(q)}, {Key: "$options", Value: "i"}}
+		filter = append(filter, bson.E{Key: "$or", Value: bson.A{
+			bson.D{{Key: "name", Value: re}}, bson.D{{Key: "aliases", Value: re}},
+		}})
 	}
 	if manufacturer != nil {
 		filter = append(filter, bson.E{Key: "isManufacturer", Value: *manufacturer})

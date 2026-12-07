@@ -128,7 +128,7 @@ func TestCompanyCreateGetPatchAndAudit(t *testing.T) {
 
 func TestCompanyValidation(t *testing.T) {
 	e := newEnv(t)
-	long := strings.Repeat("x", 101)
+	long := strings.Repeat("x", 201)
 	cases := []struct {
 		name  string
 		body  obj
@@ -138,7 +138,7 @@ func TestCompanyValidation(t *testing.T) {
 		{"empty name", obj{"name": "", "isSupplier": true}, "name", "required"},
 		{"whitespace", obj{"name": " Acme", "isSupplier": true}, "name", "surrounding_whitespace"},
 		{"too long", obj{"name": long, "isSupplier": true}, "name", "too_long"},
-		{"http website", obj{"name": "A", "isSupplier": true, "website": "http://acme.example"}, "website", "invalid"},
+		{"ftp website", obj{"name": "A", "isSupplier": true, "website": "ftp://acme.example"}, "website", "invalid"},
 		{"relative website", obj{"name": "A", "isSupplier": true, "website": "acme.example"}, "website", "invalid"},
 		{"empty website", obj{"name": "A", "isSupplier": true, "website": ""}, "website", "required"},
 		{"long description", obj{"name": "A", "isSupplier": true, "description": strings.Repeat("d", 2001)}, "description", "too_long"},
@@ -173,7 +173,7 @@ func TestCompanyValidation(t *testing.T) {
 	}{
 		{obj{"version": 1, "name": nil}, "name", "required"},
 		{obj{"version": 1, "isSupplier": nil}, "isSupplier", "required"},
-		{obj{"version": 1, "website": "http://x.example"}, "website", "invalid"},
+		{obj{"version": 1, "website": "ftp://x.example"}, "website", "invalid"},
 		{obj{"version": 1, "isManufacturer": false}, "isManufacturer", "invalid"}, // acme would have no role
 	} {
 		d := e.expectErr("PATCH", path("/companies", c), tc.body, 400, "invalid_request")

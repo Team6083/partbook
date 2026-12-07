@@ -43,7 +43,7 @@ func New(st *store.Store) *Service { return &Service{st: st} }
 var (
 	companyKind = store.Kind{
 		Collection: store.Companies, ObjectType: store.TypeCompany, Label: "company",
-		DuplicateFields: []string{"name"},
+		DuplicateFields: []string{"name", "aliases"},
 	}
 	manufacturerPartKind = store.Kind{
 		Collection: store.ManufacturerParts, ObjectType: store.TypeManufacturerPart, Label: "manufacturer part",

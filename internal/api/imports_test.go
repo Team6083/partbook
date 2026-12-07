@@ -605,7 +605,7 @@ func TestImportCategoryParametersReplaceOrKeepBindings(t *testing.T) {
 
 	// Errors in the list are reported before anything is written.
 	before := e.counts()
-	rep = e.impOK("true", obj{"categories": []any{obj{"id": cat["id"], "version": 4, "parameters": []any{
+	rep = e.impOK("true", obj{"categories": []any{obj{"id": cat["id"], "version": 3, "parameters": []any{
 		obj{"templateId": a["id"]},
 		obj{"templateId": "000000000000000000000000", "required": true},
 		obj{"templateId": a["id"], "templateRef": "x", "required": true},

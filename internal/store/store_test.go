@@ -51,13 +51,13 @@ func TestMigrateIdempotentAndCaseInsensitiveUniqueness(t *testing.T) {
 
 	// Case-insensitive unique company name.
 	companies := st.DB.Collection(store.Companies)
-	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "Acme"}}); err != nil {
+	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "Acme"}, {Key: "nameKeys", Value: bson.A{"Acme"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "ACME"}}); !isDuplicateKey(err) {
+	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "ACME"}, {Key: "nameKeys", Value: bson.A{"ACME"}}}); !isDuplicateKey(err) {
 		t.Fatalf("case-insensitive duplicate: want duplicate key error, got %v", err)
 	}
-	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "Other"}}); err != nil {
+	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "Other"}, {Key: "nameKeys", Value: bson.A{"Other"}}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,7 +182,7 @@ func TestWithTransaction(t *testing.T) {
 
 	// Commit.
 	err := st.WithTransaction(ctx, func(ctx context.Context) error {
-		_, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "committed"}})
+		_, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "committed"}, {Key: "nameKeys", Value: bson.A{"committed"}}})
 		return err
 	})
 	if err != nil || count() != 1 {
@@ -192,7 +192,7 @@ func TestWithTransaction(t *testing.T) {
 	// Abort: the callback error is returned and the write is rolled back.
 	boom := errors.New("boom")
 	err = st.WithTransaction(ctx, func(ctx context.Context) error {
-		if _, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "rolled back"}}); err != nil {
+		if _, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "rolled back"}, {Key: "nameKeys", Value: bson.A{"rolled back"}}}); err != nil {
 			return err
 		}
 		return boom
@@ -206,13 +206,76 @@ func TestWithTransaction(t *testing.T) {
 
 	// A failing write inside the transaction (duplicate key) aborts earlier writes too.
 	err = st.WithTransaction(ctx, func(ctx context.Context) error {
-		if _, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "second"}}); err != nil {
+		if _, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "second"}, {Key: "nameKeys", Value: bson.A{"second"}}}); err != nil {
 			return err
 		}
-		_, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "SECOND"}})
+		_, err := coll.InsertOne(ctx, bson.D{{Key: "name", Value: "SECOND"}, {Key: "nameKeys", Value: bson.A{"SECOND"}}})
 		return err
 	})
 	if !isDuplicateKey(err) || count() != 1 {
 		t.Fatalf("dup in tx: err=%v count=%d", err, count())
+	}
+}
+
+// Companies written before aliases existed get aliases [], nameKeys [name]
+// and defaultCurrency null from the migration, before the unique nameKeys
+// index exists, without a version bump or audit events; running it again
+// changes nothing.
+func TestMigrateBackfillsCompanies(t *testing.T) {
+	ctx := context.Background()
+	st := testutil.NewStore(t)
+	companies := st.DB.Collection(store.Companies)
+	for _, name := range []string{"Old A", "Old B", "Old C"} {
+		if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: name}, {Key: "version", Value: 1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A document that already has the new fields keeps them.
+	if _, err := companies.InsertOne(ctx, bson.D{{Key: "name", Value: "New"}, {Key: "version", Value: 3},
+		{Key: "aliases", Value: bson.A{"Nu"}}, {Key: "nameKeys", Value: bson.A{"New", "Nu"}}, {Key: "defaultCurrency", Value: "TWD"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := store.Migrate(ctx, st.DB); err != nil {
+			t.Fatalf("migrate %d: %v", i+1, err)
+		}
+	}
+	var docs []bson.M
+	cur, err := companies.Find(ctx, bson.D{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cur.All(ctx, &docs); err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 4 {
+		t.Fatalf("docs: %v", docs)
+	}
+	for _, d := range docs {
+		name := d["name"].(string)
+		aliases, _ := d["aliases"].(bson.A)
+		keys, _ := d["nameKeys"].(bson.A)
+		cur, hasCur := d["defaultCurrency"]
+		if name == "New" {
+			if d["version"] != int32(3) || len(aliases) != 1 || len(keys) != 2 || cur != "TWD" {
+				t.Errorf("existing fields changed: %v", d)
+			}
+			continue
+		}
+		if d["version"] != int32(1) || aliases == nil || len(aliases) != 0 || len(keys) != 1 || keys[0] != name || !hasCur || cur != nil {
+			t.Errorf("backfill of %s: %v", name, d)
+		}
+	}
+	if n, err := st.DB.Collection(store.AuditEvents).CountDocuments(ctx, bson.D{}); err != nil || n != 0 {
+		t.Errorf("audit events: %d %v", n, err)
+	}
+	// The index enforces uniqueness across names and aliases, case-insensitively.
+	_, err = companies.InsertOne(ctx, bson.D{{Key: "name", Value: "Other"}, {Key: "nameKeys", Value: bson.A{"Other", "NU"}}})
+	if !isDuplicateKey(err) {
+		t.Fatalf("alias collision: want duplicate key, got %v", err)
+	}
+	_, err = companies.InsertOne(ctx, bson.D{{Key: "name", Value: "Other"}, {Key: "nameKeys", Value: bson.A{"Other", "old a"}}})
+	if !isDuplicateKey(err) {
+		t.Fatalf("name collision: want duplicate key, got %v", err)
 	}
 }

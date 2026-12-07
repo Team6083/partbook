@@ -177,8 +177,9 @@ func parseItem(kind string, index int, raw json.RawMessage) (it *item, probeRef 
 		return it, ""
 	}
 	var probe struct {
-		ID  json.RawMessage `json:"id"`
-		Ref *string         `json:"ref"`
+		ID      json.RawMessage `json:"id"`
+		Ref     *string         `json:"ref"`
+		Version json.RawMessage `json:"version"`
 	}
 	_ = json.Unmarshal(raw, &probe) // lenient: only to learn the shape
 	it.isUpdate = probe.ID != nil
@@ -196,6 +197,24 @@ func parseItem(kind string, index int, raw json.RawMessage) (it *item, probeRef 
 	if e := decodeStrict(raw, p); e != nil {
 		it.errs = append(it.errs, *e)
 		it.failed = true
+		if it.isUpdate {
+			// Keep the id in the report and the version for the version check.
+			var id string
+			if json.Unmarshal(probe.ID, &id) == nil {
+				it.id = id
+			}
+			switch raw := bytes.TrimSpace(probe.Version); {
+			case len(raw) == 0 || string(raw) == "null":
+				it.addErr(apierr.CodeIfMatchRequired, "version", "version is required on update items")
+			default:
+				var v int
+				if json.Unmarshal(raw, &v) != nil || v < 1 {
+					it.invalid("version", "must be an integer >= 1")
+				} else {
+					it.version = v
+				}
+			}
+		}
 		return it, probeRef
 	}
 	h := p.hdr()

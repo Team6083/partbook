@@ -649,11 +649,11 @@ paths:
       operationId: listCompanies
       summary: List companies
       description: |
-        Any authenticated user. Filters: `q` (case-insensitive substring of the name), `isManufacturer`, `isSupplier` (`true` or `false`; a malformed value is 400). Sorted by name (case-insensitive) then id, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page).
+        Any authenticated user. Filters: `q` (case-insensitive substring of the name or of any alias), `isManufacturer`, `isSupplier` (`true` or `false`; a malformed value is 400). Sorted by name (case-insensitive) then id, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page).
       parameters:
         - name: q
           in: query
-          description: Case-insensitive substring of the name.
+          description: Case-insensitive substring of the name or of any alias.
           schema: {type: string}
         - name: isManufacturer
           in: query
@@ -678,7 +678,7 @@ paths:
       operationId: createCompany
       summary: Create a company
       description: |
-        Maintainer only. `name` is 1 to 100 characters without leading or trailing whitespace and unique case-insensitively (409 `duplicate`). `website`, when given, is an absolute https URL (400). `description` is at most 2000 characters. At least one of `isManufacturer` and `isSupplier` must be true (400); absent flags are false.
+        Maintainer only. `name` is 1 to 200 characters without leading or trailing whitespace. `aliases` (default `[]`, always returned as an array) has at most 20 entries, each 1 to 100 characters without leading or trailing whitespace; an alias may not repeat another alias of the company or equal the company's name, ignoring case (400 field error on `aliases[i]`). The name and every alias of a company are unique case-insensitively across all companies, names and aliases together (409 `duplicate`, `details.fields` names the colliding field and `details.value` the value). `website`, when given, is an absolute http or https URL of at most 2000 characters (400; an empty string is 400, use null for none). `defaultCurrency`, when given, is a currency code of 3 uppercase ASCII letters such as `TWD` or `USD` (400 otherwise); null for none. `description` is at most 2000 characters. At least one of `isManufacturer` and `isSupplier` must be true (400); absent flags are false.
       requestBody:
         required: true
         content:
@@ -713,7 +713,7 @@ paths:
       operationId: updateCompany
       summary: Update a company
       description: |
-        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `website: null` and `description: null` clear them, null is 400 for the other fields. The rules of creation apply to the result (at least one role, https website, unique name). Setting `isManufacturer` to false while the company has manufacturer parts (active or inactive), or `isSupplier` to false while it has supplier parts, is 409 `in_use` with `details.affectedManufacturerParts` / `details.affectedSupplierParts`. A patch that changes nothing writes nothing and returns the current company.
+        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `website: null`, `defaultCurrency: null` and `description: null` clear them, null is 400 for the other fields. `aliases` replaces the whole list (null is 400) and `defaultCurrency: null` clears it. The rules of creation apply to the result (at least one role, http or https website, an alias differs from the name, unique name and aliases). A PATCH that sends the same aliases as stored is a no-op. Setting `isManufacturer` to false while the company has manufacturer parts (active or inactive), or `isSupplier` to false while it has supplier parts, is 409 `in_use` with `details.affectedManufacturerParts` / `details.affectedSupplierParts`. A patch that changes nothing writes nothing and returns the current company.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1155,11 +1155,11 @@ paths:
         **Request.** The body has the optional arrays `categories`, `parameterTemplates`, `companies`, `parts`, `manufacturerParts` and `supplierParts`; unknown top-level keys are 400. More items than `IMPORT_MAX_ITEMS` (default 1000, all kinds together) is 413 `payload_too_large` before anything is done. Every item is checked on its own: an item that is not valid for its kind, or that has an unknown field (for example `status`, which an import cannot set), is an error of that item, not of the request.
 
         - An item without `id` creates an object with the fields of the matching `POST` (parts, manufacturer parts and supplier parts additionally name their part with `partId` or `partRef`, because their POST has the part in the path). `ref` is a temporary name, unique in the whole batch, that other items of the batch use to refer to it.
-        - An item with `id` updates the object, with the fields of the matching `PATCH` (only the fields given change); `version` is required in the item (the batch is the exception to `If-Match`) and `ref` is not allowed. A missing `version` is an item error `if_match_required` (field `version`); a stale one is an item error `version_conflict` with `details.version`; a `version` below 1 or not an integer is `invalid_request`. The part of a manufacturer or supplier part cannot change.
+        - An item with `id` updates the object, with the fields of the matching `PATCH` (only the fields given change); `version` is required in the item (the batch is the exception to `If-Match`) and `ref` is not allowed. A missing `version` is an item error `if_match_required` (field `version`); a stale one is an item error `version_conflict` with `details.version`, checked first for every update item (before references, parameters and field validation, and also for an item that has unknown fields), so that other errors of the item never hide it; a `version` below 1 or not an integer is `invalid_request`. The part of a manufacturer or supplier part cannot change.
         - Wherever an object is referenced there is a pair `xxxId` (an existing object) and `xxxRef` (an object created in this batch): exactly one of them. The pairs are `parentId`/`parentRef` and `parameters[].templateId`/`templateRef` (categories); `categoryId`/`categoryRef`, `variantOfId`/`variantOfRef` and `parameters[].templateId`/`templateRef` (parts); `partId`/`partRef`, `companyId`/`companyRef` (manufacturer parts); `partId`/`partRef`, `companyId`/`companyRef` and `manufacturerPartId`/`manufacturerPartRef` (supplier parts). A ref that is unknown, names an object of another kind or names an item that has errors is an error of the referencing item. When a ref is used twice, the later item gets the error and the first keeps the name.
         - A category item with `parameters` replaces the category's own bindings as `PUT /categories/{id}/parameters` does (the list is complete; `[]` removes them all); without `parameters` the bindings are untouched. A part create item sets `parameters` as `POST /parts` does; on a part update item `parameters` sets only the templates listed (as `PUT /parts/{id}/parameters/{templateId}` for each) and leaves the others.
 
-        **Order.** Items are processed in the fixed order parameterTemplates, categories (sorted so that a `parentRef` target comes first; a cycle is an error on every category of the cycle), companies, template parts (part items that are templates after the import), other parts, manufacturerParts, supplierParts, and within a kind in request order. Every rule of the single-object endpoints applies to each item, and an item sees the writes of the items before it. Items that would conflict with a unique rule (duplicate name, mpn, sku) are reported as `duplicate` errors and do not stop the other items from being checked; an item that has a duplicate error is reported with that error first, before any field errors of the same item. For a part update item, "is a template" means `isTemplate` is set to true, or is not given and the part already is a template; for a create item, `isTemplate: true`.
+        **Order.** Items are processed in the fixed order parameterTemplates, categories (sorted so that a `parentRef` target comes first; a cycle is an error on every category of the cycle), companies, template parts (part items that are templates after the import), other parts, manufacturerParts, supplierParts, and within a kind in request order. Every rule of the single-object endpoints applies to each item, and an item sees the writes of the items before it. Items that would conflict with a unique rule (duplicate name or alias, mpn, sku; a company's name and aliases are also checked against the companies created or renamed by earlier items of the batch) are reported as `duplicate` errors and do not stop the other items from being checked; an item that has a duplicate error is reported with that error first, before any field errors of the same item. For a part update item, "is a template" means `isTemplate` is set to true, or is not given and the part already is a template; for a create item, `isTemplate: true`.
 
         **Report.** `summary` counts, per kind, the items without errors by `create`, `update` and `unchanged` (an update that changes nothing), and the total number of `errors` and `warnings`. `items` lists every item in the order described below with its `kind`, `index` (position in its array), `ref` (create items) or `id` (update items), `action` (what the item would do; for an item with errors, what it tried to do), `errors` and `warnings`. An error is `{code, message, field?, details?}` with the codes of the single-object endpoints (`invalid_request`, `duplicate`, `in_use`, `invalid_variant`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, `invalid_parent`, ...); an `invalid_request` carries one error per invalid field, with the field's own code in `details.fieldCode`. `field` names the field as the item spelled it (`categoryRef`, not `categoryId`). The only warning is `possible_duplicate`: a created part has the same name (ignoring case and surrounding spaces) and category as an existing part of any status or as another part created in the batch; `matches` lists them as `{id}` (existing) or `{kind, index, ref}` (batch item); when two items of the batch match each other, both get the warning. Warnings never block the write.
 
@@ -1616,7 +1616,7 @@ components:
         unit: {type: [string, "null"], description: Required for numbers of a template with a unit, not allowed otherwise.}
     Company:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, website, description, isManufacturer, isSupplier]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, website, description, isManufacturer, isSupplier, aliases, defaultCurrency]
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
@@ -1625,11 +1625,22 @@ components:
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/Actor"}
         updatedBy: {$ref: "#/components/schemas/Actor"}
-        name: {type: string, minLength: 1, maxLength: 100}
-        website: {type: [string, "null"], maxLength: 2000, description: Absolute https URL; null when not given.}
+        name: {type: string, minLength: 1, maxLength: 200}
+        website: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL; null when not given.}
         description: {type: string, maxLength: 2000}
         isManufacturer: {type: boolean}
         isSupplier: {type: boolean}
+        aliases: {$ref: "#/components/schemas/CompanyAliases"}
+        defaultCurrency: {$ref: "#/components/schemas/CurrencyCode"}
+    CompanyAliases:
+      type: array
+      maxItems: 20
+      description: Other names of the company; unique case-insensitively within the company and across all companies' names and aliases. Always an array.
+      items: {type: string, minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
+    CurrencyCode:
+      type: [string, "null"]
+      pattern: '^[A-Z]{3}$'
+      description: Currency code of 3 uppercase ASCII letters (ISO 4217 form, such as TWD); null when not given.
     CompanyList:
       type: object
       required: [items, nextCursor]
@@ -1646,20 +1657,24 @@ components:
       required: [name]
       additionalProperties: false
       properties:
-        name: {type: string, minLength: 1, maxLength: 100, description: No leading or trailing whitespace; unique case-insensitively.}
-        website: {type: [string, "null"], maxLength: 2000, description: Absolute https URL.}
+        name: {type: string, minLength: 1, maxLength: 200, description: No leading or trailing whitespace; unique case-insensitively together with all aliases.}
+        website: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
         description: {type: string, maxLength: 2000}
         isManufacturer: {type: boolean, default: false}
         isSupplier: {type: boolean, default: false}
+        aliases: {$ref: "#/components/schemas/CompanyAliases"}
+        defaultCurrency: {$ref: "#/components/schemas/CurrencyCode"}
     CompanyPatch:
       type: object
       additionalProperties: false
       properties:
-        name: {type: string, minLength: 1, maxLength: 100}
-        website: {type: [string, "null"], maxLength: 2000, description: "Absolute https URL; null clears it."}
+        name: {type: string, minLength: 1, maxLength: 200}
+        website: {type: [string, "null"], maxLength: 2000, description: "Absolute http or https URL; null clears it."}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
         isManufacturer: {type: boolean}
         isSupplier: {type: boolean}
+        aliases: {allOf: [{$ref: "#/components/schemas/CompanyAliases"}], description: Replaces the whole list; null is not allowed.}
+        defaultCurrency: {$ref: "#/components/schemas/CurrencyCode"}
     ManufacturerPart:
       type: object
       required: [id, version, createdAt, updatedAt, createdBy, updatedBy, partId, companyId, mpn, url, description, status]
@@ -1952,11 +1967,13 @@ components:
       description: A `POST /companies` body plus `ref`.
       properties:
         ref: {$ref: "#/components/schemas/ImportRef"}
-        name: {type: string, minLength: 1, maxLength: 100}
-        website: {type: [string, "null"], maxLength: 2000, description: Absolute https URL.}
+        name: {type: string, minLength: 1, maxLength: 200}
+        website: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
         description: {type: string, maxLength: 2000}
         isManufacturer: {type: boolean}
         isSupplier: {type: boolean}
+        aliases: {$ref: "#/components/schemas/CompanyAliases"}
+        defaultCurrency: {$ref: "#/components/schemas/CurrencyCode"}
     ImportCompanyUpdate:
       type: object
       required: [id, version]
@@ -1965,11 +1982,13 @@ components:
       properties:
         id: {$ref: "#/components/schemas/Id"}
         version: {type: integer, minimum: 1}
-        name: {type: string, minLength: 1, maxLength: 100}
-        website: {type: [string, "null"], maxLength: 2000, description: Absolute https URL.}
+        name: {type: string, minLength: 1, maxLength: 200}
+        website: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL; null clears it.}
         description: {type: [string, "null"], maxLength: 2000}
         isManufacturer: {type: boolean}
         isSupplier: {type: boolean}
+        aliases: {allOf: [{$ref: "#/components/schemas/CompanyAliases"}], description: Replaces the whole list; null is not allowed.}
+        defaultCurrency: {$ref: "#/components/schemas/CurrencyCode"}
     ImportPartCreate:
       type: object
       required: [name]
