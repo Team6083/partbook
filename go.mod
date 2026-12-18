@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/moby/moby/api v1.57.0
-	github.com/pb33f/libopenapi v0.45.2
+	github.com/pb33f/libopenapi v0.45.5
 	github.com/pb33f/libopenapi-validator v0.16.5
 	github.com/prometheus/client_golang v1.25.0
 	github.com/testcontainers/testcontainers-go v0.45.0
