@@ -1,0 +1,8 @@
+key: resistors
+name: Resistors
+parent: electronics
+parameters:
+  - template: resistance
+    required: true
+  - template: package
+    required: false

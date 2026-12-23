@@ -116,6 +116,9 @@ EXTERNAL_SOURCE_PREVIEW_ROLES=partbook-api:external-source-preview
 EXTERNAL_SOURCE_APPLY_ROLES=partbook-api:external-source-apply
 ```
 
+[`partbook-sync`](partbook-sync.md#environment) takes such a client's id and
+secret as `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`.
+
 They are separate because of who can read their secrets. The preview runs on
 pull requests, and the author of a pull request can edit the workflow that runs
 for it, and so can print or use any secret it gets. That secret must therefore

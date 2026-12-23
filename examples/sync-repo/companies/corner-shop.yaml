@@ -1,0 +1,5 @@
+key: corner-shop
+name: Corner Shop
+website: https://shop.example.com
+isSupplier: true
+defaultCurrency: USD

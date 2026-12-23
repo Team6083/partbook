@@ -1,0 +1,6 @@
+key: package
+name: Package
+type: choice
+choices:
+  - "0402"
+  - "0603"

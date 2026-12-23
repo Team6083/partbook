@@ -4,8 +4,11 @@ An external source is data that is maintained outside partbook, typically as
 files in a Git repository, and written into partbook by a sync job. The job
 always sends the **complete state** of the source; partbook compares it with
 what the source owns and creates, updates, activates, deactivates or deletes.
-This page is for people writing that job. The exact schemas and errors are in
-[`api/openapi.yaml`](../api/openapi.yaml).
+For a Git repository of YAML files, use the tool that comes with partbook,
+[`partbook-sync`](partbook-sync.md): it checks the files, previews and applies
+them as described here, and exports existing data to such files. This page
+describes what the server does, also for people writing a job of their own.
+The exact schemas and errors are in [`api/openapi.yaml`](../api/openapi.yaml).
 
 The operator lists the sources in `EXTERNAL_SOURCES` and gives the job a token
 with the preview or apply role (see [configuration.md](configuration.md) and
@@ -95,7 +98,8 @@ POST /api/v1/external-sources/{name}/preview
 ```
 
 Send the state. The answer is 200 with a report of what an apply would do, and
-nothing is written. A check on a proposed change should fail when
+nothing is written. A check on a proposed change (`partbook-sync preview` does
+this) should fail when
 `summary.errors` is not 0 (see `items[].errors`), or when `removals` is larger
 than `maxRemovals`. A created record has no `changes` in the report.
 
@@ -119,15 +123,9 @@ is accepted. In the right order, anything applied after step 1 makes your apply
 fail with 412 `version_conflict`. **412 means start over** at step 1; do not
 just read the new `ETag` and send the same state again.
 
-```sh
-base=https://partbook.example.com/api/v1/external-sources/$SOURCE
-etag=$(curl -sS --fail-with-body -D - -o /dev/null -H "Authorization: Bearer $TOKEN" "$base" |
-  tr -d '\r' | sed -n 's/^etag: //Ip')
-git fetch origin main && git checkout --detach origin/main
-./build-state > state.json    # your converter
-curl -sS --fail-with-body -X PUT -H "Authorization: Bearer $TOKEN" -H "If-Match: $etag" \
-  -H 'Content-Type: application/json' --data-binary @state.json "$base/state"
-```
+`partbook-sync version` is step 1 and `partbook-sync apply --version` step 3;
+[its page](partbook-sync.md#the-job-on-the-main-branch) has the loop for the
+job.
 
 The apply is one transaction: everything is written or nothing is. The version
 goes up by one when something changed, so sending the same state again is

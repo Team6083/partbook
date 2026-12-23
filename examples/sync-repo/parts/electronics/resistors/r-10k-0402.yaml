@@ -1,0 +1,20 @@
+key: r-10k-0402
+name: 10k resistor 0402
+description: Thick film, 1 %.
+category: resistors
+parameters:
+  - template: resistance
+    value: 10
+    unit: kohm
+  - template: package
+    value: "0402"
+manufacturerParts:
+  - key: r-10k-0402-acme
+    company: acme
+    mpn: AC0402-10K
+supplierParts:
+  - key: r-10k-0402-shop
+    company: corner-shop
+    manufacturerPart: r-10k-0402-acme
+    sku: 311-10K
+    packQuantity: "100"

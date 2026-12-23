@@ -101,6 +101,7 @@ the spec and the implementation cannot drift apart. See
 
 ```
 cmd/partbook/       main package (version and commit are set with -ldflags)
+cmd/partbook-sync/  command line tool for external sources kept as YAML files
 internal/app/       serve and migrate subcommands, graceful shutdown
 internal/config/    environment variables: parsing, validation, masking
 internal/auth/      access token verification, roles middleware
@@ -115,10 +116,12 @@ internal/sourcing/  companies, manufacturer parts, supplier parts
 internal/units/     unit table and exact number/quantity arithmetic
 internal/imports/   batch import
 internal/external/  apply the desired state of an external source
+internal/syncrepo/  the YAML files of an external source: read and write
+internal/synccli/   the partbook-sync commands
 internal/audit/     audit events
 api/openapi.yaml    API contract (OpenAPI 3.1)
-examples/           docker-compose.yml and its environment file
-docs/               configuration, identity provider setup, external sources
+examples/           docker-compose.yml and its environment file, a sample data directory
+docs/               configuration, identity provider setup, external sources, partbook-sync
 ```
 
 ## Operations endpoints
