@@ -197,6 +197,12 @@ type AuditEvent struct {
 // transaction). action is the natural action; a WithAudit/WithImport override
 // in ctx replaces it. changes may be empty.
 func (s *Store) RecordAudit(ctx context.Context, actor Actor, action, objectType string, objectID bson.ObjectID, changes []Change) error {
+	_, err := s.DB.Collection(AuditEvents).InsertOne(ctx, newAuditEvent(ctx, actor, action, objectType, objectID, changes))
+	return err
+}
+
+// newAuditEvent builds the event of RecordAudit.
+func newAuditEvent(ctx context.Context, actor Actor, action, objectType string, objectID bson.ObjectID, changes []Change) AuditEvent {
 	ev := AuditEvent{
 		ID: bson.NewObjectID(), Actor: actor, Action: action, ObjectType: objectType,
 		ObjectID: objectID.Hex(), At: Now(), Changes: changes,
@@ -213,18 +219,21 @@ func (s *Store) RecordAudit(ctx context.Context, actor Actor, action, objectType
 			ev.ImportID = &id
 		}
 	}
-	if _, err := s.DB.Collection(AuditEvents).InsertOne(ctx, ev); err != nil {
-		return err
-	}
-	return nil
+	return ev
 }
 
-// MapDuplicate turns a duplicate-key error into 409 duplicate with
-// details.fields naming k.DuplicateFields; other errors pass through.
+// MapDuplicate turns a duplicate-key error into DuplicateError(k); other
+// errors pass through.
 func MapDuplicate(err error, k Kind) error {
 	if err == nil || !mongo.IsDuplicateKeyError(err) {
 		return err
 	}
+	return DuplicateError(k)
+}
+
+// DuplicateError is 409 duplicate with details.fields naming
+// k.DuplicateFields.
+func DuplicateError(k Kind) *apierr.Error {
 	fields := make([]apierr.FieldError, len(k.DuplicateFields))
 	for i, f := range k.DuplicateFields {
 		fields[i] = apierr.FieldError{Field: f, Code: "duplicate", Message: "conflicts with an existing " + k.Label}

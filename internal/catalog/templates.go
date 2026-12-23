@@ -135,8 +135,10 @@ func (s *Service) TemplateUsage(ctx context.Context, id bson.ObjectID) (Template
 	return TemplateUsage{CategoryCount: cats, PartCount: parts}, nil
 }
 
-// CreateTemplate validates and stores a new template.
-func (s *Service) CreateTemplate(ctx context.Context, actor store.Actor, in TemplateCreate) (*ParameterTemplate, error) {
+// BuildTemplate validates in and returns the template it describes. It reads
+// and writes nothing. The template is returned even with an error, so that a
+// caller can go on checking it.
+func BuildTemplate(in TemplateCreate) (*ParameterTemplate, error) {
 	var f domain.FieldErrors
 	domain.Name(&f, "name", in.Name, domain.MaxNameLen)
 	domain.Description(&f, "description", in.Description, domain.MaxDescriptionLen)
@@ -147,12 +149,22 @@ func (s *Service) CreateTemplate(ctx context.Context, actor store.Actor, in Temp
 			f.Add("unit", domain.FieldInvalid, "must not be empty; use null for no unit")
 		}
 	}
+	t := &ParameterTemplate{Name: in.Name, Description: in.Description}
 	checked, err := checkSpec(&f, spec)
+	if err != nil {
+		t.applySpec(spec)
+		return t, err
+	}
+	t.applySpec(checked)
+	return t, nil
+}
+
+// CreateTemplate validates and stores a new template.
+func (s *Service) CreateTemplate(ctx context.Context, actor store.Actor, in TemplateCreate) (*ParameterTemplate, error) {
+	t, err := BuildTemplate(in)
 	if err != nil {
 		return nil, err
 	}
-	t := &ParameterTemplate{Name: in.Name, Description: in.Description}
-	t.applySpec(checked)
 	if err := s.st.Insert(ctx, templateKind, actor, t); err != nil {
 		return nil, err
 	}
@@ -181,7 +193,8 @@ func checkSpec(f *domain.FieldErrors, spec domain.Template) (domain.Template, er
 	return checked, nil
 }
 
-func sameSpec(a, b domain.Template) bool {
+// SameSpec reports whether the same values are valid under a and b.
+func SameSpec(a, b domain.Template) bool {
 	return a.Type == b.Type && a.Unit == b.Unit && slices.Equal(a.Choices, b.Choices)
 }
 
@@ -255,7 +268,7 @@ func (s *Service) UpdateTemplate(ctx context.Context, actor store.Actor, id stri
 			if err != nil {
 				return nil, err
 			}
-			if !sameSpec(t.Spec(), checked) {
+			if !SameSpec(t.Spec(), checked) {
 				if err := s.checkStoredValues(ctx, t.ID, checked); err != nil {
 					return nil, err
 				}

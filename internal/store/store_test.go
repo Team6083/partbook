@@ -10,6 +10,7 @@ import (
 	"github.com/team6083/partbook/internal/testutil"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 func TestDatabaseName(t *testing.T) {
@@ -139,7 +140,7 @@ func TestMigrateIndexNames(t *testing.T) {
 	}
 	for _, tc := range []struct{ coll, index string }{
 		{store.AuditEvents, "objectType_objectId_at"},
-		{store.AuditEvents, "at_id_desc"},
+		{store.AuditEvents, "at_id"},
 		{store.AuditEvents, "objectType_at_id"},
 		{store.AuditEvents, "objectType_objectId_at_id"},
 		{store.AuditEvents, "importId_at_id"},
@@ -162,6 +163,31 @@ func TestMigrateIndexNames(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s: index %s missing", tc.coll, tc.index)
+		}
+	}
+}
+
+func TestMigrateReplacesDescendingAuditIndex(t *testing.T) {
+	ctx := context.Background()
+	st := testutil.NewStore(t)
+	indexes := st.DB.Collection(store.AuditEvents).Indexes()
+	_, err := indexes.CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("at_id_desc")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := store.Migrate(ctx, st.DB); err != nil {
+			t.Fatal(err)
+		}
+	}
+	specs, err := indexes.ListSpecifications(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range specs {
+		if s.Name == "at_id_desc" {
+			t.Error("at_id_desc was not dropped")
 		}
 	}
 }

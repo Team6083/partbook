@@ -361,7 +361,7 @@ func (r *runner) paramSets(ctx context.Context, it *item, list []paramItem) ([]p
 			if !errors.As(err, &ae) {
 				return nil, err
 			}
-			errs := toItemErrors(ae, it.mapField)
+			errs := ToItemErrors(ae, it.mapField)
 			for j := range errs {
 				if errs[j].Field == "" {
 					errs[j].Field = fmt.Sprintf("parameters[%d].value", i)

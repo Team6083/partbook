@@ -1,0 +1,109 @@
+package external
+
+import (
+	"cmp"
+	"slices"
+
+	"github.com/team6083/partbook/internal/imports"
+	"github.com/team6083/partbook/internal/store"
+)
+
+// ActionUnchanged is the action of a record that is already as desired; the
+// others are the store's.
+const ActionUnchanged = "unchanged"
+
+// Report is the outcome of a Preview or an Apply.
+type Report struct {
+	Source string `json:"source"`
+	// BaseVersion is the source's version before the run, Version after it:
+	// one more only when an apply changed something.
+	BaseVersion int     `json:"baseVersion"`
+	Version     int     `json:"version"`
+	DryRun      bool    `json:"dryRun"`
+	Summary     Summary `json:"summary"`
+	// Items lists every record that changes or has an error, deactivations and
+	// deletes first.
+	Items []Item `json:"items"`
+}
+
+// Failed reports whether any item has an error; nothing was written then.
+func (r *Report) Failed() bool { return r.Summary.Errors > 0 }
+
+// Summary counts the records without errors by action, and all errors.
+type Summary struct {
+	Create     int `json:"create"`
+	Update     int `json:"update"`
+	Activate   int `json:"activate"`
+	Deactivate int `json:"deactivate"`
+	Delete     int `json:"delete"`
+	Unchanged  int `json:"unchanged"`
+	Errors     int `json:"errors"`
+}
+
+// Item is the outcome for one record. Kind is one of the imports.Kind values.
+type Item struct {
+	Kind string `json:"kind"`
+	Key  string `json:"key"`
+	Path string `json:"path"`
+	// ID is omitted for a record that was not created (preview or failed run).
+	ID     string `json:"id,omitempty"`
+	Action string `json:"action"`
+	// Changes are in the vocabulary of the input: keys, not ids.
+	Changes []store.Change      `json:"changes"`
+	Errors  []imports.ItemError `json:"errors"`
+}
+
+var kindRank = map[string]int{
+	imports.KindCategories: 0, imports.KindTemplates: 1, imports.KindCompanies: 2,
+	imports.KindParts: 3, imports.KindMPs: 4, imports.KindSPs: 5,
+}
+
+var actionRank = map[string]int{store.ActionDeactivate: 0, store.ActionDelete: 1}
+
+func rankOf(action string) int {
+	if r, ok := actionRank[action]; ok {
+		return r
+	}
+	return len(actionRank)
+}
+
+func (r *run) report(baseVersion int, dryRun bool) *Report {
+	rep := &Report{Source: r.source, BaseVersion: baseVersion, Version: baseVersion, DryRun: dryRun, Items: []Item{}}
+	failed := r.failed()
+	for _, o := range r.objects {
+		rep.Summary.Errors += len(o.errs)
+		if len(o.errs) == 0 {
+			switch o.action {
+			case store.ActionCreate:
+				rep.Summary.Create++
+			case store.ActionUpdate:
+				rep.Summary.Update++
+			case store.ActionActivate:
+				rep.Summary.Activate++
+			case store.ActionDeactivate:
+				rep.Summary.Deactivate++
+			case store.ActionDelete:
+				rep.Summary.Delete++
+			default:
+				rep.Summary.Unchanged++
+				continue
+			}
+		}
+		it := Item{Kind: o.kind, Key: o.key, Path: o.path, Action: o.action, Changes: o.changes, Errors: o.errs}
+		if o.action != store.ActionCreate || (!dryRun && !failed) {
+			it.ID = o.id.Hex()
+		}
+		if it.Changes == nil {
+			it.Changes = []store.Change{}
+		}
+		if it.Errors == nil {
+			it.Errors = []imports.ItemError{}
+		}
+		rep.Items = append(rep.Items, it)
+	}
+	slices.SortStableFunc(rep.Items, func(a, b Item) int {
+		return cmp.Or(cmp.Compare(rankOf(a.Action), rankOf(b.Action)),
+			cmp.Compare(kindRank[a.Kind], kindRank[b.Kind]), cmp.Compare(a.Key, b.Key))
+	})
+	return rep
+}

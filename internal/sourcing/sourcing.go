@@ -139,22 +139,32 @@ func optionalID(f *domain.FieldErrors, field, raw, what string) (bson.ObjectID, 
 	return id, ok
 }
 
-// companyFor loads and locks the company a part references and checks its
-// role (isManufacturer or isSupplier); both a missing company and a company
-// without the role are field errors on companyId.
-func (s *Service) companyFor(ctx context.Context, id bson.ObjectID, role string, hasRole func(*Company) bool) error {
-	c, ok, err := loadRef[*Company](ctx, s, companyKind, id)
-	if err != nil {
-		return err
-	}
+// CheckCompanyRole requires c (nil when there is none) to have role,
+// "manufacturer" or "supplier" (field error companyId).
+func CheckCompanyRole(c *Company, role string) error {
 	var f domain.FieldErrors
 	switch {
-	case !ok:
+	case c == nil:
 		f.Add("companyId", domain.FieldNotFound, "no such company")
-	case !hasRole(c):
+	case role == roleManufacturer && !c.IsManufacturer, role == roleSupplier && !c.IsSupplier:
 		f.Add("companyId", domain.FieldInvalid, "the company is not a "+role)
 	}
 	return f.Err()
+}
+
+const (
+	roleManufacturer = "manufacturer"
+	roleSupplier     = "supplier"
+)
+
+// companyFor loads and locks the company a part references and checks its
+// role (CheckCompanyRole).
+func (s *Service) companyFor(ctx context.Context, id bson.ObjectID, role string) error {
+	c, _, err := loadRef[*Company](ctx, s, companyKind, id)
+	if err != nil {
+		return err
+	}
+	return CheckCompanyRole(c, role)
 }
 
 // ciCollation makes equality filters and sorts case-insensitive, like the

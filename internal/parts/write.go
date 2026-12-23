@@ -12,6 +12,7 @@ import (
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/domain"
 	"github.com/team6083/partbook/internal/optional"
+	"github.com/team6083/partbook/internal/sourcing"
 	"github.com/team6083/partbook/internal/store"
 	"github.com/team6083/partbook/internal/units"
 )
@@ -123,31 +124,29 @@ func (p *Part) setParameter(v Parameter) {
 	slices.SortFunc(p.Parameters, func(a, b Parameter) int { return slices.Compare(a.TemplateID[:], b.TemplateID[:]) })
 }
 
-type paramSpec struct {
-	index int
-	tid   bson.ObjectID
-	value string
-	unit  *string
+// ParameterSpec is a parameter of a PartCreate whose value is not yet
+// checked against its template. Index is its position in the input.
+type ParameterSpec struct {
+	Index      int
+	TemplateID bson.ObjectID
+	Value      string
+	Unit       *string
 }
 
-// Create validates and stores a new part with its audit event and returns its
-// read model.
-//
-// References are checked and locked (store.LockReferenced) inside the
-// transaction: the category and every parameter template must exist (else 400
-// field errors categoryId, variantOfId, parameters[i].templateId), the
-// variant rules of policy.go apply (409 invalid_variant) and every value is
-// checked against its template (domain.CheckValue; the canonical unit is
-// stored). Templates outside the category's effective set are allowed.
-func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) (*PartRead, error) {
+// BuildPart validates in as far as that needs no other document and returns
+// the part it describes, without parameter values: those are returned as specs
+// for SetValue. It reads and writes nothing. Both are returned even with an
+// error, so that a caller can go on checking them.
+func BuildPart(in PartCreate) (*Part, []ParameterSpec, error) {
 	var f domain.FieldErrors
 	domain.Name(&f, "name", in.Name, MaxNameLen)
 	domain.Description(&f, "description", in.Description, domain.MaxDescriptionLen)
-	var cat, variantOf *bson.ObjectID
+	var cat bson.ObjectID
+	var variantOf *bson.ObjectID
 	if in.CategoryID == "" {
 		f.Add("categoryId", domain.FieldRequired, "the category is required")
 	} else if id, ok := parseObjectID(&f, "categoryId", in.CategoryID, "category"); ok {
-		cat = &id
+		cat = id
 	}
 	if in.VariantOfID != nil {
 		if id, ok := parseObjectID(&f, "variantOfId", *in.VariantOfID, "part"); ok {
@@ -162,7 +161,7 @@ func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) 
 		}
 	}
 	unit, unitErr := normalizeUnit(&f, in.Unit)
-	var specs []paramSpec
+	var specs []ParameterSpec
 	seen := map[bson.ObjectID]bool{}
 	for i, p := range in.Parameters {
 		field := fmt.Sprintf("parameters[%d]", i)
@@ -175,29 +174,58 @@ func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) 
 			continue
 		}
 		seen[tid] = true
-		specs = append(specs, paramSpec{i, tid, p.Value, p.Unit})
+		specs = append(specs, ParameterSpec{i, tid, p.Value, p.Unit})
 	}
-	if err := f.Err(); err != nil {
-		return nil, err
-	}
-	if unitErr != nil {
-		return nil, unitErr
-	}
-
 	flag := func(v *bool, def bool) bool {
 		if v == nil {
 			return def
 		}
 		return *v
 	}
+	p := &Part{
+		Name: in.Name, Description: in.Description, CategoryID: cat, Unit: unit, TrackingMode: tracking,
+		IsTemplate: flag(in.IsTemplate, DefaultIsTemplate), VariantOfID: variantOf,
+		IsVirtual: flag(in.IsVirtual, DefaultIsVirtual), IsPurchaseable: flag(in.IsPurchaseable, DefaultIsPurchaseable),
+		IsAssembly: flag(in.IsAssembly, DefaultIsAssembly), Status: StatusActive, Parameters: []Parameter{},
+	}
+	if err := f.Err(); err != nil {
+		return p, specs, err
+	}
+	return p, specs, unitErr
+}
+
+// SetValue checks the value of spec against its template t
+// (domain.CheckValue) and stores it, with the canonical unit, on p.
+func (p *Part) SetValue(spec ParameterSpec, t domain.Template) error {
+	u, err := domain.CheckValue(t, spec.Value, spec.Unit)
+	if err != nil {
+		return err
+	}
+	p.setParameter(Parameter{TemplateID: spec.TemplateID, Value: spec.Value, Unit: u})
+	return nil
+}
+
+// Create validates and stores a new part with its audit event and returns its
+// read model.
+//
+// References are checked and locked (store.LockReferenced) inside the
+// transaction: the category and every parameter template must exist (else 400
+// field errors categoryId, variantOfId, parameters[i].templateId), the
+// variant rules of policy.go apply (409 invalid_variant) and every value is
+// checked against its template (domain.CheckValue; the canonical unit is
+// stored). Templates outside the category's effective set are allowed.
+func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) (*PartRead, error) {
+	built, specs, err := BuildPart(in)
+	if err != nil {
+		return nil, err
+	}
+	variantOf := built.VariantOfID
+
 	var created *Part
-	err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
-		p := &Part{
-			Name: in.Name, Description: in.Description, CategoryID: *cat, Unit: unit, TrackingMode: tracking,
-			IsTemplate: flag(in.IsTemplate, DefaultIsTemplate), VariantOfID: variantOf,
-			IsVirtual: flag(in.IsVirtual, DefaultIsVirtual), IsPurchaseable: flag(in.IsPurchaseable, DefaultIsPurchaseable),
-			IsAssembly: flag(in.IsAssembly, DefaultIsAssembly), Status: StatusActive, Parameters: []Parameter{},
-		}
+	err = s.st.WithTransaction(ctx, func(ctx context.Context) error {
+		p := new(Part)
+		*p = *built
+		p.Parameters = []Parameter{}
 		var rf domain.FieldErrors
 		if _, ok, err := loadRef[*catalog.Category](ctx, s, categoryKind, p.CategoryID); err != nil {
 			return err
@@ -217,27 +245,25 @@ func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) 
 		}
 		templates := make([]*catalog.ParameterTemplate, len(specs))
 		for i, sp := range specs {
-			t, ok, err := loadRef[*catalog.ParameterTemplate](ctx, s, templateKind, sp.tid)
+			t, ok, err := loadRef[*catalog.ParameterTemplate](ctx, s, templateKind, sp.TemplateID)
 			if err != nil {
 				return err
 			}
 			if !ok {
-				rf.Add(fmt.Sprintf("parameters[%d].templateId", sp.index), domain.FieldNotFound, "no such parameter template")
+				rf.Add(fmt.Sprintf("parameters[%d].templateId", sp.Index), domain.FieldNotFound, "no such parameter template")
 			}
 			templates[i] = t
 		}
 		if err := rf.Err(); err != nil {
 			return err
 		}
-		if err := checkVariant(p, tmpl); err != nil {
+		if err := CheckVariant(p, tmpl); err != nil {
 			return err
 		}
 		for i, sp := range specs {
-			u, err := domain.CheckValue(templates[i].Spec(), sp.value, sp.unit)
-			if err != nil {
+			if err := p.SetValue(sp, templates[i].Spec()); err != nil {
 				return err
 			}
-			p.setParameter(Parameter{TemplateID: sp.tid, Value: sp.value, Unit: u})
 		}
 		if err := s.st.Insert(ctx, partKind, actor, p); err != nil {
 			return err
@@ -406,7 +432,7 @@ func (s *Service) applyPatch(ctx context.Context, p *Part, in PartPatch, pi patc
 		return err
 	}
 	if checkLink {
-		if err := checkVariant(p, tmpl); err != nil {
+		if err := CheckVariant(p, tmpl); err != nil {
 			return err
 		}
 	}
@@ -417,9 +443,9 @@ func (s *Service) applyPatch(ctx context.Context, p *Part, in PartPatch, pi patc
 		}
 		if n > 0 {
 			if catChanged {
-				return errTemplateHasVariants("change category")
+				return ErrTemplateHasVariants("change category")
 			}
-			return errTemplateHasVariants("set isTemplate to false")
+			return ErrTemplateHasVariants("set isTemplate to false")
 		}
 	}
 	if !sameStr(p.Unit, old.Unit) {
@@ -448,7 +474,7 @@ func (s *Service) checkPackUnits(ctx context.Context, id bson.ObjectID, unit *st
 	}
 	affected := store.NewBlocker(store.TypeSupplierPart)
 	for _, sp := range sps {
-		if sp.PackUnit != nil && (unit == nil || !units.Compatible(*unit, *sp.PackUnit)) {
+		if sp.PackUnit != nil && sourcing.CheckPackUnitFits(unit, *sp.PackUnit) != nil {
 			affected.Add(sp.BlockerDoc)
 		}
 	}

@@ -169,7 +169,7 @@ func TestToItemErrors(t *testing.T) {
 	e := apierr.InvalidRequest("bad",
 		apierr.FieldError{Field: "categoryId", Code: "not_found", Message: "no such category"},
 		apierr.FieldError{Field: "name", Code: "required", Message: "must not be empty"})
-	got := toItemErrors(e, func(f string) string {
+	got := ToItemErrors(e, func(f string) string {
 		if f == "categoryId" {
 			return "categoryRef"
 		}
@@ -183,7 +183,7 @@ func TestToItemErrors(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 	blockers := []apierr.Blocker{{ObjectType: "part", Count: 2, Sample: []apierr.BlockerSample{}}}
-	got = toItemErrors(apierr.BlockedByDependency("used", blockers), nil)
+	got = ToItemErrors(apierr.BlockedByDependency("used", blockers), nil)
 	if len(got) != 1 || got[0].Code != "blocked_by_dependency" || !reflect.DeepEqual(got[0].Details["blockers"], blockers) {
 		t.Errorf("got %+v", got)
 	}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -102,8 +103,11 @@ func indexes() map[string][]mongo.IndexModel {
 			// GET /audit-events lists newest first, ordered by
 			// (at, _id) with a keyset cursor on the same pair, so every filter
 			// combination has an index that ends in at, _id (read backwards)
-			// and MongoDB never sorts in memory.
-			idx("at_id_desc", bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}),
+			// and MongoDB never sorts in memory. All of them are ascending: a
+			// large transaction that keeps inserting before uncommitted keys,
+			// as a descending index on at makes it, slows down by orders of
+			// magnitude and can exceed its lifetime.
+			idx("at_id", bson.D{{Key: "at", Value: 1}, {Key: "_id", Value: 1}}),
 			idx("objectType_at_id", bson.D{{Key: "objectType", Value: 1}, {Key: "at", Value: 1}, {Key: "_id", Value: 1}}),
 			idx("objectType_objectId_at_id", bson.D{{Key: "objectType", Value: 1}, {Key: "objectId", Value: 1}, {Key: "at", Value: 1}, {Key: "_id", Value: 1}}),
 			{Keys: bson.D{{Key: "importId", Value: 1}, {Key: "at", Value: 1}, {Key: "_id", Value: 1}},
@@ -121,6 +125,14 @@ func Migrate(ctx context.Context, db *mongo.Database) error {
 	all := indexes()
 	for _, coll := range Collections {
 		models := all[coll]
+		if coll == ExternalSources {
+			// Looked up by _id only; created so that the first apply does not
+			// have to create it inside its transaction.
+			if err := createCollection(ctx, db, coll); err != nil {
+				return err
+			}
+			continue
+		}
 		if len(models) == 0 {
 			return fmt.Errorf("no index definitions for collection %q", coll)
 		}
@@ -133,7 +145,35 @@ func Migrate(ctx context.Context, db *mongo.Database) error {
 			return fmt.Errorf("create indexes on %s: %w", coll, err)
 		}
 	}
+	if err := dropIndex(ctx, db, AuditEvents, "at_id_desc"); err != nil {
+		return err
+	}
 	return convertAuditChanges(ctx, db)
+}
+
+// indexNotFound is the server error code of dropping a missing index.
+const indexNotFound = 27
+
+// dropIndex removes an index that an earlier version created, if it is there.
+func dropIndex(ctx context.Context, db *mongo.Database, coll, name string) error {
+	err := db.Collection(coll).Indexes().DropOne(ctx, name)
+	var se mongo.ServerError
+	if err != nil && (!errors.As(err, &se) || !se.HasErrorCode(indexNotFound)) {
+		return fmt.Errorf("drop index %s on %s: %w", name, coll, err)
+	}
+	return nil
+}
+
+// namespaceExists is the server error code of creating an existing collection.
+const namespaceExists = 48
+
+func createCollection(ctx context.Context, db *mongo.Database, name string) error {
+	err := db.CreateCollection(ctx, name)
+	var se mongo.ServerError
+	if err != nil && (!errors.As(err, &se) || !se.HasErrorCode(namespaceExists)) {
+		return fmt.Errorf("create collection %s: %w", name, err)
+	}
+	return nil
 }
 
 // auditBatchSize is how many audit events convertAuditChanges loads at once.

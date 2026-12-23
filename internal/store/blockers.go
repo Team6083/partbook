@@ -64,6 +64,9 @@ func (b *Blocker) Add(d BlockerDoc) {
 	}
 }
 
+// Result returns what was collected; ok is false when nothing was added.
+func (b *Blocker) Result() (blocker apierr.Blocker, ok bool) { return b.b, b.b.Count > 0 }
+
 // Err returns nil when nothing was added, else 409 blocked_by_dependency.
 func (b *Blocker) Err(message string) error {
 	if b.b.Count == 0 {

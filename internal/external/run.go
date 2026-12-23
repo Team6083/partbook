@@ -1,0 +1,497 @@
+package external
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/team6083/partbook/internal/apierr"
+	"github.com/team6083/partbook/internal/catalog"
+	"github.com/team6083/partbook/internal/domain"
+	"github.com/team6083/partbook/internal/imports"
+	"github.com/team6083/partbook/internal/parts"
+	"github.com/team6083/partbook/internal/sourcing"
+	"github.com/team6083/partbook/internal/store"
+)
+
+// object is one record of a run: a desired one, or a stored one to remove.
+type object struct {
+	kind, key, path string
+	id              bson.ObjectID
+	action          string
+	changes         []store.Change
+	errs            []imports.ItemError
+}
+
+// inputNames renames the fields the services report to those of the input.
+var inputNames = strings.NewReplacer(
+	"categoryId", "category", "parentId", "parent", "variantOfId", "variantOf",
+	"companyId", "company", "manufacturerPartId", "manufacturerPart", "templateId", "template",
+)
+
+// fail records err, which must be an API error, on the object; nil is ignored.
+// field, when given, names the input field the error is about.
+func (o *object) fail(err error, field ...string) {
+	if err == nil {
+		return
+	}
+	errs := imports.ToItemErrors(apierr.From(err), inputNames.Replace)
+	if len(field) > 0 {
+		for i := range errs {
+			errs[i].Field = field[0]
+		}
+	}
+	o.errs = append(o.errs, errs...)
+}
+
+func (o *object) invalid(field, code, message string) {
+	var f domain.FieldErrors
+	f.Add(field, code, message)
+	o.fail(f.Err())
+}
+
+// The desired (or removed) records by type. old is the stored document, nil
+// for a new one; doc the final one, nil for a delete.
+type (
+	categoryObj struct {
+		*object
+		old, doc      *catalog.Category
+		parent        *categoryObj
+		oldRows, rows []catalog.CategoryParameter
+	}
+	templateObj struct {
+		*object
+		old, doc *catalog.ParameterTemplate
+		badSpec  bool // values cannot be checked against it
+	}
+	companyObj struct {
+		*object
+		old, doc *sourcing.Company
+	}
+	partObj struct {
+		*object
+		old, doc *parts.Part
+		specs    []parts.ParameterSpec
+		badUnit  bool
+		noCat    bool // the category is not in the state
+	}
+	mpObj struct {
+		*object
+		old, doc *sourcing.ManufacturerPart
+	}
+	spObj struct {
+		*object
+		old, doc *sourcing.SupplierPart
+	}
+)
+
+// run is the state of one attempt.
+type run struct {
+	st     *store.Store
+	actor  store.Actor
+	source string
+	stored stored
+
+	objects []*object
+
+	// Records of the state, then the removed ones.
+	categories []*categoryObj
+	templates  []*templateObj
+	companies  []*companyObj
+	parts      []*partObj
+	mps        []*mpObj
+	sps        []*spObj
+
+	removedCategories []*categoryObj
+	removedTemplates  []*templateObj
+	removedCompanies  []*companyObj
+
+	ids     map[string]map[string]bson.ObjectID // kind, key
+	used    map[string]bool                     // keys of the state
+	mpParts map[bson.ObjectID]bson.ObjectID     // manufacturer part: its part
+	desired map[bson.ObjectID]bool
+	removed map[bson.ObjectID]bool
+	names   keyNames
+
+	// ancestors are the silent rewrites of ancestorIds.
+	ancestors map[bson.ObjectID][]bson.ObjectID
+}
+
+func newRun(st *store.Store, actor store.Actor, source string) *run {
+	r := &run{
+		st: st, actor: actor, source: source,
+		ids: map[string]map[string]bson.ObjectID{}, used: map[string]bool{}, mpParts: map[bson.ObjectID]bson.ObjectID{},
+		desired: map[bson.ObjectID]bool{}, removed: map[bson.ObjectID]bool{},
+		names: keyNames{}, ancestors: map[bson.ObjectID][]bson.ObjectID{},
+	}
+	for kind := range kindRank {
+		r.ids[kind] = map[string]bson.ObjectID{}
+	}
+	return r
+}
+
+func (r *run) failed() bool {
+	return slices.ContainsFunc(r.objects, func(o *object) bool { return len(o.errs) > 0 })
+}
+
+// execute validates state against the stored data and, when it has no errors,
+// writes it. changed reports whether anything was written.
+func (r *run) execute(ctx context.Context, state State) (changed bool, err error) {
+	if err := r.load(ctx); err != nil {
+		return false, err
+	}
+	r.build(state)
+	r.checkState()
+	r.planRemovals()
+	if err := r.checkRemovals(ctx); err != nil {
+		return false, err
+	}
+	if err := r.checkOutside(ctx); err != nil {
+		return false, err
+	}
+	if err := r.plan(); err != nil {
+		return false, err
+	}
+	if r.failed() {
+		return false, nil
+	}
+	return r.write(ctx)
+}
+
+// register creates the object of a desired record and gives its key an id:
+// the stored document's when the key already names one of this kind.
+func (r *run) register(kind, key, path string, checkPath bool) *object {
+	o := &object{kind: kind, key: key, path: path, id: bson.NewObjectID()}
+	r.objects = append(r.objects, o)
+	if checkPath {
+		checkRecordPath(o, path)
+	}
+	switch {
+	case key == "":
+		o.invalid("key", domain.FieldRequired, "the key is required")
+		return o
+	case len(key) > MaxKeyLen || !keyRE.MatchString(key):
+		o.invalid("key", domain.FieldInvalid, "must be at most 100 lowercase letters and digits, separated by . _ or -")
+	}
+	s, known := r.stored.keys[key]
+	switch {
+	case r.used[key]:
+		o.invalid("key", domain.FieldDuplicate, "another record of the source has the same key")
+	case known && s.kind != kind:
+		o.invalid("key", domain.FieldDuplicate, "the key belongs to a record of another type")
+	}
+	r.used[key] = true
+	// The first record of each type still resolves references, so that a key
+	// error does not cause more errors elsewhere.
+	if _, ok := r.ids[kind][key]; ok {
+		return o
+	}
+	if known && s.kind == kind {
+		o.id = s.id
+	}
+	r.ids[kind][key] = o.id
+	r.desired[o.id] = true
+	r.names[o.id] = key
+	return o
+}
+
+func checkRecordPath(o *object, path string) {
+	switch {
+	case path == "":
+		o.invalid("path", domain.FieldRequired, "the path is required")
+	case utf8.RuneCountInString(path) > MaxPathLen:
+		o.invalid("path", domain.FieldTooLong, "must be at most 500 characters")
+	default:
+		for seg := range strings.SplitSeq(path, "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				o.invalid("path", domain.FieldInvalid, `must be a relative path without empty, "." or ".." segments`)
+				return
+			}
+		}
+	}
+}
+
+// resolver turns keys into ids. A key that is not in the state is an error of
+// the object and gets a placeholder id that renders as the key again.
+type resolver struct {
+	r     *run
+	ghost map[[2]string]bson.ObjectID
+}
+
+func (v resolver) id(o *object, field, kind, key, what string) (id bson.ObjectID, ok bool) {
+	if id, ok = v.r.ids[kind][key]; ok {
+		return id, true
+	}
+	o.invalid(field, domain.FieldNotFound, "no "+what+" of the source has the key "+key)
+	k := [2]string{kind, key}
+	if id, ok = v.ghost[k]; !ok {
+		id = bson.NewObjectID()
+		v.ghost[k], v.r.names[id] = id, key
+	}
+	return id, false
+}
+
+// hex is id for an input of a service, "" (which it reports as required) for
+// an empty key.
+func (v resolver) hex(o *object, field, kind, key, what string) (string, bool) {
+	if key == "" {
+		return "", false
+	}
+	id, ok := v.id(o, field, kind, key, what)
+	return id.Hex(), ok
+}
+
+func (v resolver) optionalHex(o *object, field, kind string, key *string, what string) (*string, bool) {
+	if key == nil {
+		return nil, true
+	}
+	id, ok := v.id(o, field, kind, *key, what)
+	s := id.Hex()
+	return &s, ok
+}
+
+// meta is the common fields of the final document of o: those of the stored
+// one, if any, with the path of the state.
+func (r *run) meta(o *object, old *store.Meta) store.Meta {
+	m := store.Meta{ID: o.id}
+	if old != nil {
+		m = *old
+	}
+	m.ManagedBy = &store.ManagedBy{Source: r.source, Key: o.key, Path: o.path}
+	return m
+}
+
+// oldMeta is the common fields of a stored document, nil when there is none.
+func oldMeta[T any, P interface {
+	*T
+	store.Doc
+}](old P) *store.Meta {
+	if old == nil {
+		return nil
+	}
+	return old.Common()
+}
+
+// build registers every record of the state, then builds its final document.
+func (r *run) build(state State) {
+	v := resolver{r: r, ghost: map[[2]string]bson.ObjectID{}}
+
+	for _, in := range state.Categories {
+		o := r.register(imports.KindCategories, in.Key, in.Path, true)
+		r.categories = append(r.categories, &categoryObj{object: o})
+	}
+	for _, in := range state.ParameterTemplates {
+		o := r.register(imports.KindTemplates, in.Key, in.Path, true)
+		r.templates = append(r.templates, &templateObj{object: o})
+	}
+	for _, in := range state.Companies {
+		o := r.register(imports.KindCompanies, in.Key, in.Path, true)
+		r.companies = append(r.companies, &companyObj{object: o})
+	}
+	for _, in := range state.Parts {
+		o := r.register(imports.KindParts, in.Key, in.Path, true)
+		r.parts = append(r.parts, &partObj{object: o})
+		for _, m := range in.ManufacturerParts {
+			mp := r.register(imports.KindMPs, m.Key, in.Path, false)
+			r.mpParts[mp.id] = o.id
+			r.mps = append(r.mps, &mpObj{object: mp})
+		}
+		for _, s := range in.SupplierParts {
+			r.sps = append(r.sps, &spObj{object: r.register(imports.KindSPs, s.Key, in.Path, false)})
+		}
+	}
+
+	templates := map[bson.ObjectID]*templateObj{}
+	for i, in := range state.ParameterTemplates {
+		c := r.templates[i]
+		doc, err := catalog.BuildTemplate(catalog.TemplateCreate{
+			Name: in.Name, Description: in.Description, Type: in.Type, Unit: in.Unit, Choices: in.Choices,
+		})
+		c.fail(err)
+		_, specErr := domain.CheckTemplate(doc.Spec())
+		c.badSpec = specErr != nil
+		c.old = lookup(r.stored.templates, c.id)
+		doc.Meta = r.meta(c.object, oldMeta(c.old))
+		c.doc = doc
+		templates[c.id] = c
+	}
+
+	categories := map[bson.ObjectID]*categoryObj{}
+	for _, c := range r.categories {
+		categories[c.id] = c
+	}
+	for i, in := range state.Categories {
+		c := r.categories[i]
+		parent, _ := v.optionalHex(c.object, "parent", imports.KindCategories, in.Parent, "category")
+		doc, err := catalog.BuildCategory(catalog.CategoryCreate{Name: in.Name, Description: in.Description, ParentID: parent})
+		c.fail(err)
+		c.old = lookup(r.stored.categories, c.id)
+		doc.Meta = r.meta(c.object, oldMeta(c.old))
+		c.doc = doc
+		if doc.ParentID != nil {
+			c.parent = categories[*doc.ParentID]
+		}
+		bindings := make([]catalog.BindingInput, len(in.Parameters))
+		for j, p := range in.Parameters {
+			field := "parameters[" + itoa(j) + "].template"
+			id, _ := v.id(c.object, field, imports.KindTemplates, p.Template, "parameter template")
+			bindings[j] = catalog.BindingInput{TemplateID: id.Hex(), Required: p.Required}
+		}
+		wants, err := catalog.CheckBindings(bindings)
+		c.fail(err)
+		c.oldRows = r.stored.rows[c.id]
+		c.rows = r.bindingRows(c.id, c.oldRows, wants)
+	}
+
+	companies := map[bson.ObjectID]*companyObj{}
+	for i, in := range state.Companies {
+		c := r.companies[i]
+		doc, err := sourcing.BuildCompany(sourcing.CompanyCreate{
+			Name: in.Name, Website: in.Website, Description: in.Description,
+			IsManufacturer: in.IsManufacturer, IsSupplier: in.IsSupplier,
+			Aliases: in.Aliases, DefaultCurrency: in.DefaultCurrency,
+		})
+		c.fail(err)
+		c.old = lookup(r.stored.companies, c.id)
+		doc.Meta = r.meta(c.object, oldMeta(c.old))
+		c.doc = doc
+		companies[c.id] = c
+	}
+
+	partsByID := map[bson.ObjectID]*partObj{}
+	for i, in := range state.Parts {
+		p := r.parts[i]
+		category, found := v.hex(p.object, "category", imports.KindCategories, in.Category, "category")
+		p.noCat = !found
+		variantOf, _ := v.optionalHex(p.object, "variantOf", imports.KindParts, in.VariantOf, "part")
+		values := make([]parts.ParameterInput, len(in.Parameters))
+		for j, q := range in.Parameters {
+			field := "parameters[" + itoa(j) + "].template"
+			id, _ := v.id(p.object, field, imports.KindTemplates, q.Template, "parameter template")
+			values[j] = parts.ParameterInput{TemplateID: id.Hex(), Value: q.Value, Unit: q.Unit}
+		}
+		doc, specs, err := parts.BuildPart(parts.PartCreate{
+			Name: in.Name, Description: in.Description, CategoryID: category, Unit: in.Unit,
+			TrackingMode: in.TrackingMode, IsTemplate: in.IsTemplate, VariantOfID: variantOf,
+			IsVirtual: in.IsVirtual, IsPurchaseable: in.IsPurchaseable, IsAssembly: in.IsAssembly, Parameters: values,
+		})
+		p.fail(err)
+		p.badUnit = in.Unit != nil && doc.Unit == nil
+		p.old = lookup(r.stored.parts, p.id)
+		doc.Meta = r.meta(p.object, oldMeta(p.old))
+		p.doc, p.specs = doc, specs
+		partsByID[p.id] = p
+	}
+	for _, p := range r.parts {
+		r.checkPartValues(p, templates)
+	}
+	for _, p := range r.parts {
+		if p.doc.VariantOfID == nil || p.noCat {
+			continue
+		}
+		if t := partsByID[*p.doc.VariantOfID]; t != nil && !t.noCat {
+			p.fail(parts.CheckVariant(p.doc, t.doc), "variantOf")
+		}
+	}
+
+	mi, si := 0, 0
+	for i, in := range state.Parts {
+		part := r.parts[i]
+		for _, m := range in.ManufacturerParts {
+			o := r.mps[mi]
+			mi++
+			company, found := v.hex(o.object, "company", imports.KindCompanies, m.Company, "company")
+			doc, err := sourcing.BuildManufacturerPart(part.id, sourcing.ManufacturerPartCreate{
+				CompanyID: company, MPN: m.MPN, URL: m.URL, Description: m.Description,
+			})
+			o.fail(err)
+			if found {
+				o.fail(sourcing.CheckCompanyRole(companies[doc.CompanyID].doc, "manufacturer"))
+			}
+			o.old = lookup(r.stored.mps, o.id)
+			if o.old != nil && o.old.PartID != part.id {
+				o.invalid("key", domain.FieldInvalid, "the manufacturer part of this key belongs to another part; use a new key")
+			}
+			doc.Meta = r.meta(o.object, oldMeta(o.old))
+			o.doc = doc
+		}
+		for _, s := range in.SupplierParts {
+			o := r.sps[si]
+			si++
+			company, found := v.hex(o.object, "company", imports.KindCompanies, s.Company, "company")
+			var mpid *string
+			if key := s.ManufacturerPart; key != nil {
+				var mp *sourcing.ManufacturerPart
+				id, ok := r.ids[imports.KindMPs][*key]
+				if ok {
+					mp = &sourcing.ManufacturerPart{PartID: r.mpParts[id]}
+				} else {
+					id = bson.NewObjectID()
+					r.names[id] = *key
+				}
+				h := id.Hex()
+				mpid = &h
+				o.fail(sourcing.CheckManufacturerPartOf(mp, part.id))
+			}
+			doc, err := sourcing.BuildSupplierPart(part.id, sourcing.SupplierPartCreate{
+				CompanyID: company, ManufacturerPartID: mpid, SKU: s.SKU, URL: s.URL,
+				PackQuantity: s.PackQuantity, PackUnit: s.PackUnit, Description: s.Description,
+			})
+			o.fail(err)
+			if found {
+				o.fail(sourcing.CheckCompanyRole(companies[doc.CompanyID].doc, "supplier"))
+			}
+			if doc.PackUnit != nil && !part.badUnit {
+				o.fail(sourcing.CheckPackUnitFits(part.doc.Unit, *doc.PackUnit), "packUnit")
+			}
+			o.old = lookup(r.stored.sps, o.id)
+			if o.old != nil && o.old.PartID != part.id {
+				o.invalid("key", domain.FieldInvalid, "the supplier part of this key belongs to another part; use a new key")
+			}
+			doc.Meta = r.meta(o.object, oldMeta(o.old))
+			o.doc = doc
+		}
+	}
+}
+
+// bindingRows is the desired binding rows of category cat: the stored row
+// where the template is already bound.
+func (r *run) bindingRows(cat bson.ObjectID, old []catalog.CategoryParameter, wants []catalog.Binding) []catalog.CategoryParameter {
+	have := make(map[bson.ObjectID]catalog.CategoryParameter, len(old))
+	for _, row := range old {
+		have[row.TemplateID] = row
+	}
+	out := make([]catalog.CategoryParameter, 0, len(wants))
+	for _, w := range wants {
+		row, ok := have[w.TemplateID]
+		if !ok {
+			row = catalog.CategoryParameter{CategoryID: cat, TemplateID: w.TemplateID}
+		}
+		row.Required = w.Required
+		out = append(out, row)
+	}
+	return out
+}
+
+func (r *run) checkPartValues(p *partObj, templates map[bson.ObjectID]*templateObj) {
+	for _, spec := range p.specs {
+		t := templates[spec.TemplateID]
+		if t != nil && !t.badSpec {
+			err := p.doc.SetValue(spec, t.doc.Spec())
+			if err == nil {
+				continue
+			}
+			field := "parameters[" + itoa(spec.Index) + "].value"
+			if code := apierr.From(err).Code; code == apierr.CodeIncompatibleUnit || code == apierr.CodeUnknownUnit {
+				field = "parameters[" + itoa(spec.Index) + "].unit"
+			}
+			p.fail(err, field)
+		}
+		// Keep what was sent, so that the changes show it.
+		p.doc.Parameters = append(p.doc.Parameters, parts.Parameter{TemplateID: spec.TemplateID, Value: spec.Value, Unit: spec.Unit})
+		slices.SortFunc(p.doc.Parameters, func(a, b parts.Parameter) int { return slices.Compare(a.TemplateID[:], b.TemplateID[:]) })
+	}
+}

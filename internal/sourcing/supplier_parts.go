@@ -103,8 +103,6 @@ type SupplierPartPage struct {
 	NextCursor *string            `json:"nextCursor"`
 }
 
-func isSupplier(c *Company) bool { return c.IsSupplier }
-
 func checkPackQuantity(f *domain.FieldErrors, v string) {
 	r, err := units.ParseNumber(v)
 	switch {
@@ -139,29 +137,24 @@ func normalizePackUnit(f *domain.FieldErrors, raw string) (canon *string, unitEr
 	return &c, nil
 }
 
-// checkPackUnitFits requires packUnit to be compatible with the
+// CheckPackUnitFits requires packUnit to be compatible with the
 // part's unit, and a part without a unit allows none (400 incompatible_unit).
-func checkPackUnitFits(part *partRef, packUnit string) error {
-	if part.Unit == nil {
+func CheckPackUnitFits(partUnit *string, packUnit string) error {
+	if partUnit == nil {
 		return apierr.IncompatibleUnit("the part has no unit, so packUnit must be null")
 	}
-	if !units.Compatible(*part.Unit, packUnit) {
-		return apierr.IncompatibleUnit("packUnit " + packUnit + " is not compatible with the unit " + *part.Unit + " of the part")
+	if !units.Compatible(*partUnit, packUnit) {
+		return apierr.IncompatibleUnit("packUnit " + packUnit + " is not compatible with the unit " + *partUnit + " of the part")
 	}
 	return nil
 }
 
-// manufacturerPartFor loads and locks the manufacturer part a supplier part
-// points at; it must exist and belong to the same part (400 field error
-// manufacturerPartId). It may be inactive.
-func (s *Service) manufacturerPartFor(ctx context.Context, id, partID bson.ObjectID) error {
-	mp, ok, err := loadRef[*ManufacturerPart](ctx, s, manufacturerPartKind, id)
-	if err != nil {
-		return err
-	}
+// CheckManufacturerPartOf requires mp (nil when there is none) to be a
+// manufacturer part of the part partID (field error manufacturerPartId).
+func CheckManufacturerPartOf(mp *ManufacturerPart, partID bson.ObjectID) error {
 	var f domain.FieldErrors
 	switch {
-	case !ok:
+	case mp == nil:
 		f.Add("manufacturerPartId", domain.FieldNotFound, "no such manufacturer part")
 	case mp.PartID != partID:
 		f.Add("manufacturerPartId", domain.FieldInvalid, "the manufacturer part belongs to another part")
@@ -169,20 +162,21 @@ func (s *Service) manufacturerPartFor(ctx context.Context, id, partID bson.Objec
 	return f.Err()
 }
 
-// CreateSupplierPart creates a supplier part of the part partID.
-//
-// The part must exist (404). The company must exist and be a supplier, and a
-// manufacturerPartId must name an existing manufacturer part of the same part
-// (400 field errors); all three are locked (store.LockReferenced). packUnit
-// must be null or a known unit (400 unknown_unit) compatible with the part's
-// unit (400 incompatible_unit; a part without unit allows none). An active
-// supplier part of the same company with the same sku (case-insensitive) is
-// 409 duplicate; parts without sku never collide.
-func (s *Service) CreateSupplierPart(ctx context.Context, actor store.Actor, partID string, in SupplierPartCreate) (*SupplierPart, error) {
-	pid, err := parsePartID(partID)
+// manufacturerPartFor loads and locks the manufacturer part a supplier part
+// points at; it must exist and belong to the same part (400 field error
+// manufacturerPartId). It may be inactive.
+func (s *Service) manufacturerPartFor(ctx context.Context, id, partID bson.ObjectID) error {
+	mp, _, err := loadRef[*ManufacturerPart](ctx, s, manufacturerPartKind, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	return CheckManufacturerPartOf(mp, partID)
+}
+
+// BuildSupplierPart validates in and returns the supplier part of the part pid
+// that it describes. It reads and writes nothing. It is returned even with an
+// error, so that a caller can go on checking it.
+func BuildSupplierPart(pid bson.ObjectID, in SupplierPartCreate) (*SupplierPart, error) {
 	var f domain.FieldErrors
 	cid, _ := requiredID(&f, "companyId", in.CompanyID, "company")
 	var mpid *bson.ObjectID
@@ -209,22 +203,41 @@ func (s *Service) CreateSupplierPart(ctx context.Context, actor store.Actor, par
 		packUnit, unitErr = normalizePackUnit(&f, *in.PackUnit)
 	}
 	domain.Description(&f, "description", in.Description, domain.MaxDescriptionLen)
-	if err := f.Err(); err != nil {
-		return nil, err
-	}
-	if unitErr != nil {
-		return nil, unitErr
-	}
 	p := &SupplierPart{
 		PartID: pid, CompanyID: cid, ManufacturerPartID: mpid, SKU: in.SKU, URL: in.URL,
 		PackQuantity: pack, PackUnit: packUnit, Status: store.StatusActive, Description: in.Description,
 	}
+	if err := f.Err(); err != nil {
+		return p, err
+	}
+	return p, unitErr
+}
+
+// CreateSupplierPart creates a supplier part of the part partID.
+//
+// The part must exist (404). The company must exist and be a supplier, and a
+// manufacturerPartId must name an existing manufacturer part of the same part
+// (400 field errors); all three are locked (store.LockReferenced). packUnit
+// must be null or a known unit (400 unknown_unit) compatible with the part's
+// unit (400 incompatible_unit; a part without unit allows none). An active
+// supplier part of the same company with the same sku (case-insensitive) is
+// 409 duplicate; parts without sku never collide.
+func (s *Service) CreateSupplierPart(ctx context.Context, actor store.Actor, partID string, in SupplierPartCreate) (*SupplierPart, error) {
+	pid, err := parsePartID(partID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := BuildSupplierPart(pid, in)
+	if err != nil {
+		return nil, err
+	}
+	cid, mpid, packUnit := p.CompanyID, p.ManufacturerPartID, p.PackUnit
 	err = s.st.WithTransaction(ctx, func(ctx context.Context) error {
 		part, err := s.loadPart(ctx, pid)
 		if err != nil {
 			return err
 		}
-		if err := s.companyFor(ctx, cid, "supplier", isSupplier); err != nil {
+		if err := s.companyFor(ctx, cid, roleSupplier); err != nil {
 			return err
 		}
 		if mpid != nil {
@@ -233,7 +246,7 @@ func (s *Service) CreateSupplierPart(ctx context.Context, actor store.Actor, par
 			}
 		}
 		if packUnit != nil {
-			if err := checkPackUnitFits(part, *packUnit); err != nil {
+			if err := CheckPackUnitFits(part.Unit, *packUnit); err != nil {
 				return err
 			}
 		}
@@ -338,7 +351,7 @@ func (s *Service) UpdateSupplierPart(ctx context.Context, actor store.Actor, id 
 				return nil, err
 			}
 			if p.CompanyID != old.CompanyID {
-				if err := s.companyFor(ctx, p.CompanyID, "supplier", isSupplier); err != nil {
+				if err := s.companyFor(ctx, p.CompanyID, roleSupplier); err != nil {
 					return nil, err
 				}
 			}
@@ -352,7 +365,7 @@ func (s *Service) UpdateSupplierPart(ctx context.Context, actor store.Actor, id 
 				if err != nil {
 					return nil, err
 				}
-				if err := checkPackUnitFits(part, *p.PackUnit); err != nil {
+				if err := CheckPackUnitFits(part.Unit, *p.PackUnit); err != nil {
 					return nil, err
 				}
 			}

@@ -140,31 +140,13 @@ func (s *Service) SetBindings(ctx context.Context, actor store.Actor, id string,
 	if !ok {
 		return nil, apierr.NotFound("category not found")
 	}
-	var f domain.FieldErrors
-	var wants []rowSpec
 	if in.Parameters == nil {
+		var f domain.FieldErrors
 		f.Add("parameters", domain.FieldRequired, "the list of bindings is required (use [] for none)")
-	} else {
-		seen := map[bson.ObjectID]bool{}
-		for i, p := range *in.Parameters {
-			field := fmt.Sprintf("parameters[%d]", i)
-			tid, ok := ParseID(p.TemplateID)
-			switch {
-			case !ok:
-				f.Add(field+".templateId", domain.FieldInvalid, "not a valid template id")
-			case seen[tid]:
-				f.Add(field+".templateId", domain.FieldDuplicate, "template listed more than once")
-			}
-			if p.Required == nil {
-				f.Add(field+".required", domain.FieldRequired, "required must be true or false")
-			}
-			if ok && p.Required != nil {
-				seen[tid] = true
-				wants = append(wants, rowSpec{tid, *p.Required})
-			}
-		}
+		return nil, f.Err()
 	}
-	if err := f.Err(); err != nil {
+	wants, err := CheckBindings(*in.Parameters)
+	if err != nil {
 		return nil, err
 	}
 	updated, err := store.Update(ctx, s.st, categoryKind, actor, oid, version,
@@ -177,9 +159,47 @@ func (s *Service) SetBindings(ctx context.Context, actor store.Actor, id string,
 	return s.bindingsView(ctx, updated)
 }
 
-type rowSpec struct {
-	tmpl     bson.ObjectID
-	required bool
+// Binding is one validated BindingInput.
+type Binding struct {
+	TemplateID bson.ObjectID
+	Required   bool
+}
+
+// CheckBindings validates the entries of a binding list on their own (not
+// that the templates exist). The valid entries are returned even with an
+// error.
+func CheckBindings(in []BindingInput) ([]Binding, error) {
+	var f domain.FieldErrors
+	var out []Binding
+	seen := map[bson.ObjectID]bool{}
+	for i, p := range in {
+		field := fmt.Sprintf("parameters[%d]", i)
+		tid, ok := ParseID(p.TemplateID)
+		switch {
+		case !ok:
+			f.Add(field+".templateId", domain.FieldInvalid, "not a valid template id")
+		case seen[tid]:
+			f.Add(field+".templateId", domain.FieldDuplicate, "template listed more than once")
+		}
+		if p.Required == nil {
+			f.Add(field+".required", domain.FieldRequired, "required must be true or false")
+		}
+		if ok && p.Required != nil {
+			seen[tid] = true
+			out = append(out, Binding{tid, *p.Required})
+		}
+	}
+	return out, f.Err()
+}
+
+// BindingList is the audit value of a category's binding rows (the field
+// "parameters").
+func BindingList(rows []CategoryParameter) []any {
+	return bindingList(func(yield func(bson.ObjectID, bool)) {
+		for _, r := range rows {
+			yield(r.TemplateID, r.Required)
+		}
+	})
 }
 
 // replaceRows makes the own rows of category cat equal to want and returns
@@ -187,11 +207,11 @@ type rowSpec struct {
 // unchanged are left alone; changed ones get their version bumped. Every
 // template that gets a new or changed row is locked (store.LockReferenced) so
 // a concurrent delete of the template conflicts with this write.
-func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.ObjectID, input []BindingInput, want []rowSpec) (store.Extra, error) {
+func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.ObjectID, input []BindingInput, want []Binding) (store.Extra, error) {
 	// Templates must exist (field errors by input position).
 	ids := make([]bson.ObjectID, len(want))
 	for i, w := range want {
-		ids[i] = w.tmpl
+		ids[i] = w.TemplateID
 	}
 	names, err := s.templateNames(ctx, ids)
 	if err != nil {
@@ -223,14 +243,10 @@ func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.O
 		have[existing[i].TemplateID] = &existing[i]
 	}
 
-	before := bindingList(func(yield func(bson.ObjectID, bool)) {
-		for _, r := range existing {
-			yield(r.TemplateID, r.Required)
-		}
-	})
+	before := BindingList(existing)
 	after := bindingList(func(yield func(bson.ObjectID, bool)) {
 		for _, w := range want {
-			yield(w.tmpl, w.required)
+			yield(w.TemplateID, w.Required)
 		}
 	})
 	if reflect.DeepEqual(before, after) {
@@ -240,21 +256,21 @@ func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.O
 	keep := map[bson.ObjectID]bool{}
 	var insert []any
 	for _, w := range want {
-		keep[w.tmpl] = true
-		row, ok := have[w.tmpl]
+		keep[w.TemplateID] = true
+		row, ok := have[w.TemplateID]
 		switch {
 		case !ok:
-			if err := s.st.LockReferenced(ctx, templateKind, w.tmpl); err != nil {
+			if err := s.st.LockReferenced(ctx, templateKind, w.TemplateID); err != nil {
 				return nil, err
 			}
-			r := &CategoryParameter{CategoryID: cat, TemplateID: w.tmpl, Required: w.required}
+			r := &CategoryParameter{CategoryID: cat, TemplateID: w.TemplateID, Required: w.Required}
 			r.Init(actor)
 			insert = append(insert, r)
-		case row.Required != w.required:
-			if err := s.st.LockReferenced(ctx, templateKind, w.tmpl); err != nil {
+		case row.Required != w.Required:
+			if err := s.st.LockReferenced(ctx, templateKind, w.TemplateID); err != nil {
 				return nil, err
 			}
-			row.Required = w.required
+			row.Required = w.Required
 			row.Touch(actor)
 			if _, err := coll.ReplaceOne(ctx, bson.D{{Key: "_id", Value: row.ID}}, row); err != nil {
 				return nil, err

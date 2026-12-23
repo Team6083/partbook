@@ -183,15 +183,23 @@ func (s *Service) checkNameKeys(ctx context.Context, c *Company) error {
 		if err != nil {
 			return err
 		}
-		return apierr.Duplicate("another company already has the name or alias "+fmt.Sprintf("%q", key)).
-			WithDetails("fields", []apierr.FieldError{{Field: field, Code: domain.FieldDuplicate, Message: "conflicts with the name or an alias of an existing company"}}).
-			WithDetails("value", key)
+		return DuplicateCompanyName(field, key)
 	}
 	return nil
 }
 
-// CreateCompany validates and stores a new company with its audit event.
-func (s *Service) CreateCompany(ctx context.Context, actor store.Actor, in CompanyCreate) (*Company, error) {
+// DuplicateCompanyName is the error for the name or alias key, sent in field,
+// that another company already has.
+func DuplicateCompanyName(field, key string) *apierr.Error {
+	return apierr.Duplicate("another company already has the name or alias "+fmt.Sprintf("%q", key)).
+		WithDetails("fields", []apierr.FieldError{{Field: field, Code: domain.FieldDuplicate, Message: "conflicts with the name or an alias of an existing company"}}).
+		WithDetails("value", key)
+}
+
+// BuildCompany validates in and returns the company it describes. It reads and
+// writes nothing. The company is returned even with an error, so that a caller
+// can go on checking it.
+func BuildCompany(in CompanyCreate) (*Company, error) {
 	var f domain.FieldErrors
 	domain.Name(&f, "name", in.Name, MaxCompanyNameLen)
 	if in.Website != nil {
@@ -204,16 +212,22 @@ func (s *Service) CreateCompany(ctx context.Context, actor store.Actor, in Compa
 	if in.DefaultCurrency != nil {
 		checkCurrency(&f, *in.DefaultCurrency)
 	}
-	if err := f.Err(); err != nil {
-		return nil, err
-	}
 	c := &Company{
 		Name: in.Name, Website: in.Website, Description: in.Description,
 		IsManufacturer: in.IsManufacturer, IsSupplier: in.IsSupplier,
 		Aliases: append([]string{}, in.Aliases...), DefaultCurrency: in.DefaultCurrency,
 	}
 	c.syncKeys()
-	err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
+	return c, f.Err()
+}
+
+// CreateCompany validates and stores a new company with its audit event.
+func (s *Service) CreateCompany(ctx context.Context, actor store.Actor, in CompanyCreate) (*Company, error) {
+	c, err := BuildCompany(in)
+	if err != nil {
+		return nil, err
+	}
+	err = s.st.WithTransaction(ctx, func(ctx context.Context) error {
 		c.ID = bson.NewObjectID() // so the check can exclude the company itself
 		if err := s.checkNameKeys(ctx, c); err != nil {
 			return err
