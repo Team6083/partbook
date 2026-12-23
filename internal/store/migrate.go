@@ -32,15 +32,27 @@ func activeOnly() bson.D {
 	return bson.D{{Key: "status", Value: "active"}}
 }
 
+// managedByKey makes (source, key) unique among the documents an external
+// source manages, case-sensitively. Partial, so the others are not covered.
+func managedByKey() mongo.IndexModel {
+	return mongo.IndexModel{
+		Keys: bson.D{{Key: "managedBy.source", Value: 1}, {Key: "managedBy.key", Value: 1}},
+		Options: options.Index().SetName("managedBy_source_key_unique").SetUnique(true).
+			SetPartialFilterExpression(stringOnly("managedBy.source")),
+	}
+}
+
 // indexes returns the indexes of every collection.
 func indexes() map[string][]mongo.IndexModel {
 	return map[string][]mongo.IndexModel{
 		Categories: {
 			uniqueCI("parentId_name_ci_unique", bson.D{{Key: "parentId", Value: 1}, {Key: "name", Value: 1}}),
 			idx("ancestorIds", bson.D{{Key: "ancestorIds", Value: 1}}),
+			managedByKey(),
 		},
 		ParameterTemplates: {
 			uniqueCI("name_ci_unique", bson.D{{Key: "name", Value: 1}}),
+			managedByKey(),
 		},
 		CategoryParameters: {
 			{Keys: bson.D{{Key: "categoryId", Value: 1}, {Key: "templateId", Value: 1}},
@@ -53,6 +65,7 @@ func indexes() map[string][]mongo.IndexModel {
 			idx("variantOfId", bson.D{{Key: "variantOfId", Value: 1}}),
 			idx("parameters.templateId", bson.D{{Key: "parameters.templateId", Value: 1}}),
 			idx("status", bson.D{{Key: "status", Value: 1}}),
+			managedByKey(),
 		},
 		Companies: {
 			uniqueCI("name_ci_unique", bson.D{{Key: "name", Value: 1}}),
@@ -61,6 +74,7 @@ func indexes() map[string][]mongo.IndexModel {
 			// as name_ci_unique. Companies must have nameKeys before it is
 			// created (see backfillCompanies).
 			uniqueCI("nameKeys_ci_unique", bson.D{{Key: "nameKeys", Value: 1}}),
+			managedByKey(),
 		},
 		ManufacturerParts: {
 			// Unique only among active manufacturer parts, so a future part
@@ -69,6 +83,7 @@ func indexes() map[string][]mongo.IndexModel {
 				Options: options.Index().SetName("companyId_mpn_ci_active_unique").SetUnique(true).
 					SetCollation(ciCollation()).SetPartialFilterExpression(activeOnly())},
 			idx("partId", bson.D{{Key: "partId", Value: 1}}),
+			managedByKey(),
 		},
 		SupplierParts: {
 			// Unique only among active supplier parts that have a sku (see the
@@ -80,6 +95,7 @@ func indexes() map[string][]mongo.IndexModel {
 			// In-use checks for companies and manufacturer parts.
 			idx("companyId", bson.D{{Key: "companyId", Value: 1}}),
 			idx("manufacturerPartId", bson.D{{Key: "manufacturerPartId", Value: 1}}),
+			managedByKey(),
 		},
 		AuditEvents: {
 			idx("objectType_objectId_at", bson.D{{Key: "objectType", Value: 1}, {Key: "objectId", Value: 1}, {Key: "at", Value: 1}}),

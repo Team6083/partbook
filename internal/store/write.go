@@ -81,6 +81,17 @@ type Meta struct {
 	UpdatedAt time.Time     `bson:"updatedAt"`
 	CreatedBy Actor         `bson:"createdBy"`
 	UpdatedBy Actor         `bson:"updatedBy"`
+	// ManagedBy is nil (and absent in the database) when partbook manages the
+	// object.
+	ManagedBy *ManagedBy `bson:"managedBy,omitempty"`
+}
+
+// ManagedBy names the external source that owns an object. Such an object is
+// changed at its source, so the writes of this package refuse it.
+type ManagedBy struct {
+	Source string `bson:"source" json:"source"` // name of the source
+	Key    string `bson:"key" json:"key"`       // immutable key of the record
+	Path   string `bson:"path" json:"path"`     // file path within the source
 }
 
 // Common returns the receiver; it makes any struct embedding Meta satisfy Doc.
@@ -115,6 +126,9 @@ type MetaView struct {
 	UpdatedAt string `json:"updatedAt"`
 	CreatedBy Actor  `json:"createdBy"`
 	UpdatedBy Actor  `json:"updatedBy"`
+	// ManagedBy is null when partbook manages the object. It is audited like
+	// an ordinary field, not treated as bookkeeping.
+	ManagedBy *ManagedBy `json:"managedBy"`
 }
 
 // View returns the JSON form of m.
@@ -123,6 +137,7 @@ func (m *Meta) View() MetaView {
 		ID: m.ID.Hex(), Version: m.Version,
 		CreatedAt: FormatTime(m.CreatedAt), UpdatedAt: FormatTime(m.UpdatedAt),
 		CreatedBy: m.CreatedBy, UpdatedBy: m.UpdatedBy,
+		ManagedBy: m.ManagedBy,
 	}
 }
 
@@ -221,6 +236,25 @@ func MapDuplicate(err error, k Kind) error {
 	return e
 }
 
+// guardManaged refuses (409 managed_externally) a write to a document that an
+// external source manages.
+func guardManaged(k Kind, doc Doc) error {
+	if by := doc.Common().ManagedBy; by != nil {
+		return apierr.ManagedExternally(k.Label, by)
+	}
+	return nil
+}
+
+// guardManagedDelete is guardManaged for deletes. An inactive managed document
+// may be deleted: its source has already dropped it. Documents without a
+// status can never be.
+func guardManagedDelete(k Kind, doc Doc) error {
+	if s, ok := doc.(StatusDoc); ok && s.CurrentStatus() == StatusInactive {
+		return nil
+	}
+	return guardManaged(k, doc)
+}
+
 // Insert stores a new document and its create audit event in one
 // transaction (or in the caller's, see the package notes). It fills the
 // common fields of doc: a new _id when zero, version 1, timestamps and actor.
@@ -257,7 +291,8 @@ func Load[T any](ctx context.Context, s *Store, k Kind, id bson.ObjectID) (T, er
 // httpx.IfMatch).
 //
 // In one transaction it loads the document (404 not_found), checks the
-// version (412 version_conflict, details.version = current), calls mutate to
+// version (412 version_conflict, details.version = current), refuses a
+// managed document (409 managed_externally), calls mutate to
 // change it in place, and, when the API representation changed, bumps
 // version, sets updatedAt/updatedBy, replaces the document with filter
 // {_id, version} and writes the audit event. mutate runs with the
@@ -278,6 +313,9 @@ func Update[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.O
 		m := doc.Common()
 		if m.Version != version {
 			return apierr.VersionConflict(m.Version)
+		}
+		if err := guardManaged(k, doc); err != nil {
+			return err
 		}
 		before, err := Snapshot(doc.AuditView())
 		if err != nil {
@@ -353,6 +391,7 @@ type StatusDoc interface {
 // SetStatus is the shared implementation of the deactivate and activate
 // endpoints. In one transaction it loads the document (404),
 // checks the version the caller read (412 version_conflict), refuses a
+// managed document (409 managed_externally) and a
 // change to the status the document already has (409 invalid_transition),
 // sets the status, bumps version and updatedAt/updatedBy, replaces the
 // document with filter {_id, version} and writes the audit event with action
@@ -373,6 +412,9 @@ func SetStatus[T StatusDoc](ctx context.Context, s *Store, k Kind, actor Actor, 
 		m := doc.Common()
 		if m.Version != version {
 			return apierr.VersionConflict(m.Version)
+		}
+		if err := guardManaged(k, doc); err != nil {
+			return err
 		}
 		from := doc.CurrentStatus()
 		if from == to {

@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/team6083/partbook/internal/store"
@@ -277,5 +278,41 @@ func TestMigrateBackfillsCompanies(t *testing.T) {
 	_, err = companies.InsertOne(ctx, bson.D{{Key: "name", Value: "Other"}, {Key: "nameKeys", Value: bson.A{"Other", "old a"}}})
 	if !isDuplicateKey(err) {
 		t.Fatalf("name collision: want duplicate key, got %v", err)
+	}
+}
+
+// (source, key) is unique per collection among managed documents only.
+func TestMigrateManagedByUnique(t *testing.T) {
+	ctx := context.Background()
+	st := testutil.NewStore(t)
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatal(err)
+	}
+	for _, coll := range []string{
+		store.Categories, store.ParameterTemplates, store.Parts,
+		store.Companies, store.ManufacturerParts, store.SupplierParts,
+	} {
+		for i, c := range []struct {
+			by  *store.ManagedBy
+			dup bool
+		}{
+			{by: &store.ManagedBy{Source: "repo", Key: "a"}},
+			{by: &store.ManagedBy{Source: "repo", Key: "a", Path: "other"}, dup: true},
+			{by: &store.ManagedBy{Source: "repo", Key: "A"}},
+			{by: &store.ManagedBy{Source: "other", Key: "a"}},
+			{}, {},
+		} {
+			// Distinct values for the other unique indexes.
+			name := fmt.Sprintf("n%d", i)
+			m := store.Meta{ID: bson.NewObjectID(), ManagedBy: c.by}
+			_, err := st.DB.Collection(coll).InsertOne(ctx, struct {
+				store.Meta `bson:",inline"`
+				Name       string   `bson:"name"`
+				NameKeys   []string `bson:"nameKeys"`
+			}{m, name, []string{name}})
+			if got := mongo.IsDuplicateKeyError(err); got != c.dup || (!c.dup && err != nil) {
+				t.Errorf("%s case %d: %v", coll, i, err)
+			}
+		}
 	}
 }

@@ -34,6 +34,7 @@ const (
 	CodeBlocked            = "blocked_by_dependency"
 	CodeInvalidParent      = "invalid_parent"
 	CodeInvalidVariant     = "invalid_variant"
+	CodeManagedExternally  = "managed_externally"
 	internalPublicMessage  = "internal server error"
 	defaultUpstreamMessage = "upstream service unavailable"
 )
@@ -173,6 +174,14 @@ func InvalidParent(message string) *Error {
 }
 func InvalidVariant(message string) *Error {
 	return New(http.StatusConflict, CodeInvalidVariant, message)
+}
+
+// ManagedExternally is a 409: an external source manages the object named
+// label, so it is changed there. managedBy ({source, key, path}) goes into
+// details.managedBy.
+func ManagedExternally(label string, managedBy any) *Error {
+	message := "the " + label + " is managed by an external source and must be changed at its source"
+	return New(http.StatusConflict, CodeManagedExternally, message).WithDetails("managedBy", managedBy)
 }
 
 // Blocker is one type of object that keeps a delete or modification from

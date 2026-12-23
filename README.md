@@ -230,6 +230,12 @@ and no roles there, and 403 `missing_role` everywhere else.
 - **Deactivate, do not delete.** Parts, manufacturer parts and supplier parts
   are deactivated (they stay readable; lists show only active ones by
   default). Deletes are admin-only.
+- **Ownership.** Each object is managed by partbook or by one external source;
+  `managedBy` (`{source, key, path}`, null for partbook) says which. A managed
+  object is changed at its source: the API refuses to modify, deactivate or
+  activate it with 409 `managed_externally`, and to delete it unless it is an
+  inactive part, manufacturer part or supplier part. Data managed by partbook
+  may reference managed data.
 - **Blocked by dependencies.** A delete is refused with 409
   `blocked_by_dependency` while something still refers to the object, and so is
   a change that would break objects depending on it (removing a company's
