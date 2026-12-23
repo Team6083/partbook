@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/team6083/partbook/internal/apierr"
+	"github.com/team6083/partbook/internal/domain"
 )
 
 // Report is the response of POST /imports.
@@ -99,8 +100,8 @@ type ItemReport struct {
 }
 
 // ItemError is one problem of an item. Code is an API error code
-// (invalid_request, duplicate, in_use, ...); Field names the JSON field of the
-// item when there is one.
+// (invalid_request, duplicate, blocked_by_dependency, ...); Field names the
+// JSON field of the item when there is one.
 type ItemError struct {
 	Code    string         `json:"code"`
 	Message string         `json:"message"`
@@ -193,6 +194,12 @@ func (it *item) addErr(code, field, msg string) {
 }
 
 func (it *item) invalid(field, msg string) { it.addErr(apierr.CodeInvalidRequest, field, msg) }
+
+// outOfRange is invalid for a number outside its allowed range.
+func (it *item) outOfRange(field, msg string) {
+	it.invalid(field, msg)
+	it.errs[len(it.errs)-1].Details = map[string]any{"fieldCode": domain.FieldOutOfRange}
+}
 
 func (it *item) addAPI(e *apierr.Error, mapField func(string) string) {
 	if mapField == nil {

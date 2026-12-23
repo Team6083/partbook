@@ -105,15 +105,15 @@ func TestPartCreateDefaultsGetPatchAndAudit(t *testing.T) {
 	if len(evs) != 2 || evs[0].Action != "create" || evs[1].Action != "update" || evs[0].Actor.ID != "sub-bob" {
 		t.Fatalf("events: %+v", evs)
 	}
-	if c := evs[0].Changes["name"]; c.Before != nil || c.After != "Cable" {
+	if c := byField(evs[0].Changes)["name"]; c.From != nil || c.To != "Cable" {
 		t.Errorf("create name change: %+v", c)
 	}
-	if _, has := evs[0].Changes["effectiveParameters"]; has {
+	if _, has := byField(evs[0].Changes)["effectiveParameters"]; has {
 		t.Error("computed fields must not be audited")
 	}
-	wantChanges := map[string]store.Change{
-		"name": {Before: "Cable", After: "Cable 2"}, "description": {Before: "d", After: ""},
-		"unit": {Before: "in", After: nil}, "isVirtual": {Before: true, After: false},
+	wantChanges := store.Changes{
+		{Field: "description", From: "d", To: ""}, {Field: "isVirtual", From: true, To: false},
+		{Field: "name", From: "Cable", To: "Cable 2"}, {Field: "unit", From: "in"},
 	}
 	if !reflect.DeepEqual(evs[1].Changes, wantChanges) {
 		t.Errorf("update changes: %+v", evs[1].Changes)
@@ -288,29 +288,12 @@ func TestPartParameterValues(t *testing.T) {
 	if len(evs) != 2 {
 		t.Fatalf("events: %+v", evs)
 	}
-	ch, ok := evs[1].Changes["parameters"]
-	if !ok || len(evs[1].Changes) != 1 {
-		t.Fatalf("changes: %+v", evs[1].Changes)
-	}
-	before, after := ch.Before.([]any), ch.After.([]any)
-	if len(before) != 3 || len(after) != 3 {
-		t.Fatalf("before/after: %v / %v", before, after)
-	}
-	var sawOld, sawNew bool
-	for i := range before {
-		if before[i].(obj)["value"] == "1/2" && before[i].(obj)["unit"] == "in" {
-			sawOld = true
-		}
-		if after[i].(obj)["value"] == "13" && after[i].(obj)["unit"] == "mm" {
-			sawNew = true
-		}
-		if i > 0 && (before[i-1].(obj)["templateId"].(string) >= before[i].(obj)["templateId"].(string) ||
-			after[i-1].(obj)["templateId"].(string) >= after[i].(obj)["templateId"].(string)) {
-			t.Errorf("arrays not sorted by templateId")
-		}
-	}
-	if !sawOld || !sawNew {
-		t.Errorf("audit values: %v / %v", before, after)
+	// Only the leaves of the one changed value are listed.
+	ch := evs[1].Changes
+	if len(ch) != 2 || !strings.HasSuffix(ch[0].Field, "].unit") || !strings.HasSuffix(ch[1].Field, "].value") ||
+		strings.TrimSuffix(ch[0].Field, "unit") != strings.TrimSuffix(ch[1].Field, "value") ||
+		ch[0].From != "in" || ch[0].To != "mm" || ch[1].From != "1/2" || ch[1].To != "13" {
+		t.Fatalf("changes: %+v", ch)
 	}
 	// Same value again: nothing written.
 	same := e.ok(200, "PUT", paramPath(p, length), obj{"version": ver(p), "value": "13", "unit": "mm"})
@@ -352,8 +335,14 @@ func TestPartParameterValues(t *testing.T) {
 		t.Errorf("after DELETE: %v", del)
 	}
 	evs = e.audit(bson.D{{Key: "objectType", Value: "part"}, {Key: "objectId", Value: p["id"]}, {Key: "action", Value: "update"}})
-	if last := evs[len(evs)-1]; len(last.Changes) != 1 || last.Changes["parameters"].After == nil {
+	last := evs[len(evs)-1]
+	if len(last.Changes) == 0 {
 		t.Errorf("delete audit: %+v", last.Changes)
+	}
+	for _, c := range last.Changes {
+		if !strings.HasPrefix(c.Field, "parameters[") {
+			t.Errorf("delete audit: %+v", last.Changes)
+		}
 	}
 }
 
@@ -475,8 +464,8 @@ func TestPartUnitChangeAndSupplierParts(t *testing.T) {
 	p = patchOK(t, e, p, obj{"unit": "cm"})
 	// Incompatible: kg, null.
 	for _, u := range []any{"kg", nil} {
-		d := e.expectErr("PATCH", partPath(p), obj{"version": ver(p), "unit": u}, 409, "in_use")
-		if d["affectedSupplierParts"] != float64(2) {
+		d := e.expectErr("PATCH", partPath(p), obj{"version": ver(p), "unit": u}, 409, "blocked_by_dependency")
+		if blockerCounts(t, d)["supplier_part"] != 2 {
 			t.Errorf("unit %v: details %v", u, d)
 		}
 	}

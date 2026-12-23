@@ -239,7 +239,7 @@ func (s *Service) GetCompany(ctx context.Context, id string) (*Company, error) {
 //
 // Removing a role (isManufacturer or isSupplier set to false) while the
 // company still has manufacturer or supplier parts, active or inactive, is
-// 409 in_use with details.affectedManufacturerParts / affectedSupplierParts.
+// 409 blocked_by_dependency.
 // The write replaces the company document, so it conflicts with a concurrent
 // part creation that locked the company (store.LockReferenced) and one of the
 // two sees the other's result.
@@ -277,7 +277,7 @@ func (s *Service) UpdateCompany(ctx context.Context, actor store.Actor, id strin
 		return nil, err
 	}
 	return store.Update(ctx, s.st, companyKind, actor, oid, version,
-		func(ctx context.Context, c *Company) (map[string]store.Change, error) {
+		func(ctx context.Context, c *Company) (store.Extra, error) {
 			old := *c
 			if in.Name.HasValue() {
 				c.Name = in.Name.Value
@@ -318,34 +318,15 @@ func (s *Service) UpdateCompany(ctx context.Context, actor store.Actor, id strin
 
 // checkRoleRemoval refuses to drop a role the company still has parts for.
 func (s *Service) checkRoleRemoval(ctx context.Context, old, c *Company) error {
-	var e *apierr.Error
-	count := func(coll, detail, what string) error {
-		n, err := s.st.DB.Collection(coll).CountDocuments(ctx, bson.D{{Key: "companyId", Value: c.ID}})
-		if err != nil {
-			return err
-		}
-		if n > 0 {
-			if e == nil {
-				e = apierr.InUse("the company still has " + what + "; they must be deleted first")
-			}
-			e = e.WithDetails(detail, int(n))
-		}
-		return nil
-	}
+	byCompany := bson.D{{Key: "companyId", Value: c.ID}}
+	var deps []store.Dependency
 	if old.IsManufacturer && !c.IsManufacturer {
-		if err := count(store.ManufacturerParts, "affectedManufacturerParts", "manufacturer parts"); err != nil {
-			return err
-		}
+		deps = append(deps, store.Dependency{ObjectType: store.TypeManufacturerPart, Filter: byCompany})
 	}
 	if old.IsSupplier && !c.IsSupplier {
-		if err := count(store.SupplierParts, "affectedSupplierParts", "supplier parts"); err != nil {
-			return err
-		}
+		deps = append(deps, store.Dependency{ObjectType: store.TypeSupplierPart, Filter: byCompany})
 	}
-	if e != nil {
-		return e
-	}
-	return nil
+	return s.st.CheckDependencies(ctx, "the company still has parts of the role being removed; they must be deleted first", deps...)
 }
 
 // ListCompanies implements GET /companies: filters q (case-insensitive
@@ -398,28 +379,18 @@ func (s *Service) ListCompanies(ctx context.Context, v url.Values) (*CompanyPage
 
 // DeleteCompany deletes the company id read at version (admin)
 // with store.Delete. A company that still has manufacturer parts or supplier
-// parts, active or inactive, is 409 in_use with details.manufacturerPartCount
-// and details.supplierPartCount.
+// parts, active or inactive, is 409 blocked_by_dependency.
 func (s *Service) DeleteCompany(ctx context.Context, actor store.Actor, id string, version int) error {
 	oid, ok := ParseID(id)
 	if !ok {
 		return apierr.NotFound("company not found")
 	}
 	return store.Delete(ctx, s.st, companyKind, actor, oid, version, store.DeleteHooks[*Company]{
-		InUse: func(ctx context.Context, c *Company) error {
-			mps, err := s.st.DB.Collection(store.ManufacturerParts).CountDocuments(ctx, bson.D{{Key: "companyId", Value: c.ID}})
-			if err != nil {
-				return err
-			}
-			sps, err := s.st.DB.Collection(store.SupplierParts).CountDocuments(ctx, bson.D{{Key: "companyId", Value: c.ID}})
-			if err != nil {
-				return err
-			}
-			if mps == 0 && sps == 0 {
-				return nil
-			}
-			return apierr.InUse("the company still has manufacturer parts or supplier parts").
-				WithDetails("manufacturerPartCount", mps).WithDetails("supplierPartCount", sps)
+		Blocked: func(ctx context.Context, c *Company) error {
+			byCompany := bson.D{{Key: "companyId", Value: c.ID}}
+			return s.st.CheckDependencies(ctx, "the company still has manufacturer parts or supplier parts",
+				store.Dependency{ObjectType: store.TypeManufacturerPart, Filter: byCompany},
+				store.Dependency{ObjectType: store.TypeSupplierPart, Filter: byCompany})
 		},
 	})
 }

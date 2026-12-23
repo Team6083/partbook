@@ -27,7 +27,7 @@ type Deps struct {
 // in api/openapi.yaml; TestRoutesMatchOpenAPI enforces both directions.
 func Routes(d Deps) []Route {
 	routes := []Route{
-		{Method: http.MethodGet, Path: "/me", Access: auth.User, Handler: getMe},
+		{Method: http.MethodGet, Path: "/me", Access: auth.Authenticated, Handler: getMe},
 		{Method: http.MethodGet, Path: "/units", Access: auth.User, Handler: listUnits},
 	}
 	routes = append(routes, (&catalogHandlers{svc: d.Catalog}).routes()...)
@@ -56,6 +56,5 @@ func NewHandler(a *auth.Authenticator, d Deps, o Options) http.Handler {
 		httpx.Instrument(httpx.InstrumentOptions{Logger: o.Logger, Observe: o.Observe}),
 		httpx.Recover(),
 		httpx.CORS(o.CORSOrigins),
-		httpx.MaxBody(httpx.MaxBodyBytes),
 	)
 }

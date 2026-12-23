@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/httpx"
+	"github.com/team6083/partbook/internal/optional"
 	"github.com/team6083/partbook/internal/requestid"
 )
 
@@ -181,7 +183,7 @@ func TestCORS(t *testing.T) {
 	req.Header.Set("Origin", "https://app.example.com")
 	h.ServeHTTP(rec, req)
 	if rec.Header().Get("Access-Control-Allow-Origin") != "https://app.example.com" ||
-		rec.Header().Get("Access-Control-Expose-Headers") != "X-App-Version, X-App-Commit, X-Request-ID, ETag" ||
+		rec.Header().Get("Access-Control-Expose-Headers") != "X-App-Version, X-App-Commit, X-Request-ID, ETag, Location" ||
 		rec.Header().Get("Access-Control-Allow-Credentials") != "" {
 		t.Errorf("%v", rec.Header())
 	}
@@ -258,5 +260,59 @@ func TestAccessLog(t *testing.T) {
 	}
 	if len(observed) != 3 || observed[0].Route != "GET /things/{id}" || observed[2].Route != "unmatched" || observed[2].Status != 404 {
 		t.Errorf("observations: %+v", observed)
+	}
+}
+
+type unknownEmbedded struct {
+	Name   string        `json:"name"`
+	Hidden []unknownLeaf `json:"items"`
+}
+
+type unknownLeaf struct {
+	Old int `json:"old"`
+}
+
+type unknownTarget struct {
+	unknownEmbedded
+	Items []*struct {
+		Value string `json:"value"`
+	} `json:"items"` // shadows unknownEmbedded.Hidden
+	Opaque optional.Optional[unknownLeaf] `json:"opaque"`
+	Ptr    *unknownLeaf                   `json:"ptr"`
+	ByKey  map[string]unknownLeaf         `json:"byKey"`
+}
+
+func TestDecodeJSONUnknownFieldPaths(t *testing.T) {
+	tests := []struct {
+		body string
+		want []string
+	}{
+		{`{"x":1}`, []string{"x"}},
+		{`{"NAME":"n","Items":[{"VALUE":"v"}]}`, nil}, // case-insensitive, like encoding/json
+		{`{"z":1,"items":[{"value":"a"},{"old":1,"b":2}],"ptr":{"old":1,"new":2},"a":3}`,
+			[]string{"z", "items[1].old", "items[1].b", "ptr.new", "a"}},
+		{`{"byKey":{"k":{"q":1}},"opaque":{"old":1,"whatever":2},"x":null}`, []string{"byKey.k.q", "x"}},
+		{`{"unknownEmbedded":{}}`, []string{"unknownEmbedded"}},
+	}
+	for _, tt := range tests {
+		var v unknownTarget
+		err := httpx.DecodeJSON(httptest.NewRequest("POST", "/", strings.NewReader(tt.body)), &v)
+		if tt.want == nil {
+			if err != nil {
+				t.Errorf("%s: %v", tt.body, err)
+			}
+			continue
+		}
+		fields, _ := apierr.From(err).Details["fields"].([]apierr.FieldError)
+		var got []string
+		for _, f := range fields {
+			got = append(got, f.Field)
+			if f.Code != "unknown_field" {
+				t.Errorf("%s: code %s", tt.body, f.Code)
+			}
+		}
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: fields %v, want %v", tt.body, got, tt.want)
+		}
 	}
 }

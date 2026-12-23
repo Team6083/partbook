@@ -112,6 +112,7 @@ type accessClaims struct {
 	Typ               string `json:"typ"`
 	Name              string `json:"name"`
 	PreferredUsername string `json:"preferred_username"`
+	Email             string `json:"email"`
 	RealmAccess       struct {
 		Roles []string `json:"roles"`
 	} `json:"realm_access"`
@@ -149,7 +150,7 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (*Principal, err
 		return nil, fmt.Errorf("%w: token type %q is not Bearer", ErrInvalidToken, claims.Typ)
 	}
 
-	p := &Principal{Sub: claims.Subject, Name: claims.Name}
+	p := &Principal{Sub: claims.Subject, Name: claims.Name, Email: claims.Email}
 	if p.Name == "" {
 		p.Name = claims.PreferredUsername
 	}

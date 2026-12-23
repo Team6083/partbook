@@ -10,6 +10,8 @@ import (
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/catalog"
+	"github.com/team6083/partbook/internal/domain"
+	"github.com/team6083/partbook/internal/httpx"
 	"github.com/team6083/partbook/internal/parts"
 	"github.com/team6083/partbook/internal/sourcing"
 )
@@ -194,8 +196,8 @@ func parseItem(kind string, index int, raw json.RawMessage) (it *item, probeRef 
 		p = spec.update()
 	}
 	it.payload = p
-	if e := decodeStrict(raw, p); e != nil {
-		it.errs = append(it.errs, *e)
+	if errs := decodeStrict(raw, p); errs != nil {
+		it.errs = append(it.errs, errs...)
 		it.failed = true
 		if it.isUpdate {
 			// Keep the id in the report and the version for the version check.
@@ -208,9 +210,12 @@ func parseItem(kind string, index int, raw json.RawMessage) (it *item, probeRef 
 				it.addErr(apierr.CodeIfMatchRequired, "version", "version is required on update items")
 			default:
 				var v int
-				if json.Unmarshal(raw, &v) != nil || v < 1 {
+				switch {
+				case json.Unmarshal(raw, &v) != nil:
 					it.invalid("version", "must be an integer >= 1")
-				} else {
+				case v < 1:
+					it.outOfRange("version", "must be an integer >= 1")
+				default:
 					it.version = v
 				}
 			}
@@ -231,7 +236,7 @@ func parseItem(kind string, index int, raw json.RawMessage) (it *item, probeRef 
 		case h.version == nil:
 			it.addErr(apierr.CodeIfMatchRequired, "version", "version is required on update items")
 		case *h.version < 1:
-			it.invalid("version", "must be an integer >= 1")
+			it.outOfRange("version", "must be an integer >= 1")
 		default:
 			it.version = *h.version
 		}
@@ -242,28 +247,29 @@ func parseItem(kind string, index int, raw json.RawMessage) (it *item, probeRef 
 }
 
 // decodeStrict decodes raw into v and rejects unknown fields, reporting the
-// problem as an item error.
-func decodeStrict(raw json.RawMessage, v any) *ItemError {
+// problems as item errors: one per unknown field.
+func decodeStrict(raw json.RawMessage, v any) []ItemError {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(v)
 	if err == nil {
 		return nil
 	}
-	const code = "invalid_request"
+	const code = apierr.CodeInvalidRequest
 	var te *json.UnmarshalTypeError
 	if errors.As(err, &te) {
 		field := jsonPath(te.Field)
-		return &ItemError{Code: code, Field: field, Message: fmt.Sprintf("must be %s", typeName(te.Type.String()))}
+		return []ItemError{{Code: code, Field: field, Message: fmt.Sprintf("must be %s", typeName(te.Type.String()))}}
 	}
-	if rest, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
-		name, uerr := strconv.Unquote(rest)
-		if uerr != nil {
-			name = rest
+	if paths, ok := httpx.UnknownFields(err, raw, v); ok {
+		out := make([]ItemError, len(paths))
+		for i, p := range paths {
+			out[i] = ItemError{Code: code, Field: p, Message: "unknown field " + strconv.Quote(p) + " for this kind of item",
+				Details: map[string]any{"fieldCode": domain.FieldUnknown}}
 		}
-		return &ItemError{Code: code, Field: name, Message: "unknown field " + strconv.Quote(name) + " for this kind of item"}
+		return out
 	}
-	return &ItemError{Code: code, Message: "malformed item: " + err.Error()}
+	return []ItemError{{Code: code, Message: "malformed item: " + err.Error()}}
 }
 
 func typeName(goType string) string {

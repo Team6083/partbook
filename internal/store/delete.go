@@ -11,28 +11,29 @@ import (
 // DeleteHooks are the entity specific parts of Delete. Both run inside the
 // delete transaction with its ctx; either may be nil.
 type DeleteHooks[T Doc] struct {
-	// InUse refuses the delete (409 in_use) when something still references
-	// doc. It runs first, so nothing has been changed when it refuses.
-	InUse func(ctx context.Context, doc T) error
+	// Blocked refuses the delete (409 blocked_by_dependency, see
+	// CheckDependencies) when something still references doc. It runs first,
+	// so nothing has been changed when it refuses.
+	Blocked func(ctx context.Context, doc T) error
 	// Cascade deletes the documents that go with doc (use DeleteCascade so
-	// each gets its own audit event) and may return extra audit changes for
+	// each gets its own audit event) and may return extra audited fields for
 	// doc's own event that are not part of its view (such as binding rows).
-	Cascade func(ctx context.Context, doc T) (extra map[string]Change, err error)
+	Cascade func(ctx context.Context, doc T) (extra Extra, err error)
 }
 
 // Delete is the shared implementation of the admin deletes. In one
 // transaction it loads the document (404 not_found), checks the version the
 // caller read (412 version_conflict, details.version = current), runs
-// h.InUse and h.Cascade, deletes the document with filter {_id, version} and
+// h.Blocked and h.Cascade, deletes the document with filter {_id, version} and
 // writes the audit event: action "delete" (a WithAudit override still
-// applies), changes = every field of the API view as {before: value, after:
-// null} plus the extra changes of h.Cascade.
+// applies), changes = every leaf of the API view and of the extra fields of
+// h.Cascade, with to null.
 //
 // Concurrency: the delete is a write to the document, and every write that
 // creates a reference to it calls LockReferenced on it, so a delete racing
 // with a new reference conflicts; one of the two then sees the other's
 // committed result (the new reference is refused as 404/field error, or the
-// delete finds it and answers 409 in_use).
+// delete finds it and answers 409 blocked_by_dependency).
 func Delete[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.ObjectID, version int, h DeleteHooks[T]) error {
 	return s.WithTransaction(ctx, func(ctx context.Context) error {
 		doc, err := Load[T](ctx, s, k, id)
@@ -42,24 +43,25 @@ func Delete[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.O
 		if cur := doc.Common().Version; cur != version {
 			return apierr.VersionConflict(cur)
 		}
-		if h.InUse != nil {
-			if err := h.InUse(ctx, doc); err != nil {
+		if h.Blocked != nil {
+			if err := h.Blocked(ctx, doc); err != nil {
 				return err
 			}
 		}
-		var extra map[string]Change
+		var extra Extra
 		if h.Cascade != nil {
 			if extra, err = h.Cascade(ctx, doc); err != nil {
 				return err
 			}
 		}
-		changes, err := Diff(doc.AuditView(), nil)
+		before, err := Snapshot(doc.AuditView())
 		if err != nil {
 			return err
 		}
-		for f, c := range extra {
-			changes[f] = c
+		for f, t := range extra {
+			before[f] = t.Before
 		}
+		changes := DiffSnapshots(before, nil)
 		if err := deleteVersioned[T](ctx, s, k, id, version); err != nil {
 			return err
 		}

@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/team6083/partbook/internal/apierr"
+	"github.com/team6083/partbook/internal/domain"
 )
 
 const (
@@ -21,7 +22,8 @@ const (
 
 // ParseLimit reads the "limit" query parameter. Absent or empty gives
 // DefaultLimit (clamped to max); values above max are clamped to max;
-// non-numeric or < 1 values are a 400 invalid_request.
+// non-numeric or < 1 values are a 400 invalid_request (field code invalid and
+// out_of_range respectively).
 func ParseLimit(q url.Values, max int) (int, error) {
 	raw := q.Get("limit")
 	if raw == "" {
@@ -29,8 +31,12 @@ func ParseLimit(q url.Values, max int) (int, error) {
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 1 {
+		code := domain.FieldInvalid
+		if err == nil {
+			code = domain.FieldOutOfRange
+		}
 		return 0, apierr.InvalidRequest("invalid limit", apierr.FieldError{
-			Field: "limit", Code: "invalid", Message: "must be an integer >= 1",
+			Field: "limit", Code: code, Message: "must be an integer >= 1",
 		})
 	}
 	return min(n, max), nil

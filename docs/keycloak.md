@@ -40,6 +40,10 @@ Add to ID token and introspection are not needed. The roles are read from the
 standard `realm_access.roles` and `resource_access.<client>.roles` claims of
 the access token; the default `roles` client scope provides them.
 
+`GET /me` reports the `email` claim of the access token, which the built-in
+`email` client scope provides. It is a default scope of new clients; without it
+`email` is null. Nothing else depends on it.
+
 ## Roles
 
 Define the roles either as realm roles or as client roles of `partbook-api`
@@ -53,6 +57,9 @@ match is enough:
 | `MAINTAINER_ROLES` | May create, change, deactivate and import data, and read the audit log. |
 | `ADMIN_ROLES` | Maintainer rights plus delete. |
 | `ALLOWED_ROLES` | Optional. Who may use the service at all (read access); unset allows every authenticated caller. Maintainers and admins always pass. |
+
+A caller who fails `ALLOWED_ROLES` gets 403 `missing_role` from every endpoint
+but `GET /me`, which answers with `allowed: false` so a frontend can tell them.
 
 Example with client roles (role names are placeholders):
 

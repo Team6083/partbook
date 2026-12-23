@@ -99,8 +99,8 @@ func Recover() Middleware {
 	}
 }
 
-// MaxBodyBytes is the request body cap for every endpoint.
-const MaxBodyBytes = 10 << 20
+// MaxBodyBytes is the default request body cap; a route may declare its own.
+const MaxBodyBytes = 1 << 20
 
 // MaxBody rejects bodies larger than limit with 413 payload_too_large. A
 // declared Content-Length over the limit is rejected up front; chunked or
@@ -110,7 +110,7 @@ func MaxBody(limit int64) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.ContentLength > limit {
-				apierr.Write(w, r, apierr.PayloadTooLarge("request body exceeds "+strconv.FormatInt(limit>>20, 10)+" MB"))
+				apierr.Write(w, r, apierr.PayloadTooLarge("request body exceeds "+strconv.FormatInt(limit>>20, 10)+" MiB"))
 				return
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -140,7 +140,7 @@ func CORS(origins []string) Middleware {
 			h := w.Header()
 			h.Add("Vary", "Origin")
 			h.Set("Access-Control-Allow-Origin", origin)
-			h.Set("Access-Control-Expose-Headers", "X-App-Version, X-App-Commit, X-Request-ID, ETag")
+			h.Set("Access-Control-Expose-Headers", "X-App-Version, X-App-Commit, X-Request-ID, ETag, Location")
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				h.Add("Vary", "Access-Control-Request-Method")
 				h.Add("Vary", "Access-Control-Request-Headers")

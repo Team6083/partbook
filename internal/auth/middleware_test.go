@@ -68,6 +68,8 @@ func TestProtect(t *testing.T) {
 		{"lowercase scheme ok", rc, User, "bearer user", 200, ""},
 
 		{"missing_role", rc, User, "Bearer nobody", 403, "missing_role"},
+		{"authenticated route needs no allowed role", rc, Authenticated, "Bearer nobody", 200, ""},
+		{"authenticated route needs a token", rc, Authenticated, "", 401, "unauthenticated"},
 		{"client role does not match realm entry", rc, User, "Bearer wrongscope", 403, "missing_role"},
 		{"realm allowed role", rc, User, "Bearer user", 200, ""},
 		{"client allowed role", rc, User, "Bearer clientuser", 200, ""},

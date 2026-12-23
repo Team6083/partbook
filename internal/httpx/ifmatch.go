@@ -9,9 +9,9 @@ import (
 )
 
 // NoMatchVersion is returned by IfMatch for a well-formed If-Match that can
-// never match an object (weak tags, several strong tags, a tag that is not a
-// version). Object versions start at 1, so the service answers
-// 412 version_conflict with the current version in details.
+// never match an object (a weak tag, a tag that is not a version). Object
+// versions start at 1, so the service answers 412 version_conflict with the
+// current version in details.
 const NoMatchVersion = 0
 
 // ETag formats an object version as a strong entity-tag, e.g. "12".
@@ -25,14 +25,12 @@ func SetETag(w http.ResponseWriter, version int) { w.Header().Set("ETag", ETag(v
 //
 //   - absent or empty: 428 if_match_required.
 //   - "*": 428 if_match_required; a specific ETag is required.
-//   - the value is a comma-separated list of entity-tags; anything that is
-//     not a list of `"opaque"` or `W/"opaque"` tags (an unquoted 12, a
-//     stray character, "*" mixed with tags) is 400 invalid_request with a
-//     field error on If-Match.
-//   - strong comparison: weak tags never match. Exactly one strong tag
-//     whose opaque value is a positive integer is the version. Any other
-//     well-formed list (only weak tags, several strong tags, a strong tag
-//     that is not a positive integer) yields NoMatchVersion, so the request
+//   - exactly one entity-tag, `"opaque"` or `W/"opaque"`, is accepted. A list
+//     of several tags, on one or more header lines, and anything that is not
+//     an entity-tag (an unquoted 12, a stray character, "*" mixed with tags)
+//     is 400 invalid_request with a field error on If-Match.
+//   - strong comparison: a weak tag never matches. A weak tag, or a strong one
+//     that is not a positive integer, yields NoMatchVersion, so the request
 //     fails as 412 version_conflict.
 func IfMatch(r *http.Request) (int, error) {
 	raw := strings.TrimSpace(strings.Join(r.Header.Values("If-Match"), ","))
@@ -42,26 +40,20 @@ func IfMatch(r *http.Request) (int, error) {
 	if raw == "*" {
 		return 0, apierr.IfMatchRequired("If-Match: * is not accepted; send the specific ETag of the object")
 	}
-	var strong []string
-	for _, part := range strings.Split(raw, ",") {
-		tag := strings.TrimSpace(part)
-		weak := strings.HasPrefix(tag, "W/")
-		if weak {
-			tag = tag[2:]
-		}
-		if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' || !validOpaque(tag[1:len(tag)-1]) {
-			return 0, apierr.InvalidRequest("If-Match must be a list of quoted entity-tags",
-				apierr.FieldError{Field: "If-Match", Code: "invalid", Message: `must be quoted entity-tags such as "12"`})
-		}
-		if !weak {
-			strong = append(strong, tag[1:len(tag)-1])
-		}
+	weak := strings.HasPrefix(raw, "W/")
+	tag := strings.TrimPrefix(raw, "W/")
+	// The opaque value cannot contain a quote (it may contain a comma), so a
+	// list of tags fails here too.
+	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' || !validOpaque(tag[1:len(tag)-1]) {
+		return 0, apierr.InvalidRequest("If-Match must be a single quoted entity-tag",
+			apierr.FieldError{Field: "If-Match", Code: "invalid", Message: `must be one quoted entity-tag such as "12"`})
 	}
-	if len(strong) != 1 {
+	if weak {
 		return NoMatchVersion, nil
 	}
-	n, err := strconv.Atoi(strong[0])
-	if err != nil || n < 1 || strconv.Itoa(n) != strong[0] {
+	opaque := tag[1 : len(tag)-1]
+	n, err := strconv.Atoi(opaque)
+	if err != nil || n < 1 || strconv.Itoa(n) != opaque {
 		return NoMatchVersion, nil
 	}
 	return n, nil

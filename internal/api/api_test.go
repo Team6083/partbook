@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func parse(t *testing.T, s string) roles.List {
 func newHandler(t *testing.T) http.Handler {
 	t.Helper()
 	v := fakeVerifier{
-		"alice": {Sub: "sub-alice", Name: "Alice", Roles: roles.Held{Realm: []string{"staff"}}},
+		"alice": {Sub: "sub-alice", Name: "Alice", Email: "alice@example.com", Roles: roles.Held{Realm: []string{"staff"}}},
 		"bob":   {Sub: "sub-bob", Name: "Bob", Roles: roles.Held{Realm: []string{"staff", "maint"}}},
 		"carol": {Sub: "sub-carol", Name: "Carol", Roles: roles.Held{Realm: []string{"admin"}}},
 		"dave":  {Sub: "sub-dave", Name: "Dave", Roles: roles.Held{Realm: []string{"stranger"}}},
@@ -118,12 +119,16 @@ func TestMe(t *testing.T) {
 		wantCode    string
 		wantBody    map[string]any
 	}{
-		{"plain user", "alice", 200, "", map[string]any{"sub": "sub-alice", "name": "Alice", "isMaintainer": false, "isAdmin": false}},
-		{"maintainer", "bob", 200, "", map[string]any{"sub": "sub-bob", "name": "Bob", "isMaintainer": true, "isAdmin": false}},
-		{"admin is also maintainer", "carol", 200, "", map[string]any{"sub": "sub-carol", "name": "Carol", "isMaintainer": true, "isAdmin": true}},
+		{"plain user", "alice", 200, "", map[string]any{"sub": "sub-alice", "name": "Alice", "email": "alice@example.com",
+			"roles": []any{"user"}, "allowed": true, "isMaintainer": false, "isAdmin": false}},
+		{"maintainer", "bob", 200, "", map[string]any{"sub": "sub-bob", "name": "Bob", "email": nil,
+			"roles": []any{"user", "maintainer"}, "allowed": true, "isMaintainer": true, "isAdmin": false}},
+		{"admin is also maintainer", "carol", 200, "", map[string]any{"sub": "sub-carol", "name": "Carol",
+			"roles": []any{"user", "maintainer", "admin"}, "allowed": true, "isMaintainer": true, "isAdmin": true}},
 		{"no token", "", 401, "unauthenticated", nil},
 		{"bad token", "mallory", 401, "unauthenticated", nil},
-		{"missing role", "dave", 403, "missing_role", nil},
+		{"not allowed", "dave", 200, "", map[string]any{"sub": "sub-dave", "roles": []any{}, "allowed": false,
+			"isMaintainer": false, "isAdmin": false}},
 		{"idp down", "idp-down", 503, "upstream_unavailable", nil},
 	}
 	for _, tt := range tests {
@@ -138,7 +143,7 @@ func TestMe(t *testing.T) {
 			}
 			if tt.wantBody != nil {
 				for k, v := range tt.wantBody {
-					if body[k] != v {
+					if !reflect.DeepEqual(body[k], v) {
 						t.Errorf("%s = %v, want %v", k, body[k], v)
 					}
 				}
@@ -175,7 +180,7 @@ func TestContractHelperDetectsDrift(t *testing.T) {
 	rec := httptest.NewRecorder()
 	rec.Header().Set("Content-Type", "application/json")
 	rec.WriteHeader(200)
-	_, _ = rec.WriteString(`{"sub":"x","name":"y","isMaintainer":"yes","isAdmin":false}`)
+	_, _ = rec.WriteString(`{"sub":"x","name":"y","email":null,"roles":[],"allowed":true,"isMaintainer":"yes","isAdmin":false}`)
 	ft := &fakeTB{TB: t}
 	func() {
 		defer func() { _ = recover() }()
@@ -207,7 +212,7 @@ func TestContractHelperDetectsMissingHeaderAndUnknownRoute(t *testing.T) {
 		body       string
 	}{
 		{"missing required headers", "/api/v1/me", 200, map[string]string{"Content-Type": "application/json"},
-			`{"sub":"x","name":"y","isMaintainer":true,"isAdmin":false}`},
+			`{"sub":"x","name":"y","email":null,"roles":[],"allowed":true,"isMaintainer":true,"isAdmin":false}`},
 		{"undeclared status", "/api/v1/me", 418, map[string]string{"Content-Type": "application/json"}, `{}`},
 		{"unknown path", "/api/v1/nope", 200, map[string]string{"Content-Type": "application/json"}, `{}`},
 	}

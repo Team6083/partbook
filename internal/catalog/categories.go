@@ -185,7 +185,7 @@ func (s *Service) UpdateCategory(ctx context.Context, actor store.Actor, id stri
 		return nil, err
 	}
 	return store.Update(ctx, s.st, categoryKind, actor, oid, version,
-		func(ctx context.Context, c *Category) (map[string]store.Change, error) {
+		func(ctx context.Context, c *Category) (store.Extra, error) {
 			if in.Name.HasValue() {
 				c.Name = in.Name.Value
 			}
@@ -253,31 +253,20 @@ func sameID(a, b *bson.ObjectID) bool {
 
 // DeleteCategory deletes the category id read at version (admin)
 // with store.Delete. A category that still has subcategories or parts (any
-// status) is 409 in_use with details.subcategoryCount and details.partCount.
-// Its own binding rows are deleted with it and recorded in the delete event
-// as changes.parameters {before: [...], after: null}.
+// status) is 409 blocked_by_dependency. Its own binding rows are deleted with
+// it and recorded in the delete event as changes of parameters.
 func (s *Service) DeleteCategory(ctx context.Context, actor store.Actor, id string, version int) error {
 	oid, ok := ParseID(id)
 	if !ok {
 		return apierr.NotFound("category not found")
 	}
 	return store.Delete(ctx, s.st, categoryKind, actor, oid, version, store.DeleteHooks[*Category]{
-		InUse: func(ctx context.Context, c *Category) error {
-			subs, err := s.st.DB.Collection(store.Categories).CountDocuments(ctx, bson.D{{Key: "parentId", Value: c.ID}})
-			if err != nil {
-				return err
-			}
-			parts, err := s.st.DB.Collection(store.Parts).CountDocuments(ctx, bson.D{{Key: "categoryId", Value: c.ID}})
-			if err != nil {
-				return err
-			}
-			if subs == 0 && parts == 0 {
-				return nil
-			}
-			return apierr.InUse("the category still has subcategories or parts").
-				WithDetails("subcategoryCount", subs).WithDetails("partCount", parts)
+		Blocked: func(ctx context.Context, c *Category) error {
+			return s.st.CheckDependencies(ctx, "the category still has subcategories or parts",
+				store.Dependency{ObjectType: store.TypeCategory, Filter: bson.D{{Key: "parentId", Value: c.ID}}},
+				store.Dependency{ObjectType: store.TypePart, Filter: bson.D{{Key: "categoryId", Value: c.ID}}})
 		},
-		Cascade: func(ctx context.Context, c *Category) (map[string]store.Change, error) {
+		Cascade: func(ctx context.Context, c *Category) (store.Extra, error) {
 			coll := s.st.DB.Collection(store.CategoryParameters)
 			cur, err := coll.Find(ctx, bson.D{{Key: "categoryId", Value: c.ID}})
 			if err != nil {
@@ -298,7 +287,7 @@ func (s *Service) DeleteCategory(ctx context.Context, actor store.Actor, id stri
 			if _, err := coll.DeleteMany(ctx, bson.D{{Key: "categoryId", Value: c.ID}}); err != nil {
 				return nil, err
 			}
-			return map[string]store.Change{"parameters": {Before: before}}, nil
+			return store.Extra{"parameters": {Before: before}}, nil
 		},
 	})
 }

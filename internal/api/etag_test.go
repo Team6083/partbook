@@ -159,7 +159,11 @@ func TestIfMatchRules(t *testing.T) {
 					t.Errorf("%s %s unquoted: %v", q.method, q.path, d)
 				}
 				do(map[string]string{"If-Match": `"1`}, 400, "invalid_request")
-				for _, stale := range []string{`"7"`, `W/"1"`, `"1", "2"`, `"abc"`, `"0"`} {
+				d = do(map[string]string{"If-Match": `"1", "2"`}, 400, "invalid_request")
+				if fieldCodes(d)["If-Match"] != "invalid" {
+					t.Errorf("%s %s list: %v", q.method, q.path, d)
+				}
+				for _, stale := range []string{`"7"`, `W/"1"`, `"abc"`, `"0"`} {
 					d = do(map[string]string{"If-Match": stale}, 412, "version_conflict")
 					if d["version"] != float64(1) {
 						t.Errorf("%s %s If-Match %s: details %v", q.method, q.path, stale, d)

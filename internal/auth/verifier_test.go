@@ -164,7 +164,7 @@ func TestVerify(t *testing.T) {
 	}
 	tests := []tc{
 		{name: "good token", check: func(t *testing.T, p *Principal) {
-			if p.Sub != "user-1" || p.Name != "Ada Lovelace" {
+			if p.Sub != "user-1" || p.Name != "Ada Lovelace" || p.Email != "" {
 				t.Errorf("principal %+v", p)
 			}
 			if len(p.Roles.Realm) != 1 || p.Roles.Realm[0] != "staff" || p.Roles.Client[testAudience][0] != "maintainer" {
@@ -181,6 +181,12 @@ func TestVerify(t *testing.T) {
 			check: func(t *testing.T, p *Principal) {
 				if p.Name != "user-1" {
 					t.Errorf("name %q", p.Name)
+				}
+			}},
+		{name: "email", mutate: func(c jwt.MapClaims) { c["email"] = "ada@example.com" },
+			check: func(t *testing.T, p *Principal) {
+				if p.Email != "ada@example.com" {
+					t.Errorf("email %q", p.Email)
 				}
 			}},
 		{name: "aud as plain string", mutate: func(c jwt.MapClaims) { c["aud"] = testAudience }},

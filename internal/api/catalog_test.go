@@ -208,7 +208,7 @@ func fieldCodes(details obj) map[string]string {
 }
 
 // audit returns the audit events matching filter, oldest first. Values inside
-// changes are normalized to the JSON-like types (maps, slices) of norm.
+// changes are normalized to the JSON-like types (maps, slices).
 func (e *env) audit(filter bson.D) []store.AuditEvent {
 	e.t.Helper()
 	cur, err := e.st.DB.Collection(store.AuditEvents).Find(context.Background(), filter,
@@ -221,29 +221,31 @@ func (e *env) audit(filter bson.D) []store.AuditEvent {
 		e.t.Fatal(err)
 	}
 	for _, ev := range evs {
-		for k, c := range ev.Changes {
-			ev.Changes[k] = store.Change{Before: norm(c.Before), After: norm(c.After)}
+		for i, c := range ev.Changes {
+			ev.Changes[i] = store.Change{Field: c.Field, From: store.JSONValue(c.From), To: store.JSONValue(c.To)}
 		}
 	}
 	return evs
 }
 
-func norm(v any) any {
-	switch x := v.(type) {
-	case bson.D:
-		m := map[string]any{}
-		for _, el := range x {
-			m[el.Key] = norm(el.Value)
-		}
-		return m
-	case bson.A:
-		out := make([]any, len(x))
-		for i, el := range x {
-			out[i] = norm(el)
-		}
-		return out
+// byField indexes audit changes by their field path.
+func byField(changes []store.Change) map[string]store.Change {
+	out := make(map[string]store.Change, len(changes))
+	for _, c := range changes {
+		out[c.Field] = c
 	}
-	return v
+	return out
+}
+
+// blockerCounts returns the count per objectType of details.blockers.
+func blockerCounts(t *testing.T, details obj) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for _, b := range details["blockers"].([]any) {
+		m := b.(obj)
+		out[m["objectType"].(string)] = int(m["count"].(float64))
+	}
+	return out
 }
 
 func (e *env) count(coll string) int64 {
@@ -470,8 +472,13 @@ func TestCategoryMove(t *testing.T) {
 	if len(evs) != 1 {
 		t.Fatalf("%d update events for b", len(evs))
 	}
-	changes := evs[0].Changes
-	if _, ok := changes["parentId"]; !ok || len(changes) != 2 { // parentId, ancestorIds
+	changes := byField(evs[0].Changes)
+	for field := range changes {
+		if field != "parentId" && !strings.HasPrefix(field, "ancestorIds[") {
+			t.Errorf("unexpected change of move: %s", field)
+		}
+	}
+	if _, ok := changes["parentId"]; !ok || len(changes) < 2 {
 		t.Errorf("changes of move: %v", changes)
 	}
 
@@ -616,12 +623,12 @@ func TestTemplatePatchRules(t *testing.T) {
 		"type text":     {"version": 3, "type": "text", "unit": nil},
 		"type boolean":  {"version": 3, "type": "boolean", "unit": nil},
 	} {
-		d := e.expectErr("PATCH", lp, body, 409, "in_use")
-		if d["affectedParts"] != float64(2) {
+		d := e.expectErr("PATCH", lp, body, 409, "blocked_by_dependency")
+		if blockerCounts(t, d)["part"] != 2 {
 			t.Errorf("%s: details %v", name, d)
 		}
 	}
-	// Unit type mismatch caught by validation, not in_use.
+	// Unit type mismatch caught by validation, not blocked_by_dependency.
 	d := e.expectErr("PATCH", lp, obj{"version": 3, "type": "text"}, 400, "invalid_request")
 	if fieldCodes(d)["unit"] != "invalid" {
 		t.Errorf("type text without clearing unit: %v", d)
@@ -632,11 +639,11 @@ func TestTemplatePatchRules(t *testing.T) {
 	}
 
 	// Choices: removing a used one is refused, adding is fine.
-	d = e.expectErr("PATCH", cp, obj{"version": 1, "choices": []string{"a", "c"}}, 409, "in_use")
-	if d["affectedParts"] != float64(1) {
+	d = e.expectErr("PATCH", cp, obj{"version": 1, "choices": []string{"a", "c"}}, 409, "blocked_by_dependency")
+	if blockerCounts(t, d)["part"] != 1 {
 		t.Errorf("choices: %v", d)
 	}
-	e.expectErr("PATCH", cp, obj{"version": 1, "type": "boolean", "choices": nil}, 409, "in_use")
+	e.expectErr("PATCH", cp, obj{"version": 1, "type": "boolean", "choices": nil}, 409, "blocked_by_dependency")
 	r = e.ok(200, "PATCH", cp, obj{"version": 1, "choices": []string{"a", "b", "c"}})
 	if !reflect.DeepEqual(r["choices"], []any{"a", "b", "c"}) {
 		t.Errorf("choices added: %v", r)
@@ -670,8 +677,8 @@ func TestTemplateUnitlessValuesBlockAddingUnit(t *testing.T) {
 	e := newEnv(t)
 	n := e.template(obj{"name": "Count", "type": "number"})
 	e.insertPart(n, "3", nil)
-	d := e.expectErr("PATCH", "/parameter-templates/"+n["id"].(string), obj{"version": 1, "unit": "mm"}, 409, "in_use")
-	if d["affectedParts"] != float64(1) {
+	d := e.expectErr("PATCH", "/parameter-templates/"+n["id"].(string), obj{"version": 1, "unit": "mm"}, 409, "blocked_by_dependency")
+	if blockerCounts(t, d)["part"] != 1 {
 		t.Errorf("details %v", d)
 	}
 }

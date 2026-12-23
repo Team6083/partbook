@@ -30,7 +30,7 @@ func (s *Service) SetStatus(ctx context.Context, actor store.Actor, id string, v
 
 // Delete deletes the part id read at version (admin) with
 // store.Delete. A template part that still has variants, active or inactive,
-// is 409 in_use with details.variantCount. The part's manufacturer parts and
+// is 409 blocked_by_dependency. The part's manufacturer parts and
 // supplier parts are deleted with it in the same transaction, each with its
 // own delete audit event (sourcing.DeletePartChildren).
 func (s *Service) Delete(ctx context.Context, actor store.Actor, id string, version int) error {
@@ -39,17 +39,11 @@ func (s *Service) Delete(ctx context.Context, actor store.Actor, id string, vers
 		return apierr.NotFound("part not found")
 	}
 	return store.Delete(ctx, s.st, partKind, actor, oid, version, store.DeleteHooks[*Part]{
-		InUse: func(ctx context.Context, p *Part) error {
-			n, err := s.st.DB.Collection(store.Parts).CountDocuments(ctx, bson.D{{Key: "variantOfId", Value: p.ID}})
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return nil
-			}
-			return apierr.InUse("the part still has variants").WithDetails("variantCount", n)
+		Blocked: func(ctx context.Context, p *Part) error {
+			return s.st.CheckDependencies(ctx, "the part still has variants",
+				store.Dependency{ObjectType: store.TypePart, Filter: bson.D{{Key: "variantOfId", Value: p.ID}}})
 		},
-		Cascade: func(ctx context.Context, p *Part) (map[string]store.Change, error) {
+		Cascade: func(ctx context.Context, p *Part) (store.Extra, error) {
 			return nil, sourcing.DeletePartChildren(ctx, s.st, actor, p.ID)
 		},
 	})

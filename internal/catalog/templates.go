@@ -200,9 +200,9 @@ func (t *ParameterTemplate) applySpec(d domain.Template) {
 
 // UpdateTemplate applies a patch to the template id read at version.
 //
-// A patch that changes type, unit or choices is refused with 409 in_use
-// (details.affectedParts = number of parts) when it would make a value stored
-// in a part invalid. Changing a number's unit within the same
+// A patch that changes type, unit or choices is refused with 409
+// blocked_by_dependency (the blockers are the parts) when it would make a
+// value stored in a part invalid. Changing a number's unit within the same
 // category (mm to in) never invalidates anything.
 func (s *Service) UpdateTemplate(ctx context.Context, actor store.Actor, id string, version int, in TemplatePatch) (*ParameterTemplate, error) {
 	oid, ok := ParseID(id)
@@ -230,7 +230,7 @@ func (s *Service) UpdateTemplate(ctx context.Context, actor store.Actor, id stri
 		return nil, err
 	}
 	return store.Update(ctx, s.st, templateKind, actor, oid, version,
-		func(ctx context.Context, t *ParameterTemplate) (map[string]store.Change, error) {
+		func(ctx context.Context, t *ParameterTemplate) (store.Extra, error) {
 			if in.Name.HasValue() {
 				t.Name = in.Name.Value
 			}
@@ -272,15 +272,17 @@ func (s *Service) UpdateTemplate(ctx context.Context, actor store.Actor, id stri
 func (s *Service) checkStoredValues(ctx context.Context, id bson.ObjectID, next domain.Template) error {
 	cur, err := s.st.DB.Collection(store.Parts).Find(ctx,
 		bson.D{{Key: "parameters.templateId", Value: id}},
-		options.Find().SetProjection(bson.D{{Key: "parameters", Value: 1}}))
+		options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).
+			SetProjection(bson.D{{Key: "name", Value: 1}, {Key: "parameters", Value: 1}}))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = cur.Close(ctx) }()
-	affected := 0
+	affected := store.NewBlocker(store.TypePart)
 	for cur.Next(ctx) {
 		var p struct {
-			Parameters []struct {
+			store.BlockerDoc `bson:",inline"`
+			Parameters       []struct {
 				TemplateID bson.ObjectID `bson:"templateId"`
 				Value      string        `bson:"value"`
 				Unit       *string       `bson:"unit"`
@@ -291,7 +293,7 @@ func (s *Service) checkStoredValues(ctx context.Context, id bson.ObjectID, next 
 		}
 		for _, v := range p.Parameters {
 			if v.TemplateID == id && domain.ValidateValue(next, v.Value, v.Unit) != nil {
-				affected++
+				affected.Add(p.BlockerDoc)
 				break
 			}
 		}
@@ -299,33 +301,36 @@ func (s *Service) checkStoredValues(ctx context.Context, id bson.ObjectID, next 
 	if err := cur.Err(); err != nil {
 		return err
 	}
-	if affected > 0 {
-		return apierr.InUse("the change would make values stored in parts invalid").WithDetails("affectedParts", affected)
-	}
-	return nil
+	return affected.Err("the change would make values stored in parts invalid")
 }
 
 // DeleteTemplate deletes the template id read at version (admin)
 // with store.Delete. A template that a category still binds or that any
-// part's own parameters still hold a value for is 409 in_use with
-// details.categoryCount and details.partCount (the same counts as
-// TemplateUsage).
+// part's own parameters still hold a value for is 409 blocked_by_dependency
+// (the same objects TemplateUsage counts).
 func (s *Service) DeleteTemplate(ctx context.Context, actor store.Actor, id string, version int) error {
 	oid, ok := ParseID(id)
 	if !ok {
 		return apierr.NotFound("parameter template not found")
 	}
 	return store.Delete(ctx, s.st, templateKind, actor, oid, version, store.DeleteHooks[*ParameterTemplate]{
-		InUse: func(ctx context.Context, t *ParameterTemplate) error {
-			u, err := s.TemplateUsage(ctx, t.ID)
+		Blocked: func(ctx context.Context, t *ParameterTemplate) error {
+			cur, err := s.st.DB.Collection(store.CategoryParameters).Find(ctx, bson.D{{Key: "templateId", Value: t.ID}},
+				options.Find().SetProjection(bson.D{{Key: "categoryId", Value: 1}}))
 			if err != nil {
 				return err
 			}
-			if u.CategoryCount == 0 && u.PartCount == 0 {
-				return nil
+			var rows []CategoryParameter
+			if err := cur.All(ctx, &rows); err != nil {
+				return err
 			}
-			return apierr.InUse("the parameter template is still used by categories or parts").
-				WithDetails("categoryCount", u.CategoryCount).WithDetails("partCount", u.PartCount)
+			categories := make([]bson.ObjectID, len(rows))
+			for i, r := range rows {
+				categories[i] = r.CategoryID
+			}
+			return s.st.CheckDependencies(ctx, "the parameter template is still used by categories or parts",
+				store.Dependency{ObjectType: store.TypeCategory, Filter: bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: categories}}}}},
+				store.Dependency{ObjectType: store.TypePart, Filter: bson.D{{Key: "parameters.templateId", Value: t.ID}}})
 		},
 	})
 }

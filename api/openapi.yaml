@@ -12,17 +12,23 @@ info:
     - Times are RFC 3339 in UTC. Exact numbers are decimal strings.
     - Every response carries `X-App-Version`, `X-App-Commit`, `X-Request-ID` and
       `X-Content-Type-Options: nosniff`. For browsers (CORS enabled), the request headers
-      `If-Match` and `If-None-Match` are allowed and `ETag` is exposed.
-    - Request bodies are limited to 10 MB (413 `payload_too_large`).
+      `If-Match` and `If-None-Match` are allowed and `ETag` and `Location` are exposed.
+    - Request bodies are limited to 1 MiB (1048576 bytes); only `POST /imports` accepts up to
+      10 MiB (10485760 bytes). A larger body is 413 `payload_too_large`; a declared
+      `Content-Length` over the limit is refused before anything else.
     - Growing lists use `?cursor=&limit=` and return `{items, nextCursor}`; the cursor is
       opaque. `limit` defaults to 50; values above the endpoint maximum are clamped to it,
-      values below 1 or non-numeric are rejected with 400 `invalid_request`.
+      values below 1 (field code `out_of_range`) or non-numeric (`invalid`) are rejected with
+      400 `invalid_request`.
     - Unknown routes answer 404 `not_found`; a known path with an unsupported method answers
       405 `method_not_allowed` (with an `Allow` header). Both use the standard error body.
-    - Status codes: a create answers 201 with the new object; PATCH, PUT, activate and
+    - Status codes: a create answers 201 with the new object and a `Location` header holding its
+      path (such as `/api/v1/parts/{id}`); PATCH, PUT, activate and
       deactivate answer 200 with the full object; DELETE of an object answers 204 without a
       body, while DELETE of a part's parameter value answers 200 with the part.
-    - Request bodies are strict: an unknown field is 400 `invalid_request`. An id that is
+    - Request bodies are strict: an unknown field is 400 `invalid_request`, with one entry in
+      `details.fields` per unknown field (code `unknown_field`, `field` the JSON path, such as
+      `parameters[1].foo`). An id that is
       malformed or unknown in the path is 404 `not_found`; a malformed id in a body or query
       is 400 `invalid_request`, and a well-formed id that names nothing is a 400 field error
       with code `not_found`.
@@ -34,17 +40,22 @@ info:
       in quotes, for example `"12"`; so does every successful response that returns the
       object after a write. PATCH, PUT, DELETE and the deactivate and activate actions must
       send it as `If-Match`: absent is 428 `if_match_required`, a stale one is 412
-      `version_conflict` (`details.version` is the current version), a malformed one
-      (not quoted entity-tags) is 400 `invalid_request`. `version` in a body or list item is
+      `version_conflict` (`details.version` is the current version); exactly one entity-tag is
+      allowed, and a list of several or a malformed one (not a quoted entity-tag) is 400
+      `invalid_request`. `If-Match` is checked before the body is read. `version` in a body or list item is
       read-only: it is returned for convenience and ignored on input. Setting or clearing a
       part's parameter value uses the part's ETag, replacing a category's bindings uses the
       category's ETag, and `GET /categories/{id}/parameters` returns the category's `ETag`.
       The batch import is the exception: each update item carries its `version` in the item
       (see `POST /imports`).
     - A PATCH or PUT whose result equals the stored object writes nothing: the version does
-      not change, no audit event is recorded, and the current object is returned.
-    - A write that is refused because other objects still depend on the object is 409
-      `in_use`; objects with status `inactive` count as dependents.
+      not change, no audit event is recorded, and the current object is returned with the same
+      `ETag`. `If-Match` is still checked first (a stale one is 412).
+    - A delete or modification that is refused because other objects depend on the object is
+      409 `blocked_by_dependency`; objects with status `inactive` count as dependents.
+      `details.blockers` lists, per type of blocking object, `objectType`, the total `count` and
+      a `sample` of at most five of them ordered by id, each `{id, label}` (the label is the
+      name; the `mpn` of a manufacturer part; the `sku`, else the `url`, of a supplier part).
 
     Numbers. Exact numbers are strings in one of three forms: decimal `-?\d+(\.\d+)?`,
     fraction `-?\d+/\d+` (denominator greater than 0) and mixed number `-?\d+ \d+/\d+`
@@ -62,7 +73,9 @@ info:
     token on every request. Authorization order: 401 `unauthenticated`, then 403
     `missing_role` (the caller has none of the roles allowed to use the service), then 403
     `forbidden` (the route needs maintainer or admin). Maintainers and admins always pass the
-    `missing_role` check, whether or not they hold a role allowed to use the service. The
+    `missing_role` check, whether or not they hold a role allowed to use the service. `GET /me`
+    is the exception: it needs only a valid token, so that a caller can learn that they are not
+    allowed. The
     identity provider is contacted on first use, so the service starts while it is down and
     answers 503 `upstream_unavailable` until it is reachable.
   license:
@@ -100,9 +113,11 @@ paths:
       operationId: getMe
       summary: Current user
       description: |
-        Returns the caller's subject and display name (token claim `name`, else
-        `preferred_username`, else `sub`) and whether they are a maintainer or an admin, so a
-        client can decide which actions to offer. Any authenticated user may call it.
+        Returns the caller's subject, display name (token claim `name`, else
+        `preferred_username`, else `sub`) and `email` (token claim `email`), and what they may
+        do, so a client can decide which actions to offer. Any caller with a valid token may
+        call it, also one that fails `ALLOWED_ROLES`: they get `allowed: false` and no roles
+        (every other endpoint answers them 403 `missing_role`).
       responses:
         "200":
           description: The caller.
@@ -117,10 +132,12 @@ paths:
               example:
                 sub: 5b1f3c64-7d1a-4a0e-9a53-2f0f2d3c8a11
                 name: Alex Example
+                email: alex@example.com
+                roles: [user, maintainer]
+                allowed: true
                 isMaintainer: true
                 isAdmin: false
         "401": {$ref: "#/components/responses/Unauthenticated"}
-        "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /units:
@@ -180,6 +197,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /categories/{id}:
@@ -221,6 +239,7 @@ paths:
         "428": {$ref: "#/components/responses/PreconditionRequired"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
     delete:
@@ -228,7 +247,7 @@ paths:
       operationId: deleteCategory
       summary: Delete a category
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A category that still has subcategories or parts (any status) is 409 `in_use` with `details.subcategoryCount` and `details.partCount`. Its own parameter bindings are deleted with it and recorded in the event as `changes.parameters` `{before: [...], after: null}`. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A category that still has subcategories or parts (any status) is 409 `blocked_by_dependency` (blockers of objectType `category` and `part`). Its own parameter bindings are deleted with it and recorded in the event as changes of `parameters[i]...` with `to` null. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -264,7 +283,7 @@ paths:
       operationId: setCategoryParameters
       summary: Replace the own bindings of a category
       description: |
-        Maintainer only. Replaces this category's own bindings with `parameters` (an empty list removes them). Templates must exist and be listed once (400 field errors on `parameters[i].templateId`). `If-Match` carries the category's ETag (as for PATCH); the category's version is bumped, the response carries the new `ETag`, and one audit event (objectType category, action update) records `changes.parameters` {before, after}. Replacing with identical bindings changes nothing. Responds with the effective parameters, like GET.
+        Maintainer only. Replaces this category's own bindings with `parameters` (an empty list removes them). Templates must exist and be listed once (400 field errors on `parameters[i].templateId`). `If-Match` carries the category's ETag (as for PATCH); the category's version is bumped, the response carries the new `ETag`, and one audit event (objectType category, action update) records the changes of `parameters`. Replacing with identical bindings changes nothing. Responds with the effective parameters, like GET.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -282,6 +301,7 @@ paths:
         "428": {$ref: "#/components/responses/PreconditionRequired"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /parameter-templates:
@@ -314,6 +334,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /parameter-templates/{id}:
@@ -337,7 +358,7 @@ paths:
       operationId: updateParameterTemplate
       summary: Update a parameter template
       description: |
-        Maintainer only. `If-Match` is required (428 when absent, 412 `version_conflict` when stale). Only fields present change; `unit: null` and `choices: null` clear them. The resulting template must be valid as a whole (changing `type` from number to text also needs `unit: null`). A change of type, unit or choices that would make a value stored in a part invalid is refused with 409 `in_use` and `details.affectedParts` (number of parts); changing a number's unit within the same category (mm to in) is always allowed.
+        Maintainer only. `If-Match` is required (428 when absent, 412 `version_conflict` when stale). Only fields present change; `unit: null` and `choices: null` clear them. The resulting template must be valid as a whole (changing `type` from number to text also needs `unit: null`). A change of type, unit or choices that would make a value stored in a part invalid is refused with 409 `blocked_by_dependency` (blockers: the parts); changing a number's unit within the same category (mm to in) is always allowed.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -355,6 +376,7 @@ paths:
         "428": {$ref: "#/components/responses/PreconditionRequired"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
     delete:
@@ -362,7 +384,7 @@ paths:
       operationId: deleteParameterTemplate
       summary: Delete a parameter template
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A template that a category still binds, or that any part holds an own value for, is 409 `in_use` with `details.categoryCount` and `details.partCount`. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A template that a category still binds, or that any part holds an own value for, is 409 `blocked_by_dependency` (blockers of objectType `category` and `part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -465,6 +487,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /parts/{id}:
@@ -488,7 +511,7 @@ paths:
       operationId: updatePart
       summary: Update a part
       description: |
-        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `description: null`, `unit: null` and `variantOfId: null` clear them, null is 400 for the other fields. `status` and `parameters` cannot be sent (400): the status changes only through deactivate/activate and parameters through the parameter endpoints. Rules: a variant keeps its template part's category, a part cannot be both a template and a variant, a template part that still has variants cannot set `isTemplate` to false or change category (all 409 `invalid_variant`). Changing `unit` so that the `packUnit` of an existing supplier part becomes incompatible (including setting it to null) is 409 `in_use` with `details.affectedSupplierParts`. A patch that changes nothing writes nothing and returns the current part.
+        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `description: null`, `unit: null` and `variantOfId: null` clear them, null is 400 for the other fields. `status` and `parameters` cannot be sent (400): the status changes only through deactivate/activate and parameters through the parameter endpoints. Rules: a variant keeps its template part's category, a part cannot be both a template and a variant, a template part that still has variants cannot set `isTemplate` to false or change category (all 409 `invalid_variant`). Changing `unit` so that the `packUnit` of an existing supplier part becomes incompatible (including setting it to null) is 409 `blocked_by_dependency` (blockers: the supplier parts). A patch that changes nothing writes nothing and returns the current part.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -506,6 +529,7 @@ paths:
         "428": {$ref: "#/components/responses/PreconditionRequired"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
     delete:
@@ -513,7 +537,7 @@ paths:
       operationId: deletePart
       summary: Delete a part
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A template part that still has variants (any status) is 409 `in_use` with `details.variantCount`. The part's manufacturer parts and supplier parts are deleted with it in the same transaction, each with its own `delete` audit event (objectType `manufacturer_part` or `supplier_part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A template part that still has variants (any status) is 409 `blocked_by_dependency` (blockers: the variants). The part's manufacturer parts and supplier parts are deleted with it in the same transaction, each with its own `delete` audit event (objectType `manufacturer_part` or `supplier_part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -534,7 +558,7 @@ paths:
       operationId: deactivatePart
       summary: Deactivate a part
       description: |
-        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Deactivating a part that is already inactive is 409 `invalid_transition`. One audit event (action `deactivate`) records `changes.status`. Inactive parts stay readable; `GET /parts` lists only active parts unless `status` says otherwise. Responds with the part.
+        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Deactivating a part that is already inactive is 409 `invalid_transition`. One audit event (action `deactivate`) records the change of `status`. Inactive parts stay readable; `GET /parts` lists only active parts unless `status` says otherwise. Responds with the part.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -555,7 +579,7 @@ paths:
       operationId: activatePart
       summary: Activate a part
       description: |
-        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Activating a part that is already active is 409 `invalid_transition`. One audit event (action `activate`) records `changes.status`. Inactive parts stay readable; `GET /parts` lists only active parts unless `status` says otherwise. Responds with the part.
+        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Activating a part that is already active is 409 `invalid_transition`. One audit event (action `activate`) records the change of `status`. Inactive parts stay readable; `GET /parts` lists only active parts unless `status` says otherwise. Responds with the part.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -576,7 +600,7 @@ paths:
       operationId: setPartParameter
       summary: Set the part's own value for a parameter template
       description: |
-        Maintainer only. Sets or replaces the part's own value; `If-Match` carries the part's ETag (428 when absent, 412 when stale) and the response carries the part's new `ETag`. The template must exist (400 field error `templateId`) and the value is checked against it: number values follow the number grammar and carry a unit of the template's category when the template has one (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); text is 1 to 200 characters; choice is one of the choices; boolean is `true` or `false`. The canonical unit symbol is stored. Templates outside the category's effective set are allowed. One audit event (objectType part, action update) records `changes.parameters` {before, after} (arrays sorted by templateId); setting an identical value writes nothing. Responds with the part.
+        Maintainer only. Sets or replaces the part's own value; `If-Match` carries the part's ETag (428 when absent, 412 when stale) and the response carries the part's new `ETag`. The template must exist (400 field error `templateId`) and the value is checked against it: number values follow the number grammar and carry a unit of the template's category when the template has one (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); text is 1 to 200 characters; choice is one of the choices; boolean is `true` or `false`. The canonical unit symbol is stored. Templates outside the category's effective set are allowed. One audit event (objectType part, action update) records the changes of `parameters` (a list sorted by templateId); setting an identical value writes nothing. Responds with the part.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -595,6 +619,7 @@ paths:
         "428": {$ref: "#/components/responses/PreconditionRequired"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
     delete:
@@ -690,6 +715,7 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /companies/{id}:
@@ -713,7 +739,7 @@ paths:
       operationId: updateCompany
       summary: Update a company
       description: |
-        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `website: null`, `defaultCurrency: null` and `description: null` clear them, null is 400 for the other fields. `aliases` replaces the whole list (null is 400) and `defaultCurrency: null` clears it. The rules of creation apply to the result (at least one role, http or https website, an alias differs from the name, unique name and aliases). A PATCH that sends the same aliases as stored is a no-op. Setting `isManufacturer` to false while the company has manufacturer parts (active or inactive), or `isSupplier` to false while it has supplier parts, is 409 `in_use` with `details.affectedManufacturerParts` / `details.affectedSupplierParts`. A patch that changes nothing writes nothing and returns the current company.
+        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `website: null`, `defaultCurrency: null` and `description: null` clear them, null is 400 for the other fields. `aliases` replaces the whole list (null is 400) and `defaultCurrency: null` clears it. The rules of creation apply to the result (at least one role, http or https website, an alias differs from the name, unique name and aliases). A PATCH that sends the same aliases as stored is a no-op. Setting `isManufacturer` to false while the company has manufacturer parts (active or inactive), or `isSupplier` to false while it has supplier parts, is 409 `blocked_by_dependency` (blockers of objectType `manufacturer_part` and `supplier_part`). A patch that changes nothing writes nothing and returns the current company.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -731,6 +757,7 @@ paths:
         "428": {$ref: "#/components/responses/PreconditionRequired"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
     delete:
@@ -738,7 +765,7 @@ paths:
       operationId: deleteCompany
       summary: Delete a company
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A company that still has manufacturer parts or supplier parts (any status) is 409 `in_use` with `details.manufacturerPartCount` and `details.supplierPartCount`. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A company that still has manufacturer parts or supplier parts (any status) is 409 `blocked_by_dependency` (blockers of objectType `manufacturer_part` and `supplier_part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -794,6 +821,7 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /manufacturer-parts:
@@ -866,6 +894,7 @@ paths:
         "428": {$ref: "#/components/responses/PreconditionRequired"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
     delete:
@@ -873,7 +902,7 @@ paths:
       operationId: deleteManufacturerPart
       summary: Delete a manufacturer part
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A manufacturer part that any supplier part (any status) points at is 409 `in_use` with `details.supplierPartCount`. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A manufacturer part that any supplier part (any status) points at is 409 `blocked_by_dependency` (blockers: the supplier parts). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -894,7 +923,7 @@ paths:
       operationId: deactivateManufacturerPart
       summary: Deactivate a manufacturer part
       description: |
-        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Deactivating a manufacturer part that is already inactive is 409 `invalid_transition`. One audit event (action `deactivate`) records `changes.status`.
+        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Deactivating a manufacturer part that is already inactive is 409 `invalid_transition`. One audit event (action `deactivate`) records the change of `status`.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -915,7 +944,7 @@ paths:
       operationId: activateManufacturerPart
       summary: Activate a manufacturer part
       description: |
-        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Activating a manufacturer part that is already active is 409 `invalid_transition`. Activating while another active manufacturer part of the same company has the same mpn (case-insensitive) is 409 `duplicate`. One audit event (action `activate`) records `changes.status`.
+        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Activating a manufacturer part that is already active is 409 `invalid_transition`. Activating while another active manufacturer part of the same company has the same mpn (case-insensitive) is 409 `duplicate`. One audit event (action `activate`) records the change of `status`.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -971,6 +1000,7 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
   /supplier-parts:
@@ -1043,6 +1073,7 @@ paths:
         "428": {$ref: "#/components/responses/PreconditionRequired"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
     delete:
@@ -1050,7 +1081,7 @@ paths:
       operationId: deleteSupplierPart
       summary: Delete a supplier part
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). Nothing references a supplier part, so it can always be deleted. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each `{before: value, after: null}`) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). Nothing references a supplier part, so it can always be deleted. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1071,7 +1102,7 @@ paths:
       operationId: deactivateSupplierPart
       summary: Deactivate a supplier part
       description: |
-        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Deactivating a supplier part that is already inactive is 409 `invalid_transition`. One audit event (action `deactivate`) records `changes.status`.
+        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Deactivating a supplier part that is already inactive is 409 `invalid_transition`. One audit event (action `deactivate`) records the change of `status`.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1092,7 +1123,7 @@ paths:
       operationId: activateSupplierPart
       summary: Activate a supplier part
       description: |
-        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Activating a supplier part that is already active is 409 `invalid_transition`. Activating while another active supplier part of the same company has the same sku (case-insensitive) is 409 `duplicate`. One audit event (action `activate`) records `changes.status`.
+        Maintainer only. `If-Match` carries the current ETag (428 `if_match_required` when absent, 412 `version_conflict` when stale); there is no request body. Activating a supplier part that is already active is 409 `invalid_transition`. Activating while another active supplier part of the same company has the same sku (case-insensitive) is 409 `duplicate`. One audit event (action `activate`) records the change of `status`.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1152,22 +1183,22 @@ paths:
 
         **Flow.** Send the batch with `dryRun=true` (the default): the server checks everything exactly as the real run would and answers 200 with a report; nothing is written, not even audit events. Fix what the report lists, then send the same body with `dryRun=false`: the server checks again and writes only when there is no error. A change made by someone else after the preview that makes a `version` stale fails the whole batch with 412 `version_conflict`. `dryRun` accepts `true` or `false` only (else 400 `invalid_request`).
 
-        **Request.** The body has the optional arrays `categories`, `parameterTemplates`, `companies`, `parts`, `manufacturerParts` and `supplierParts`; unknown top-level keys are 400. More items than `IMPORT_MAX_ITEMS` (default 1000, all kinds together) is 413 `payload_too_large` before anything is done. Every item is checked on its own: an item that is not valid for its kind, or that has an unknown field (for example `status`, which an import cannot set), is an error of that item, not of the request.
+        **Request.** The body has the optional arrays `categories`, `parameterTemplates`, `companies`, `parts`, `manufacturerParts` and `supplierParts`; unknown top-level keys are 400. The body may be up to 10 MiB (10485760 bytes; other endpoints accept 1 MiB). A larger body, or more items than `IMPORT_MAX_ITEMS` (default 1000, all kinds together), is 413 `payload_too_large` before anything is done. Every item is checked on its own: an item that is not valid for its kind, or that has an unknown field (for example `status`, which an import cannot set), is an error of that item, not of the request.
 
         - An item without `id` creates an object with the fields of the matching `POST` (parts, manufacturer parts and supplier parts additionally name their part with `partId` or `partRef`, because their POST has the part in the path). `ref` is a temporary name, unique in the whole batch, that other items of the batch use to refer to it.
-        - An item with `id` updates the object, with the fields of the matching `PATCH` (only the fields given change); `version` is required in the item (the batch is the exception to `If-Match`) and `ref` is not allowed. A missing `version` is an item error `if_match_required` (field `version`); a stale one is an item error `version_conflict` with `details.version`, checked first for every update item (before references, parameters and field validation, and also for an item that has unknown fields), so that other errors of the item never hide it; a `version` below 1 or not an integer is `invalid_request`. The part of a manufacturer or supplier part cannot change.
+        - An item with `id` updates the object, with the fields of the matching `PATCH` (only the fields given change); `version` is required in the item (the batch is the exception to `If-Match`) and `ref` is not allowed. A missing `version` is an item error `if_match_required` (field `version`); a stale one is an item error `version_conflict` with `details.version`, checked first for every update item (before references, parameters and field validation, and also for an item that has unknown fields), so that other errors of the item never hide it; a `version` below 1 (`details.fieldCode` `out_of_range`) or not an integer is `invalid_request`. The part of a manufacturer or supplier part cannot change.
         - Wherever an object is referenced there is a pair `xxxId` (an existing object) and `xxxRef` (an object created in this batch): exactly one of them. The pairs are `parentId`/`parentRef` and `parameters[].templateId`/`templateRef` (categories); `categoryId`/`categoryRef`, `variantOfId`/`variantOfRef` and `parameters[].templateId`/`templateRef` (parts); `partId`/`partRef`, `companyId`/`companyRef` (manufacturer parts); `partId`/`partRef`, `companyId`/`companyRef` and `manufacturerPartId`/`manufacturerPartRef` (supplier parts). A ref that is unknown, names an object of another kind or names an item that has errors is an error of the referencing item. When a ref is used twice, the later item gets the error and the first keeps the name.
         - A category item with `parameters` replaces the category's own bindings as `PUT /categories/{id}/parameters` does (the list is complete; `[]` removes them all); without `parameters` the bindings are untouched. A part create item sets `parameters` as `POST /parts` does; on a part update item `parameters` sets only the templates listed (as `PUT /parts/{id}/parameters/{templateId}` for each) and leaves the others.
 
         **Order.** Items are processed in the fixed order parameterTemplates, categories (sorted so that a `parentRef` target comes first; a cycle is an error on every category of the cycle), companies, template parts (part items that are templates after the import), other parts, manufacturerParts, supplierParts, and within a kind in request order. Every rule of the single-object endpoints applies to each item, and an item sees the writes of the items before it. Items that would conflict with a unique rule (duplicate name or alias, mpn, sku; a company's name and aliases are also checked against the companies created or renamed by earlier items of the batch) are reported as `duplicate` errors and do not stop the other items from being checked; an item that has a duplicate error is reported with that error first, before any field errors of the same item. For a part update item, "is a template" means `isTemplate` is set to true, or is not given and the part already is a template; for a create item, `isTemplate: true`.
 
-        **Report.** `summary` counts, per kind, the items without errors by `create`, `update` and `unchanged` (an update that changes nothing), and the total number of `errors` and `warnings`. `items` lists every item in the order described below with its `kind`, `index` (position in its array), `ref` (create items) or `id` (update items), `action` (what the item would do; for an item with errors, what it tried to do), `errors` and `warnings`. An error is `{code, message, field?, details?}` with the codes of the single-object endpoints (`invalid_request`, `duplicate`, `in_use`, `invalid_variant`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, `invalid_parent`, ...); an `invalid_request` carries one error per invalid field, with the field's own code in `details.fieldCode`. `field` names the field as the item spelled it (`categoryRef`, not `categoryId`). The only warning is `possible_duplicate`: a created part has the same name (ignoring case and surrounding spaces) and category as an existing part of any status or as another part created in the batch; `matches` lists them as `{id}` (existing) or `{kind, index, ref}` (batch item); when two items of the batch match each other, both get the warning. Warnings never block the write.
+        **Report.** `summary` counts, per kind, the items without errors by `create`, `update` and `unchanged` (an update that changes nothing), and the total number of `errors` and `warnings`. `items` lists every item in the order described below with its `kind`, `index` (position in its array), `ref` (create items) or `id` (update items), `action` (what the item would do; for an item with errors, what it tried to do), `errors` and `warnings`. An error is `{code, message, field?, details?}` with the codes of the single-object endpoints (`invalid_request`, `duplicate`, `blocked_by_dependency`, `invalid_variant`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, `invalid_parent`, ...); an `invalid_request` carries one error per invalid or unknown field, with the field's own code in `details.fieldCode`; a `blocked_by_dependency` carries `details.blockers`. `field` names the field as the item spelled it (`categoryRef`, not `categoryId`). The only warning is `possible_duplicate`: a created part has the same name (ignoring case and surrounding spaces) and category as an existing part of any status or as another part created in the batch; `matches` lists them as `{id}` (existing) or `{kind, index, ref}` (batch item); when two items of the batch match each other, both get the warning. Warnings never block the write.
 
         `importId` and `createdIds` (ref to new id) are present only when the real run committed; `createdIds` is `{}` when no item has a ref. `items` is ordered by kind in the fixed order categories, parameterTemplates, companies, parts, manufacturerParts, supplierParts (not the processing order, and not the order of the keys in the body), and by position within a kind. A `summary` count never includes an item that has errors.
 
         **Outcomes.** 200: a dry run (with or without errors in the report; the report is the body), or a real run that committed. A real run in which some item has errors writes nothing and answers with the standard error body, the per-item results in `error.details.items` (same shape as `items` of the report) and the counts in `error.details.summary`: 412 `version_conflict` if any item has a version mismatch (item error `version_conflict`, also when someone changed the data between the check and the write), else 428 `if_match_required` if any update item lacks `version`, else 400 `invalid_request`. A mismatch wins over a missing version. 400 is also a malformed request or invalid `dryRun` (empty `details`). 409 `duplicate` (the batch lost a race for a unique name to a concurrent request, nothing is written, retry) is possible for the whole request in rare races.
 
-        **Audit.** Every write of a committed import records one audit event with action `import` and the shared `importId`; `changes.before` null means the object was created. Each service write is one event: creating a category and replacing its bindings are two events of the same import, as are updating a part and each parameter value set on it. Creating a part with `parameters` is one event that includes the values.
+        **Audit.** Every write of a committed import records one audit event with action `import` and the shared `importId`; the event of a created object lists all its fields, with `from` null. Each service write is one event: creating a category and replacing its bindings are two events of the same import, as are updating a part and each parameter value set on it. Creating a part with `parameters` is one event that includes the values.
       parameters:
         - name: dryRun
           in: query
@@ -1175,6 +1206,7 @@ paths:
           schema: {type: boolean, default: true}
       requestBody:
         required: true
+        description: At most 10 MiB (10485760 bytes).
         content:
           application/json:
             schema: {$ref: "#/components/schemas/ImportRequest"}
@@ -1213,6 +1245,10 @@ components:
       description: Strong entity-tag of the object, its version in quotes (for example `"12"`); send it as `If-Match` when modifying the object.
       required: true
       schema: {type: string, pattern: '^"[1-9][0-9]*"$'}
+    Location:
+      description: Path of the created resource, for example `/api/v1/parts/65f0c1a2b3c4d5e6f7a8b9c0`.
+      required: true
+      schema: {type: string}
     XContentTypeOptions:
       description: Always `nosniff`.
       required: true
@@ -1236,11 +1272,12 @@ components:
       required: true
       description: |
         The strong ETag of the object as last read, e.g. `"12"` (the `ETag` of the GET, or of the last
-        write response). Absent: 428 `if_match_required`. `*` is not accepted (428). Not a list of
-        quoted entity-tags (for example an unquoted `12`): 400 `invalid_request` with a field error on
-        `If-Match`. Weak tags (`W/"12"`) never match; exactly one strong tag is expected, and any other
-        well-formed list is a mismatch. A tag that is not the current version: 412 `version_conflict`
-        with the current version in `details.version`.
+        write response). Checked before the body is read. Absent: 428 `if_match_required`. `*` is not
+        accepted (428). Exactly one entity-tag is allowed: a list of several (on one or more header
+        lines) or anything that is not a quoted entity-tag (for example an unquoted `12`) is 400
+        `invalid_request` with a field error on `If-Match`. A weak tag (`W/"12"`) never matches, and a
+        tag that is not the current version is a mismatch: 412 `version_conflict` with the current
+        version in `details.version`.
       schema: {type: string}
     Limit:
       name: limit
@@ -1260,11 +1297,17 @@ components:
   schemas:
     Me:
       type: object
-      required: [sub, name, isMaintainer, isAdmin]
+      required: [sub, name, email, roles, allowed, isMaintainer, isAdmin]
       additionalProperties: false
       properties:
         sub: {type: string, description: Subject of the access token.}
         name: {type: string, description: Display name.}
+        email: {type: [string, "null"], description: "The token's `email` claim; null when it has none."}
+        roles:
+          type: array
+          description: The roles of this service in effect for the caller (not the identity provider's role names), in the order user, maintainer, admin. Empty when `allowed` is false.
+          items: {type: string, enum: [user, maintainer, admin]}
+        allowed: {type: boolean, description: "Whether the caller passes `ALLOWED_ROLES` (always true when it is unset, and for maintainers and admins)."}
         isMaintainer: {type: boolean, description: True for maintainers and admins.}
         isAdmin: {type: boolean}
     UnitCategory:
@@ -1802,12 +1845,32 @@ components:
       enum: [category, parameter_template, part, company, manufacturer_part, supplier_part]
     Change:
       type: object
-      required: [before, after]
+      required: [field, from, to]
       additionalProperties: false
       description: The value of one field before and after a change. Values are free-form JSON.
       properties:
-        before: {}
-        after: {}
+        field: {type: string, description: "JSON path of the changed value, such as `name`, `parameters[0].value` or `aliases[1]`."}
+        from: {description: The old value; null when there was none.}
+        to: {description: The new value; null when there is none.}
+    Blocker:
+      type: object
+      required: [objectType, count, sample]
+      additionalProperties: false
+      description: The objects of one type that block a delete or modification.
+      properties:
+        objectType: {$ref: "#/components/schemas/AuditObjectType"}
+        count: {type: integer, minimum: 1, description: Total number of blocking objects of this type.}
+        sample:
+          type: array
+          maxItems: 5
+          description: The first of them, ordered by id.
+          items:
+            type: object
+            required: [id, label]
+            additionalProperties: false
+            properties:
+              id: {$ref: "#/components/schemas/Id"}
+              label: {type: string, description: "The name; the `mpn` of a manufacturer part; the `sku`, else the `url`, of a supplier part."}
     AuditEvent:
       type: object
       required: [id, actor, action, objectType, objectId, at, changes, importId]
@@ -1815,12 +1878,15 @@ components:
       description: |
         One change to one object, written in the same transaction as the change.
 
-        `changes` maps each changed field to `{before, after}` (values are free-form JSON):
-        - `create`: every field of the new object, with `before` null for every field.
-        - `update`: only the fields that changed. A category's bindings appear as `parameters`, a part's own parameter values as `parameters`.
+        `changes` lists the changed values as `{field, from, to}`, ordered by field name with
+        array elements in index order. `field` is a JSON path: objects and arrays are expanded
+        into their leaves (`parameters[0].value`, `choices[1]`), and only the leaves that differ
+        are listed. An empty array or object with no counterpart is itself a leaf.
+        - `create`: every leaf of the new object, with `from` null.
+        - `update`: only what changed. A category's bindings appear as `parameters`, a part's own parameter values as `parameters`.
         - `deactivate` and `activate`: `status` only.
-        - `delete`: every field of the object as it was, with `after` null for every field (a deleted category also has `parameters` with its bindings). Deleting a part writes one more `delete` event for each manufacturer part and supplier part deleted with it.
-        - `import` (a batch import): the action is always `import` and `importId` is shared by the whole batch. `changes.before` null means the object was created by the import: `before` is null for every field of a created object, whereas an object that already existed shows `before` values for the fields the import changed.
+        - `delete`: every leaf of the object as it was, with `to` null (a deleted category also has `parameters` with its bindings). Deleting a part writes one more `delete` event for each manufacturer part and supplier part deleted with it.
+        - `import` (a batch import): the action is always `import` and `importId` is shared by the whole batch. An object created by the import has an event listing all its fields with `from` null; an object that already existed lists only what the import changed. `from` being null everywhere does not by itself mean a creation: adding the first elements to a list (a category's first bindings) looks the same.
       properties:
         id: {type: string}
         actor: {$ref: "#/components/schemas/Actor"}
@@ -1831,8 +1897,11 @@ components:
         objectId: {type: string}
         at: {type: string, format: date-time}
         changes:
-          type: object
-          additionalProperties: {$ref: "#/components/schemas/Change"}
+          type: array
+          items: {$ref: "#/components/schemas/Change"}
+          example:
+            - {field: name, from: M3 screw, to: M3x10 screw}
+            - {field: "parameters[0].value", from: "8", to: "10"}
         importId:
           type: [string, "null"]
           description: Set on events written by a batch import; the whole batch shares one id.
@@ -2129,13 +2198,18 @@ components:
       properties:
         code:
           type: string
-          description: A code of the single-object endpoints (`invalid_request`, `duplicate`, `in_use`, `invalid_variant`, `invalid_parent`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, ...).
+          description: A code of the single-object endpoints (`invalid_request`, `duplicate`, `blocked_by_dependency`, `invalid_variant`, `invalid_parent`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, ...).
         message: {type: string}
         field: {type: string, description: "The field of the item the error is about, as the item spelled it (e.g. `name`, `categoryRef`, `parameters[0].templateRef`)."}
         details:
           type: object
           additionalProperties: true
           description: Extra data as in the standard error; for an `invalid_request` field error, `fieldCode` is the field's code.
+          properties:
+            fieldCode: {type: string}
+            blockers:
+              type: array
+              items: {$ref: "#/components/schemas/Blocker"}
     ImportMatch:
       type: object
       additionalProperties: false
@@ -2220,7 +2294,7 @@ components:
             - incompatible_unit
             - invalid_value
             - duplicate
-            - in_use
+            - blocked_by_dependency
             - invalid_parent
             - invalid_variant
         message:
@@ -2233,21 +2307,16 @@ components:
             number of items sent and `maxItems` the limit. For `invalid_request`, `fields` lists the
             invalid fields (every problem at once); `duplicate` also lists the conflicting
             fields there. For `version_conflict` on a single object, `version` is the current version. For a failed real batch import (400 `invalid_request`, 412 `version_conflict`, 428 `if_match_required`), `items` is the per-item results and `summary` the counts of the import report. For
-            `in_use` on a parameter template, `affectedParts` is the number of parts whose
-            values the change would invalidate; on a part, `affectedSupplierParts` is the number of supplier parts whose `packUnit` a unit change would make incompatible; on a company, `affectedManufacturerParts` and `affectedSupplierParts` count the parts that stop it from losing a role. For a delete refused with `in_use`, the counts of what still references the object: `subcategoryCount` and `partCount` (category), `categoryCount` and `partCount` (parameter template), `variantCount` (part), `manufacturerPartCount` and `supplierPartCount` (company), `supplierPartCount` (manufacturer part). Always present, possibly empty.
+            `blocked_by_dependency`, `blockers` lists what stands in the way. Always present, possibly empty.
           additionalProperties: true
           properties:
             fields:
               type: array
               items: {$ref: "#/components/schemas/FieldError"}
             version: {type: integer}
-            affectedParts: {type: integer}
-            affectedSupplierParts: {type: integer}
-            affectedManufacturerParts: {type: integer}
-            subcategoryCount: {type: integer}
-            partCount: {type: integer}
-            categoryCount: {type: integer}
-            variantCount: {type: integer}
+            blockers:
+              type: array
+              items: {$ref: "#/components/schemas/Blocker"}
             items:
               description: Number of items in an oversized import (`payload_too_large`), or the per-item results of a failed real import (same objects as `items` of the report).
               oneOf:
@@ -2256,8 +2325,6 @@ components:
                   items: {$ref: "#/components/schemas/ImportItemReport"}
             summary: {$ref: "#/components/schemas/ImportSummary"}
             maxItems: {type: integer, description: The import item limit.}
-            manufacturerPartCount: {type: integer}
-            supplierPartCount: {type: integer}
     FieldError:
       type: object
       required: [field, code, message]
@@ -2265,8 +2332,8 @@ components:
         field: {type: string, description: "JSON name of the field, e.g. `name`, `parentId`, `choices[1]`, `parameters[0].templateId`."}
         code:
           type: string
-          enum: [required, invalid, too_long, surrounding_whitespace, not_found, duplicate]
-          description: "`required` (missing, or an empty string where null is meant), `invalid`, `too_long`, `surrounding_whitespace`, `not_found` (a referenced object does not exist), `duplicate`."
+          enum: [required, invalid, too_long, too_short, out_of_range, surrounding_whitespace, not_found, duplicate, unknown_field]
+          description: "`required` (missing, or an empty string where null is meant), `invalid`, `too_long`, `too_short`, `out_of_range` (a number outside its allowed range), `surrounding_whitespace`, `not_found` (a referenced object does not exist), `duplicate`, `unknown_field` (the endpoint has no such field)."
         message: {type: string}
   responses:
     BadRequest:
@@ -2310,6 +2377,7 @@ components:
       headers:
         <<: *errorHeaders
         ETag: {$ref: "#/components/headers/ETag"}
+        Location: {$ref: "#/components/headers/Location"}
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Category"}
@@ -2340,6 +2408,7 @@ components:
       headers:
         <<: *errorHeaders
         ETag: {$ref: "#/components/headers/ETag"}
+        Location: {$ref: "#/components/headers/Location"}
       content:
         application/json:
           schema: {$ref: "#/components/schemas/ParameterTemplate"}
@@ -2370,6 +2439,7 @@ components:
       headers:
         <<: *errorHeaders
         ETag: {$ref: "#/components/headers/ETag"}
+        Location: {$ref: "#/components/headers/Location"}
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Part"}
@@ -2392,6 +2462,7 @@ components:
       headers:
         <<: *errorHeaders
         ETag: {$ref: "#/components/headers/ETag"}
+        Location: {$ref: "#/components/headers/Location"}
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Company"}
@@ -2420,6 +2491,7 @@ components:
       headers:
         <<: *errorHeaders
         ETag: {$ref: "#/components/headers/ETag"}
+        Location: {$ref: "#/components/headers/Location"}
       content:
         application/json:
           schema: {$ref: "#/components/schemas/ManufacturerPart"}
@@ -2448,6 +2520,7 @@ components:
       headers:
         <<: *errorHeaders
         ETag: {$ref: "#/components/headers/ETag"}
+        Location: {$ref: "#/components/headers/Location"}
       content:
         application/json:
           schema: {$ref: "#/components/schemas/SupplierPart"}
@@ -2484,7 +2557,7 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     Conflict:
-      description: 409. `invalid_transition`, `duplicate`, `in_use`, `invalid_parent` or `invalid_variant`.
+      description: 409. `invalid_transition`, `duplicate`, `blocked_by_dependency`, `invalid_parent` or `invalid_variant`.
       headers: *errorHeaders
       content:
         application/json:
@@ -2502,7 +2575,7 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     PayloadTooLarge:
-      description: 413 `payload_too_large`. The body exceeds 10 MB or an import exceeds the item limit.
+      description: 413 `payload_too_large`. The body exceeds 1 MiB (10 MiB for `POST /imports`), or an import exceeds the item limit.
       headers: *errorHeaders
       content:
         application/json:
