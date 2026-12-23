@@ -124,24 +124,37 @@ func checkMarkdown(source string, problems []syncrepo.Problem) string {
 	return markdown(head, []section{{"Errors", "errors", problemEntries(problems)}})
 }
 
+func changeLines(changes []store.Change) []string {
+	lines := make([]string, len(changes))
+	for i, c := range changes {
+		lines[i] = code(c.Field) + ": " + code(show(c.From)) + " → " + code(show(c.To))
+	}
+	return lines
+}
+
 // reportMarkdown is the report of a preview.
 func reportMarkdown(rep *external.Report) string {
 	s := rep.Summary
 	head := markdownTitle + fmt.Sprintf("Source %s at version %d.\n\n", code(rep.Source), rep.BaseVersion) +
-		fmt.Sprintf("**%d errors.** Create %d, update %d, activate %d, deactivate %d, delete %d, unchanged %d.\n",
-			s.Errors, s.Create, s.Update, s.Activate, s.Deactivate, s.Delete, s.Unchanged)
+		fmt.Sprintf("**%d errors.** Create %d, adopt %d, update %d, activate %d, deactivate %d, delete %d, unchanged %d.\n",
+			s.Errors, s.Create, s.Adopt, s.Update, s.Activate, s.Deactivate, s.Delete, s.Unchanged)
 	if rep.Removals > 0 {
 		head += fmt.Sprintf("\n> **This removes %d records** (maximum %d).\n", rep.Removals, rep.MaxRemovals)
 	}
 	if rep.Removals > rep.MaxRemovals {
 		head += "> **More than the maximum: an apply would be refused.**\n"
 	}
-	if s.Errors == 0 && s.Create+s.Update+s.Activate+rep.Removals == 0 {
+	if s.Adopt > 0 {
+		head += fmt.Sprintf("\n> **This takes over %d objects of partbook for good.**\n", s.Adopt)
+	}
+	if s.Errors == 0 && s.Create+s.Adopt+s.Update+s.Activate+rep.Removals == 0 {
 		head += "\nNo changes.\n"
 	}
 	removals := section{title: "Removals", noun: "removals"}
 	changes := section{title: "Changes", noun: "changed records"}
 	creates := section{title: "New records", noun: "new records"}
+	// Those that change content come first, so that a cut keeps them.
+	var adopts, plainAdopts []string
 	for _, it := range rep.Items {
 		name := fmt.Sprintf("%s %s in %s", kindLabel(it.Kind), code(it.Key), code(it.Path))
 		switch {
@@ -154,17 +167,18 @@ func reportMarkdown(rep *external.Report) string {
 		case len(it.Errors) > 0:
 		case it.Action == store.ActionCreate:
 			creates.entries = append(creates.entries, "- "+name+"\n")
+		case it.Action == external.ActionAdopt && len(it.Changes) == 0:
+			plainAdopts = append(plainAdopts, "- "+name+"\n")
+		case it.Action == external.ActionAdopt:
+			adopts = append(adopts, entry(name, changeLines(it.Changes)))
 		default:
 			if it.Action == store.ActionActivate {
 				name = "**Activate** " + name
 			}
-			lines := make([]string, len(it.Changes))
-			for i, c := range it.Changes {
-				lines[i] = code(c.Field) + ": " + code(show(c.From)) + " → " + code(show(c.To))
-			}
-			changes.entries = append(changes.entries, entry(name, lines))
+			changes.entries = append(changes.entries, entry(name, changeLines(it.Changes)))
 		}
 	}
 	errs := section{"Errors", "errors", problemEntries(itemProblems(rep.Items))}
-	return markdown(head, []section{removals, errs, changes, creates})
+	adoptions := section{"Taken over", "records taken over", append(adopts, plainAdopts...)}
+	return markdown(head, []section{removals, errs, adoptions, changes, creates})
 }

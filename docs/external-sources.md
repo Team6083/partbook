@@ -22,9 +22,10 @@ Every object the job creates is managed by the source: `managedBy` is
 even an admin; change it at the source. The one exception is that an admin may
 delete an **inactive** part, manufacturer part or supplier part.
 
-- The job only touches what its source owns. It does not adopt objects that
-  were created in partbook or by another source: a record that takes a name
-  (or MPN, SKU, ...) they hold is a `duplicate` error.
+- The job only touches what its source owns, and what a record explicitly
+  [takes over](#taking-over-existing-data) with `adopt`. Otherwise a record
+  that takes a name (or MPN, SKU, ...) held by an object of partbook or of
+  another source is a `duplicate` error.
 - Data managed by partbook may refer to yours (a part in your category). That
   can block a change or a delete (`blocked_by_dependency`).
 - Removing a source from `EXTERNAL_SOURCES` does not release anything: its
@@ -63,6 +64,8 @@ delete an **inactive** part, manufacturer part or supplier part.
 - References (`parent`, `category`, `variantOf`, `template`, `company`,
   `manufacturerPart`) are keys of records in the same state, never ids. You
   cannot refer to an object that the source does not own.
+- A record may have `"adopt": {"id": "...", "version": 3}` to
+  [take over an existing object](#taking-over-existing-data).
 - `path` says where the record is maintained. Manufacturer and supplier parts
   take the path of their part. If the source has a URL, the file opens at
   `url + "/" + path` (percent-encode each segment of the path).
@@ -90,6 +93,48 @@ Records that are no longer listed are removed:
   nothing refers to them any more. Inactive objects count. A category, template
   or company that a removed part used therefore stays in use: keep it in the
   state, or have an admin delete the inactive objects first.
+
+## Taking over existing data
+
+A source can take over objects that are maintained in partbook. They keep
+their ids, so links from other systems keep working; `createdAt` and
+`createdBy` stay too.
+
+**This cannot be undone.** Once an object is managed by a source, there is no
+way to hand it back to partbook.
+
+A record takes over an object with `adopt`: the object's id, and the version it
+had when the record was written. Every record type takes it, also nested
+manufacturer and supplier parts. [`partbook-sync export`](partbook-sync.md#export)
+writes it. The steps:
+
+1. **Export** what the source is to own.
+2. **Review** the files in a pull request.
+3. **Preview** them. Adoptions are reported as `adopt`, with the differences in
+   content between the object and the record. Nothing else differs for an
+   unedited export.
+4. **Merge.**
+5. **Apply.** The objects become the source's, in the same transaction as
+   everything else.
+
+What a record can refer to is still only what the source owns, so everything
+the records refer to must be taken over with them: the category of a part and
+its parents, the parameter templates, the companies, the template part of a
+variant. The other direction is free: what partbook manages may go on referring
+to adopted objects, and objects that are not listed stay as they are, also the
+other manufacturer parts of an adopted part.
+
+If someone changes an object between the export and the apply, the record fails
+with `version_conflict` and nothing is written, so that the change is not
+overwritten. Refresh the record ([how](partbook-sync.md#refreshing-a-record))
+or, after checking the change is in the record, set `adopt.version` to the
+current version. A record also fails when its object does not exist, is
+inactive, or is managed by another source; partbook never creates a new object
+in place of one it cannot take over.
+
+After the apply, `adopt` has no effect and may stay in the file. Removing it
+changes nothing. An adopted object is from then on like any other record of the
+source: removing the record deactivates or deletes it.
 
 ## Preview
 

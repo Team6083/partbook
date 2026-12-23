@@ -9,9 +9,12 @@ import (
 	"github.com/team6083/partbook/internal/store"
 )
 
-// ActionUnchanged is the action of a record that is already as desired; the
-// others are the store's.
-const ActionUnchanged = "unchanged"
+// The actions of a record besides the store's: it is already as desired, or it
+// takes over an object that partbook manages (see Adopt).
+const (
+	ActionUnchanged = "unchanged"
+	ActionAdopt     = "adopt"
+)
 
 // Report is the outcome of a Preview or an Apply.
 type Report struct {
@@ -51,6 +54,7 @@ func (r *Report) FailureError() *apierr.Error {
 // Summary counts the records without errors by action, and all errors.
 type Summary struct {
 	Create     int `json:"create"`
+	Adopt      int `json:"adopt"`
 	Update     int `json:"update"`
 	Activate   int `json:"activate"`
 	Deactivate int `json:"deactivate"`
@@ -64,7 +68,8 @@ type Item struct {
 	Kind string `json:"kind"`
 	Key  string `json:"key"`
 	Path string `json:"path"`
-	// ID is omitted for a record that was not created (preview or failed run).
+	// ID is omitted for a record that has no object: not created (preview or
+	// failed run), or an adoption that did not get one.
 	ID     string `json:"id,omitempty"`
 	Action string `json:"action"`
 	// Changes are in the vocabulary of the input: keys, not ids. Empty for a
@@ -96,6 +101,8 @@ func (r *run) report(baseVersion int, dryRun bool) *Report {
 			switch o.action {
 			case store.ActionCreate:
 				rep.Summary.Create++
+			case ActionAdopt:
+				rep.Summary.Adopt++
 			case store.ActionUpdate:
 				rep.Summary.Update++
 			case store.ActionActivate:
@@ -110,7 +117,7 @@ func (r *run) report(baseVersion int, dryRun bool) *Report {
 			}
 		}
 		it := Item{Kind: o.kind, Key: o.key, Path: o.path, Action: o.action, Changes: o.changes, Errors: o.errs}
-		if o.action != store.ActionCreate || (!dryRun && !failed) {
+		if o.adopting && o.adopted || !o.adopting && (o.action != store.ActionCreate || !dryRun && !failed) {
 			it.ID = o.id.Hex()
 		}
 		if it.Changes == nil {

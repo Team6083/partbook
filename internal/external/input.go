@@ -19,9 +19,18 @@ func (s *State) Count() int {
 	return n
 }
 
+// Adopt names an existing object that the record takes over instead of
+// creating one: its id, and the version it had when the record was written.
+// Once the source manages the object, naming its id has no effect.
+type Adopt struct {
+	ID      string `json:"id" yaml:"id,omitempty"`
+	Version int    `json:"version" yaml:"version,omitempty"`
+}
+
 // Category is one category with its own parameter bindings.
 type Category struct {
 	Key         string              `json:"key" yaml:"key,omitempty"`
+	Adopt       *Adopt              `json:"adopt,omitempty" yaml:"adopt,omitempty"`
 	Path        string              `json:"path" yaml:"-"`
 	Name        string              `json:"name" yaml:"name,omitempty"`
 	Description string              `json:"description" yaml:"description,omitempty"`
@@ -38,6 +47,7 @@ type CategoryParameter struct {
 // ParameterTemplate is one parameter template.
 type ParameterTemplate struct {
 	Key         string   `json:"key" yaml:"key,omitempty"`
+	Adopt       *Adopt   `json:"adopt,omitempty" yaml:"adopt,omitempty"`
 	Path        string   `json:"path" yaml:"-"`
 	Name        string   `json:"name" yaml:"name,omitempty"`
 	Description string   `json:"description" yaml:"description,omitempty"`
@@ -49,6 +59,7 @@ type ParameterTemplate struct {
 // Company is one company.
 type Company struct {
 	Key             string   `json:"key" yaml:"key,omitempty"`
+	Adopt           *Adopt   `json:"adopt,omitempty" yaml:"adopt,omitempty"`
 	Path            string   `json:"path" yaml:"-"`
 	Name            string   `json:"name" yaml:"name,omitempty"`
 	Website         *string  `json:"website" yaml:"website,omitempty"`
@@ -63,6 +74,7 @@ type Company struct {
 // parts. The absent flags and trackingMode take the defaults of a new part.
 type Part struct {
 	Key               string             `json:"key" yaml:"key,omitempty"`
+	Adopt             *Adopt             `json:"adopt,omitempty" yaml:"adopt,omitempty"`
 	Path              string             `json:"path" yaml:"-"`
 	Name              string             `json:"name" yaml:"name,omitempty"`
 	Description       string             `json:"description" yaml:"description,omitempty"`
@@ -90,6 +102,7 @@ type ParameterValue struct {
 // path it takes.
 type ManufacturerPart struct {
 	Key         string  `json:"key" yaml:"key,omitempty"`
+	Adopt       *Adopt  `json:"adopt,omitempty" yaml:"adopt,omitempty"`
 	Company     string  `json:"company" yaml:"company,omitempty"`
 	MPN         string  `json:"mpn" yaml:"mpn,omitempty"`
 	URL         *string `json:"url" yaml:"url,omitempty"`
@@ -100,6 +113,7 @@ type ManufacturerPart struct {
 // takes. ManufacturerPart is a manufacturer part of the same part.
 type SupplierPart struct {
 	Key              string  `json:"key" yaml:"key,omitempty"`
+	Adopt            *Adopt  `json:"adopt,omitempty" yaml:"adopt,omitempty"`
 	Company          string  `json:"company" yaml:"company,omitempty"`
 	ManufacturerPart *string `json:"manufacturerPart" yaml:"manufacturerPart,omitempty"`
 	SKU              *string `json:"sku" yaml:"sku,omitempty"`

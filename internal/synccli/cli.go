@@ -34,7 +34,7 @@ commands:
   version    print the source's version number
   preview    show what applying the files would change
   apply      make the server's data of the source equal to the files
-  export     write data that partbook manages as files
+  export     write data that partbook manages as files, to be taken over
   help       show this help
 
 flags:
@@ -44,6 +44,8 @@ flags:
   --markdown FILE    preview: also write a report for a pull request comment
   --version N        apply: the version the files are applied on (required)
   --category ID      export: only parts of this category and below (repeatable)
+  --no-adopt         export: leave out adopt, for files that are applied to
+                     another server
 
 "partbook-sync --version" prints the version of this program.
 
@@ -73,6 +75,7 @@ type cli struct {
 	maxRemovals   int // -1: not given
 	version       int // 0: not given
 	categories    []string
+	noAdopt       bool
 
 	// unknownOutcome is set when a request failed in a way that does not tell
 	// whether the server carried it out.
@@ -126,6 +129,7 @@ func Main(ctx context.Context, args []string, getenv func(string) (string, bool)
 		number("max-removals", 0, &c.maxRemovals)
 		number("version", 1, &c.version)
 	case "export":
+		fs.BoolVar(&c.noAdopt, "no-adopt", false, "")
 		fs.Func("category", "", func(s string) error {
 			c.categories = append(c.categories, s)
 			return nil

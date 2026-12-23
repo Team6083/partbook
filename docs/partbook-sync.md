@@ -122,19 +122,22 @@ partbook-sync check   [--dir DIR]
 partbook-sync version [--dir DIR]
 partbook-sync preview [--dir DIR] [--max-removals N] [--markdown FILE]
 partbook-sync apply   [--dir DIR] --version N [--max-removals N]
-partbook-sync export  [--dir DIR] [--category ID ...]
+partbook-sync export  [--dir DIR] [--category ID ...] [--no-adopt]
 partbook-sync help
 ```
 
 - `check` needs no server. It prints every problem at once, one per line as
   `path: [key] field: message`. It applies the rules of the server that need no
   stored data. Only the server can tell that a name, MPN or SKU is taken by
-  data outside the source, that a key belongs to a removed record, or that
+  data outside the source, that a key belongs to a removed record, that an
+  object to adopt is missing or has changed, or that
   other data blocks a change or removal: that is what `preview` is for.
 - `version` prints the version number of the source, and nothing else.
 - `preview` runs `check`, asks the server what an apply would change and prints
-  it, removals first. It fails when there are errors or more removals than
-  allowed. `--markdown FILE` also writes a report for a pull request comment,
+  it: removals first, then errors, then the objects of partbook that would be
+  [taken over](external-sources.md#taking-over-existing-data), then the rest.
+  It fails when there are errors or more removals than allowed.
+  `--markdown FILE` also writes a report for a pull request comment,
   of at most 60,000 characters; it says how much it left out, and always has
   the counts.
 - `apply` runs `check`, then sends the files. The server writes everything or
@@ -224,28 +227,59 @@ partbook-sync export --dir data --category 0123456789abcdef01234567
 as files. `partbook.yaml` must exist already. Without `--category` it writes
 everything; with it (repeatable, category ids) the parts of those categories
 and their subcategories, and what they need: categories, parameter templates,
-companies and template parts.
+companies and template parts, each part with its manufacturer and supplier
+parts.
+
+Every record has `adopt`, the id and version of its object:
+
+```yaml
+key: acme
+adopt:
+  id: 65f0c1a2b3c4d5e6f7a8b9c0
+  version: 3
+name: Acme
+isManufacturer: true
+```
+
+The next apply of the files [takes the objects over](external-sources.md#taking-over-existing-data)
+for good: they keep their ids, are changed only in the files from then on, and
+cannot be handed back to partbook. Preview before merging. With `--no-adopt`
+the field is left out, to load the files into **another** server that does not
+have this data; applying them where they came from would fail with `duplicate`
+errors.
 
 - Keys are made from names, and for manufacturer and supplier parts from the
   part's key and the MPN or SKU. Where nothing is left (a name in Chinese, a
   supplier part without SKU) the key is the kind and the object's id. Files are
   named `<key>.yaml`, parts and categories in folders named by category keys.
-- Existing files are never overwritten. Objects the source manages already are
-  not written again; references to them use their keys.
+- Existing files are never overwritten. Objects that a file adopts already, and
+  objects the source manages, are not written again; references to them use
+  their keys. So you can export one category after another into one directory.
+  With `--no-adopt` the files do not say which object they are, so export in
+  one run, with every `--category` you want.
 - Inactive parts, manufacturer parts and supplier parts cannot be written, nor
   can those of an inactive part; their number is printed. Any other active
   record that refers to an inactive one (a variant of an inactive template)
   stops the export, as does a reference to another source's data.
-- Manufacturer and supplier parts that partbook manages under a part of a source
-  are listed and not written; add them to that part's file.
+- A manufacturer or supplier part that partbook manages under a part whose file
+  exists already is listed with its `adopt` values and not written; add it to
+  that part's file.
 - Then `check` runs on the whole directory.
 
-Limits:
+The data is read page by page, not at one instant. An object edited meanwhile,
+or later, fails at apply with `version_conflict` instead of being overwritten.
+This is not so with `--no-adopt`: do not edit the data while exporting.
 
-- **Applying exported files to the server they came from fails** with
-  `duplicate` errors: a source cannot take over existing objects yet. They can
-  be applied to another server that does not have this data.
-- Export in one run, with every `--category` you want. A second export into the
-  same directory does not recognise what the first one wrote and writes shared
-  records again under new keys, which `check` reports as duplicates.
-- The data is read page by page, not at one instant. Do not edit it meanwhile.
+### Refreshing a record
+
+When an object changed after it was exported, delete its file and run `export`
+again, without `--category` or with all the ones you used before. The file
+comes back with the current content and version. Deleting a part's file also refreshes its
+manufacturer and supplier parts. Your own edits to the file are lost, so make
+them again.
+
+The key comes out the same when nothing that it is made from changed. It is
+different when the name (MPN, SKU) changed, or when you had edited the key by
+hand. If other files refer to the old key, put that key back into the new file
+(`check` reports references to a key that is missing). Before the first apply
+this is safe; never change a key afterwards.
