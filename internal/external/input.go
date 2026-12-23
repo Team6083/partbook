@@ -10,6 +10,15 @@ type State struct {
 	Parts              []Part              `json:"parts"`
 }
 
+// Count is the number of records of all types, nested ones included.
+func (s *State) Count() int {
+	n := len(s.Categories) + len(s.ParameterTemplates) + len(s.Companies) + len(s.Parts)
+	for _, p := range s.Parts {
+		n += len(p.ManufacturerParts) + len(p.SupplierParts)
+	}
+	return n
+}
+
 // Category is one category with its own parameter bindings.
 type Category struct {
 	Key         string              `json:"key"`

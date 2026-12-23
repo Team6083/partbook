@@ -62,15 +62,15 @@ func TestScale(t *testing.T) {
 				changed.Parts[i].Description = "changed"
 				changed.Parts[i].ManufacturerParts[0].Description = "changed"
 			}
-			version := 0
+			version := 1
 			measure := func(name string, state external.State, preview bool) bool {
 				start := time.Now()
 				var rep *external.Report
 				var err error
 				if preview {
-					rep, err = e.ext.Preview(e.ctx, actor, "repo", state)
+					rep, err = e.ext.Preview(e.ctx, actor, "repo", noLimit, state)
 				} else {
-					rep, err = e.ext.Apply(e.ctx, actor, "repo", version, state)
+					rep, err = e.ext.Apply(e.ctx, actor, "repo", version, noLimit, state)
 				}
 				d := time.Since(start).Round(time.Millisecond)
 				if err != nil {

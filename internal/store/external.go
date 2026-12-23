@@ -6,10 +6,13 @@ package store
 // documents the given source does not own.
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -121,6 +124,9 @@ func (s *Store) WriteManaged(ctx context.Context, actor Actor, source string, wr
 	if len(audits) == 0 {
 		return nil
 	}
+	slices.SortFunc(audits, func(a, b audit) int {
+		return cmp.Or(strings.Compare(a.objectType, b.objectType), bytes.Compare(a.id[:], b.id[:]))
+	})
 	// The events are inserted in the order of the audit indexes that lead with
 	// objectType and objectId. MongoDB slows down by orders of magnitude when
 	// a large transaction inserts between keys that it has not committed yet
@@ -171,19 +177,24 @@ func (s *Store) SetAncestorIDs(ctx context.Context, ancestors map[bson.ObjectID]
 	return err
 }
 
+// firstSourceVersion is the version of a source before anything changed it. It
+// must not be 0: that is httpx.NoMatchVersion, the version of an If-Match that
+// never matches.
+const firstSourceVersion = 1
+
 // sourceRecord is a document of the externalSources collection.
 type sourceRecord struct {
 	Name    string `bson:"_id"`
 	Version int    `bson:"version"`
 }
 
-// SourceVersion returns the version of the last apply of a source that
-// changed something; 0 when there was none.
+// SourceVersion returns the version of a source: 1, plus one for every apply
+// that changed something.
 func (s *Store) SourceVersion(ctx context.Context, name string) (int, error) {
 	var r sourceRecord
 	err := s.DB.Collection(ExternalSources).FindOne(ctx, bson.D{{Key: "_id", Value: name}}).Decode(&r)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return 0, nil
+		return firstSourceVersion, nil
 	}
 	return r.Version, err
 }
@@ -196,7 +207,10 @@ func (s *Store) SourceVersion(ctx context.Context, name string) (int, error) {
 func (s *Store) LockSource(ctx context.Context, name string) (int, error) {
 	var r sourceRecord
 	err := s.DB.Collection(ExternalSources).FindOneAndUpdate(ctx, bson.D{{Key: "_id", Value: name}},
-		bson.D{{Key: "$inc", Value: bson.D{{Key: "lock", Value: 1}}}},
+		bson.D{
+			{Key: "$inc", Value: bson.D{{Key: "lock", Value: 1}}},
+			{Key: "$setOnInsert", Value: bson.D{{Key: "version", Value: firstSourceVersion}}},
+		},
 		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&r)
 	return r.Version, err
 }

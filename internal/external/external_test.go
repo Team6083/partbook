@@ -1,6 +1,7 @@
 package external_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/catalog"
@@ -48,6 +50,9 @@ func newEnv(t *testing.T) *env {
 	return &env{t: t, ctx: context.Background(), st: st, ext: external.New(st),
 		cat: catalog.New(st), parts: parts.New(st), src: sourcing.New(st)}
 }
+
+// noLimit is a maxRemovals that no test reaches.
+const noLimit = 1 << 30
 
 func ptr[T any](v T) *T { return &v }
 
@@ -90,7 +95,7 @@ func (e *env) version(source string) int {
 
 func (e *env) run(source string, s external.State) *external.Report {
 	e.t.Helper()
-	rep, err := e.ext.Apply(e.ctx, actor, source, e.version(source), s)
+	rep, err := e.ext.Apply(e.ctx, actor, source, e.version(source), noLimit, s)
 	if err != nil {
 		e.t.Fatalf("apply: %v", err)
 	}
@@ -248,7 +253,7 @@ func TestFirstApplyAndUnchanged(t *testing.T) {
 	e := newEnv(t)
 	rep := e.apply(base())
 	want := external.Summary{Create: 10}
-	if rep.Summary != want || rep.BaseVersion != 0 || rep.Version != 1 || e.version("repo") != 1 {
+	if rep.Summary != want || rep.BaseVersion != 1 || rep.Version != 2 || e.version("repo") != 2 {
 		t.Fatalf("report %s", dumpJSON(rep))
 	}
 	for _, it := range rep.Items {
@@ -263,7 +268,8 @@ func TestFirstApplyAndUnchanged(t *testing.T) {
 			t.Errorf("%s version", it.Key)
 		}
 	}
-	if got := changeFields(item(t, rep, "resistors").Changes); !slices.Contains(got, "parent") || !slices.Contains(got, "parameters[0].template") {
+	// The changes of a create are only in its audit event.
+	if got := item(t, rep, "resistors").Changes; got == nil || len(got) != 0 {
 		t.Errorf("category changes %v", got)
 	}
 	if !slices.Contains(changeFields(eventsOf(e, "resistors")[0].Changes), "parameters[1].required") {
@@ -275,7 +281,7 @@ func TestFirstApplyAndUnchanged(t *testing.T) {
 
 	before := e.dump()
 	rep = e.apply(base())
-	if rep.Summary != (external.Summary{Unchanged: 10}) || len(rep.Items) != 0 || rep.Version != 1 || rep.BaseVersion != 1 {
+	if rep.Summary != (external.Summary{Unchanged: 10}) || len(rep.Items) != 0 || rep.Version != 2 || rep.BaseVersion != 2 {
 		t.Errorf("report %s", dumpJSON(rep))
 	}
 	e.same(before)
@@ -284,7 +290,7 @@ func TestFirstApplyAndUnchanged(t *testing.T) {
 	s := base()
 	part(&s, "r-10k").Path = "p/moved.yaml"
 	rep = e.apply(s)
-	if rep.Summary != (external.Summary{Update: 3, Unchanged: 7}) || rep.Version != 2 {
+	if rep.Summary != (external.Summary{Update: 3, Unchanged: 7}) || rep.Version != 3 {
 		t.Errorf("report %s", dumpJSON(rep))
 	}
 	if got := changeFields(item(t, rep, "r-10k-dk").Changes); !slices.Equal(got, []string{"path"}) {
@@ -633,7 +639,7 @@ func TestDuplicateKeyFailsTheRequest(t *testing.T) {
 		{Key: "a", Path: "a", Name: "\u00e9", Type: "text"}, {Key: "b", Path: "b", Name: "e\u0301", Type: "text"},
 	}}
 	before := e.dump()
-	_, err := e.ext.Apply(e.ctx, actor, "repo", 0, s)
+	_, err := e.ext.Apply(e.ctx, actor, "repo", 1, noLimit, s)
 	if err == nil || apierr.From(err).Code != apierr.CodeDuplicate {
 		t.Errorf("error %v", err)
 	}
@@ -720,7 +726,7 @@ func TestSeveralErrorsAtOnce(t *testing.T) {
 	wantError(t, rep, "r-10k-yageo", apierr.CodeInvalidRequest, "key")
 
 	for _, name := range []string{"", "Repo", "a..b", strings.Repeat("a", 51)} {
-		if _, err := e.ext.Preview(e.ctx, actor, name, base()); err == nil || apierr.From(err).Code != apierr.CodeInvalidRequest {
+		if _, err := e.ext.Preview(e.ctx, actor, name, noLimit, base()); err == nil || apierr.From(err).Code != apierr.CodeInvalidRequest {
 			t.Errorf("source %q: %v", name, err)
 		}
 	}
@@ -731,7 +737,7 @@ func TestPreviewMatchesApply(t *testing.T) {
 	preview := func(s external.State) *external.Report {
 		t.Helper()
 		before := e.dump()
-		rep, err := e.ext.Preview(e.ctx, actor, "repo", s)
+		rep, err := e.ext.Preview(e.ctx, actor, "repo", noLimit, s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -764,7 +770,7 @@ func TestPreviewMatchesApply(t *testing.T) {
 
 func TestVersionConflictAndConcurrentApplies(t *testing.T) {
 	e := newEnv(t)
-	for round, version := range []int{0, 1} {
+	for round, version := range []int{1, 2} {
 		var wg sync.WaitGroup
 		errs := make([]error, 4)
 		for i := range errs {
@@ -773,7 +779,7 @@ func TestVersionConflictAndConcurrentApplies(t *testing.T) {
 				defer wg.Done()
 				s := base()
 				s.Categories[0].Description = fmt.Sprintf("%d %d", round, i)
-				_, errs[i] = e.ext.Apply(e.ctx, actor, "repo", version, s)
+				_, errs[i] = e.ext.Apply(e.ctx, actor, "repo", version, noLimit, s)
 			}()
 		}
 		wg.Wait()
@@ -793,7 +799,7 @@ func TestVersionConflictAndConcurrentApplies(t *testing.T) {
 		}
 	}
 	before := e.dump()
-	_, err := e.ext.Apply(e.ctx, actor, "repo", 1, external.State{})
+	_, err := e.ext.Apply(e.ctx, actor, "repo", 2, noLimit, external.State{})
 	if err == nil || apierr.From(err).Code != apierr.CodeVersionConflict {
 		t.Errorf("stale version: %v", err)
 	}
@@ -821,7 +827,7 @@ func TestApplyRacesWithNewReference(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			rep, applyErr = e.ext.Apply(e.ctx, actor, "repo", e.version("repo"), keep)
+			rep, applyErr = e.ext.Apply(e.ctx, actor, "repo", e.version("repo"), noLimit, keep)
 		}()
 		go func() {
 			defer wg.Done()
@@ -916,7 +922,28 @@ func TestOthersUntouched(t *testing.T) {
 			}
 		}
 	}
-	if e.version("other") != 1 {
+	if e.version("other") != 2 {
 		t.Errorf("other source version")
+	}
+}
+
+// The events of an apply are inserted in (objectType, objectId) order: in
+// another order a large transaction can exceed its lifetime (see
+// store.WriteManaged).
+func TestAuditInsertOrder(t *testing.T) {
+	e := newEnv(t)
+	e.apply(base())
+	cur, err := e.st.DB.Collection(store.AuditEvents).Find(e.ctx, bson.D{}, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []store.AuditEvent
+	if err := cur.All(e.ctx, &events); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 10 || !slices.IsSortedFunc(events, func(a, b store.AuditEvent) int {
+		return cmp.Or(cmp.Compare(a.ObjectType, b.ObjectType), cmp.Compare(a.ObjectID, b.ObjectID))
+	}) {
+		t.Errorf("events %s", dumpJSON(events))
 	}
 }

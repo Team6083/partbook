@@ -21,6 +21,7 @@ import (
 	"github.com/team6083/partbook/internal/audit"
 	"github.com/team6083/partbook/internal/auth"
 	"github.com/team6083/partbook/internal/catalog"
+	"github.com/team6083/partbook/internal/external"
 	"github.com/team6083/partbook/internal/imports"
 	"github.com/team6083/partbook/internal/openapitest"
 	"github.com/team6083/partbook/internal/parts"
@@ -36,6 +37,7 @@ type env struct {
 	h    http.Handler
 	st   *store.Store
 	spec *openapitest.Spec
+	ext  *external.Service
 }
 
 type obj = map[string]any
@@ -43,7 +45,11 @@ type obj = map[string]any
 func newEnv(t *testing.T) *env { return newEnvLimit(t, 1000) }
 
 // newEnvLimit is newEnv with IMPORT_MAX_ITEMS set to maxItems.
-func newEnvLimit(t *testing.T, maxItems int) *env {
+func newEnvLimit(t *testing.T, maxItems int) *env { return newEnvLimits(t, maxItems, 60000) }
+
+// newEnvLimits also sets EXTERNAL_SOURCE_MAX_RECORDS. The external sources are
+// "repo", which has a URL, and "other"; pat may preview and ann apply.
+func newEnvLimits(t *testing.T, maxItems, maxRecords int) *env {
 	t.Helper()
 	st := testutil.NewStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -55,12 +61,18 @@ func newEnvLimit(t *testing.T, maxItems int) *env {
 		"alice": {Sub: "sub-alice", Name: "Alice", Roles: roles.Held{Realm: []string{"staff"}}},
 		"bob":   {Sub: "sub-bob", Name: "Bob", Roles: roles.Held{Realm: []string{"staff", "maint"}}},
 		"carol": {Sub: "sub-carol", Name: "Carol", Roles: roles.Held{Realm: []string{"admin"}}},
+		"dave":  {Sub: "sub-dave", Name: "Dave", Roles: roles.Held{Realm: []string{"stranger"}}},
+		"pat":   {Sub: "sub-pat", Name: "Pat", Roles: roles.Held{Realm: []string{"sync-preview"}}},
+		"ann":   {Sub: "sub-ann", Name: "Ann", Roles: roles.Held{Realm: []string{"sync-apply"}}},
 	}
-	a := auth.New(v, auth.RoleConfig{Allowed: parse(t, "staff"), Maintainer: parse(t, "maint"), Admin: parse(t, "admin")})
+	a := auth.New(v, auth.RoleConfig{Allowed: parse(t, "staff"), Maintainer: parse(t, "maint"), Admin: parse(t, "admin"),
+		SourcePreview: parse(t, "sync-preview"), SourceApply: parse(t, "sync-apply")})
 	cs, ps, ss := catalog.New(st), parts.New(st), sourcing.New(st)
-	deps := api.Deps{Catalog: cs, Parts: ps, Sourcing: ss, Audit: audit.New(st), Imports: imports.New(st, cs, ps, ss, maxItems)}
+	deps := api.Deps{Catalog: cs, Parts: ps, Sourcing: ss, Audit: audit.New(st), Imports: imports.New(st, cs, ps, ss, maxItems),
+		External: external.New(st), ExternalMaxRecords: maxRecords,
+		ExternalSources: map[string]string{"repo": "https://git.example.com/data/blob/main", "other": ""}}
 	h := api.NewHandler(a, deps, api.Options{Version: "1", Commit: "c", Logger: slog.New(slog.DiscardHandler)})
-	return &env{t: t, h: h, st: st, spec: openapitest.Load(t)}
+	return &env{t: t, h: h, st: st, spec: openapitest.Load(t), ext: deps.External}
 }
 
 // call performs a request as token, checks the response against the OpenAPI

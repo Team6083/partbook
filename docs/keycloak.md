@@ -56,7 +56,9 @@ match is enough:
 | -------- | ------- |
 | `MAINTAINER_ROLES` | May create, change, deactivate and import data, and read the audit log. |
 | `ADMIN_ROLES` | Maintainer rights plus delete. |
-| `ALLOWED_ROLES` | Optional. Who may use the service at all (read access); unset allows every authenticated caller. Maintainers and admins always pass. |
+| `ALLOWED_ROLES` | Optional. Who may use the service at all (read access); unset allows every authenticated caller. Maintainers, admins and holders of an external source role always pass. |
+| `EXTERNAL_SOURCE_PREVIEW_ROLES` | May preview the state of an [external source](external-sources.md). |
+| `EXTERNAL_SOURCE_APPLY_ROLES` | May preview and apply it. Maintainers and admins cannot unless they also hold it. |
 
 A caller who fails `ALLOWED_ROLES` gets 403 `missing_role` from every endpoint
 but `GET /me`, which answers with `allowed: false` so a frontend can tell them.
@@ -82,7 +84,7 @@ To make a role reach the token:
 - On each calling client, turn **Full scope allowed** off. Otherwise every role
   of the user ends up in the token.
 - In the client's dedicated scope, under Scope, assign only the roles partbook
-  needs (the roles named in the three variables).
+  needs (the roles named in these variables).
 
 Roles are read from the access token on every request, so a change takes
 effect when the user's next token is issued.
@@ -92,6 +94,34 @@ claim `typ` must be `Bearer` (ID, Refresh and Offline tokens are rejected), `iss
 must equal `OIDC_ISSUER` exactly, `aud` must contain `OIDC_AUDIENCE`, and `sub`,
 `exp` are required. Keys are taken from the issuer's JWKS (keys with
 `use` = `sig` or no `use`).
+
+## Clients for a sync job
+
+A job that syncs an [external source](external-sources.md) signs in as itself
+(client credentials), not as a user. Create **two** clients, for example
+`partbook-sync-preview` and `partbook-sync-apply`:
+
+- Client authentication: on (confidential).
+- Authentication flows: only **Service accounts roles**; all others off.
+- **Full scope allowed**: off.
+- In the dedicated client scope, add an **Audience** mapper for `partbook-api`
+  as described under Mappers.
+- Give each exactly one role, both to its service account (Service accounts
+  roles) and in its dedicated scope (Scope): for example the client role
+  `external-source-preview` of `partbook-api` for the first, and
+  `external-source-apply` for the second.
+
+```sh
+EXTERNAL_SOURCE_PREVIEW_ROLES=partbook-api:external-source-preview
+EXTERNAL_SOURCE_APPLY_ROLES=partbook-api:external-source-apply
+```
+
+They are separate because of who can read their secrets. The preview runs on
+pull requests, and the author of a pull request can edit the workflow that runs
+for it, and so can print or use any secret it gets. That secret must therefore
+only be able to preview. Store the apply secret so that it is available only to
+jobs on the protected main branch (for example as a protected variable or an
+environment restricted to that branch), never to pull requests.
 
 ## Token lifetime
 

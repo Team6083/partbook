@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/imports"
 	"github.com/team6083/partbook/internal/store"
 )
@@ -21,6 +22,10 @@ type Report struct {
 	Version     int     `json:"version"`
 	DryRun      bool    `json:"dryRun"`
 	Summary     Summary `json:"summary"`
+	// Removals is the deactivations plus the deletes of the summary; an apply
+	// with more than MaxRemovals is refused.
+	Removals    int `json:"removals"`
+	MaxRemovals int `json:"maxRemovals"`
 	// Items lists every record that changes or has an error, deactivations and
 	// deletes first.
 	Items []Item `json:"items"`
@@ -28,6 +33,20 @@ type Report struct {
 
 // Failed reports whether any item has an error; nothing was written then.
 func (r *Report) Failed() bool { return r.Summary.Errors > 0 }
+
+// FailureError turns the report of a failed Apply into the API error of the
+// request: 400 invalid_request with the items that have errors in
+// details.items and the summary in details.summary.
+func (r *Report) FailureError() *apierr.Error {
+	items := []Item{}
+	for _, it := range r.Items {
+		if len(it.Errors) > 0 {
+			items = append(items, it)
+		}
+	}
+	return apierr.InvalidRequest("the state has errors; nothing was written").
+		WithDetails("items", items).WithDetails("summary", r.Summary)
+}
 
 // Summary counts the records without errors by action, and all errors.
 type Summary struct {
@@ -48,7 +67,8 @@ type Item struct {
 	// ID is omitted for a record that was not created (preview or failed run).
 	ID     string `json:"id,omitempty"`
 	Action string `json:"action"`
-	// Changes are in the vocabulary of the input: keys, not ids.
+	// Changes are in the vocabulary of the input: keys, not ids. Empty for a
+	// create, whose changes would only repeat the input.
 	Changes []store.Change      `json:"changes"`
 	Errors  []imports.ItemError `json:"errors"`
 }
@@ -101,6 +121,7 @@ func (r *run) report(baseVersion int, dryRun bool) *Report {
 		}
 		rep.Items = append(rep.Items, it)
 	}
+	rep.Removals = rep.Summary.Deactivate + rep.Summary.Delete
 	slices.SortStableFunc(rep.Items, func(a, b Item) int {
 		return cmp.Or(cmp.Compare(rankOf(a.Action), rankOf(b.Action)),
 			cmp.Compare(kindRank[a.Kind], kindRank[b.Kind]), cmp.Compare(a.Key, b.Key))

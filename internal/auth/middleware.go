@@ -23,6 +23,12 @@ const (
 	Maintainer
 	// Admin: ADMIN_ROLES.
 	Admin
+	// SourcePreview: EXTERNAL_SOURCE_PREVIEW_ROLES or
+	// EXTERNAL_SOURCE_APPLY_ROLES. Maintainers and admins do not have it, nor
+	// SourceApply: a source's data only changes from the source.
+	SourcePreview
+	// SourceApply: EXTERNAL_SOURCE_APPLY_ROLES.
+	SourceApply
 )
 
 func (l Level) String() string {
@@ -33,6 +39,10 @@ func (l Level) String() string {
 		return "maintainer"
 	case Admin:
 		return "admin"
+	case SourcePreview:
+		return "external_source_preview"
+	case SourceApply:
+		return "external_source_apply"
 	default:
 		return "user"
 	}
@@ -44,6 +54,9 @@ type RoleConfig struct {
 	Allowed    roles.List
 	Maintainer roles.List
 	Admin      roles.List
+	// SourcePreview and SourceApply are the roles of external sources.
+	SourcePreview roles.List
+	SourceApply   roles.List
 }
 
 // Authenticator applies the checks in order: 401 unauthenticated, 403
@@ -89,14 +102,16 @@ func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 		}
 		p.IsAdmin = a.roles.Admin.Matches(p.Roles)
 		p.IsMaintainer = p.IsAdmin || a.roles.Maintainer.Matches(p.Roles)
-		p.Allowed = len(a.roles.Allowed) == 0 || p.IsMaintainer || a.roles.Allowed.Matches(p.Roles)
+		p.CanApplySource = a.roles.SourceApply.Matches(p.Roles)
+		p.CanPreviewSource = p.CanApplySource || a.roles.SourcePreview.Matches(p.Roles)
+		p.Allowed = len(a.roles.Allowed) == 0 || p.IsMaintainer || p.CanPreviewSource || a.roles.Allowed.Matches(p.Roles)
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 	})
 }
 
 // RequireAllowed returns 403 missing_role unless the principal satisfies
-// ALLOWED_ROLES. Maintainers and admins always pass; an empty ALLOWED_ROLES
-// means everyone passes. Must run after Authenticate.
+// ALLOWED_ROLES. Maintainers, admins and holders of an external source role
+// always pass; an empty ALLOWED_ROLES means everyone passes. Must run after Authenticate.
 func (a *Authenticator) RequireAllowed(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := PrincipalFrom(r.Context())
@@ -134,12 +149,28 @@ func (a *Authenticator) requireLevel(level Level, next http.Handler) http.Handle
 			unauthenticated(w, r, "authentication required")
 			return
 		}
-		if (level == Maintainer && !p.IsMaintainer) || (level == Admin && !p.IsAdmin) {
+		if !holds(p, level) {
 			apierr.Write(w, r, apierr.Forbidden("this action requires the "+level.String()+" role"))
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// holds reports whether p has a level above User; an unknown level is held by
+// nobody.
+func holds(p *Principal, level Level) bool {
+	switch level {
+	case Maintainer:
+		return p.IsMaintainer
+	case Admin:
+		return p.IsAdmin
+	case SourcePreview:
+		return p.CanPreviewSource
+	case SourceApply:
+		return p.CanApplySource
+	}
+	return false
 }
 
 func unauthenticated(w http.ResponseWriter, r *http.Request, msg string) {

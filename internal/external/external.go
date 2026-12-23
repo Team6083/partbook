@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
@@ -44,12 +45,20 @@ const (
 var keyRE = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*$`)
 
 // Service applies external sources.
-type Service struct{ st *store.Store }
+type Service struct {
+	st *store.Store
+	// TxnLifetime is MongoDB's transactionLifetimeLimitSeconds. A run whose
+	// transaction took this long is given up instead of repeated.
+	TxnLifetime time.Duration
+}
 
-// New returns a Service on st.
-func New(st *store.Store) *Service { return &Service{st: st} }
+// New returns a Service on st, assuming MongoDB's default transaction lifetime.
+func New(st *store.Store) *Service { return &Service{st: st, TxnLifetime: time.Minute} }
 
-// Version returns the version of source, which Apply needs: 0 before its
+// ValidSourceName reports whether name may name an external source.
+func ValidSourceName(name string) bool { return len(name) <= MaxSourceLen && keyRE.MatchString(name) }
+
+// Version returns the version of source, which Apply needs: 1 before its
 // first apply that changed something.
 func (s *Service) Version(ctx context.Context, source string) (int, error) {
 	if err := checkSource(source); err != nil {
@@ -58,22 +67,25 @@ func (s *Service) Version(ctx context.Context, source string) (int, error) {
 	return s.st.SourceVersion(ctx, source)
 }
 
-// Preview reports what Apply would do, without writing anything.
-func (s *Service) Preview(ctx context.Context, actor store.Actor, source string, state State) (*Report, error) {
-	return s.run(ctx, actor, source, nil, state)
+// Preview reports what Apply would do, without writing anything. maxRemovals
+// is only repeated in the report.
+func (s *Service) Preview(ctx context.Context, actor store.Actor, source string, maxRemovals int, state State) (*Report, error) {
+	return s.run(ctx, actor, source, nil, maxRemovals, state)
 }
 
 // Apply makes the data of source equal to state. version is the source's
 // version the caller read (412 version_conflict when it has moved on). A
 // report with errors means nothing was written. A returned error is a failure
-// of the request as a whole: 400 for the source name, 412, 409 duplicate when
-// a concurrent writer took a unique value, or 500.
-func (s *Service) Apply(ctx context.Context, actor store.Actor, source string, version int, state State) (*Report, error) {
-	return s.run(ctx, actor, source, &version, state)
+// of the request as a whole: 400 for the source name, 412, 409
+// too_many_removals when a report without errors would deactivate and delete
+// more than maxRemovals records, 409 duplicate when a concurrent writer took a
+// unique value, 504 when the transaction outlived its lifetime, or 500.
+func (s *Service) Apply(ctx context.Context, actor store.Actor, source string, version, maxRemovals int, state State) (*Report, error) {
+	return s.run(ctx, actor, source, &version, maxRemovals, state)
 }
 
 func checkSource(source string) error {
-	if len(source) > MaxSourceLen || !keyRE.MatchString(source) {
+	if !ValidSourceName(source) {
 		var f domain.FieldErrors
 		f.Add("source", domain.FieldInvalid, "must be at most 50 lowercase letters and digits, separated by . _ or -")
 		return f.Err()
@@ -85,18 +97,42 @@ var (
 	errAbort = errors.New("external: abort transaction")
 	// errRetry restarts a run that lost the race to create the source record.
 	errRetry = errors.New("external: retry")
+	// errTooSlow stops the driver from repeating a run that cannot finish.
+	errTooSlow = errors.New("external: the transaction outlived its lifetime")
 )
 
+// codeTransactionTooOld is TransactionExceededLifetimeLimitSeconds, the error
+// of an operation that MongoDB interrupts when the transaction expires. An
+// expiry between two operations shows as a transient NoSuchTransaction, which
+// the driver answers by running the transaction again.
+const codeTransactionTooOld = 290
+
+// timedOut turns the error of an expired transaction into 504.
+func timedOut(err error) error {
+	var se mongo.ServerError
+	if errors.Is(err, errTooSlow) || errors.As(err, &se) && se.HasErrorCode(codeTransactionTooOld) {
+		e := apierr.UpstreamTimeout(err)
+		e.Message = "the database transaction timed out; the state may be too large to apply"
+		return e
+	}
+	return err
+}
+
 // run is Preview when version is nil, else Apply.
-func (s *Service) run(ctx context.Context, actor store.Actor, source string, version *int, state State) (*Report, error) {
+func (s *Service) run(ctx context.Context, actor store.Actor, source string, version *int, maxRemovals int, state State) (*Report, error) {
 	if err := checkSource(source); err != nil {
 		return nil, err
 	}
 	dryRun := version == nil
 	for attempt := 0; ; attempt++ {
 		var rep *Report
+		var started time.Time
 		// The driver may run the callback again, so it builds all state anew.
 		err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
+			if !started.IsZero() && time.Since(started) >= s.TxnLifetime {
+				return errTooSlow
+			}
+			started = time.Now()
 			rep = nil
 			var base int
 			var err error
@@ -120,8 +156,13 @@ func (s *Service) run(ctx context.Context, actor store.Actor, source string, ver
 				return err
 			}
 			rep = r.report(base, dryRun)
+			rep.MaxRemovals = maxRemovals
 			if dryRun || rep.Failed() {
 				return errAbort
+			}
+			// Judged here, on the stored data that would be changed.
+			if rep.Removals > maxRemovals {
+				return apierr.TooManyRemovals(rep.Removals, maxRemovals)
 			}
 			if changed {
 				rep.Version = base + 1
@@ -132,7 +173,7 @@ func (s *Service) run(ctx context.Context, actor store.Actor, source string, ver
 		switch {
 		case errors.Is(err, errRetry) && attempt < 3:
 		case err != nil && !errors.Is(err, errAbort):
-			return nil, err
+			return nil, timedOut(err)
 		default:
 			return rep, nil
 		}

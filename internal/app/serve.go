@@ -14,6 +14,7 @@ import (
 	"github.com/team6083/partbook/internal/auth"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/config"
+	"github.com/team6083/partbook/internal/external"
 	"github.com/team6083/partbook/internal/httpx"
 	"github.com/team6083/partbook/internal/imports"
 	"github.com/team6083/partbook/internal/ops"
@@ -75,11 +76,13 @@ func Serve(ctx context.Context, cfg config.Config, o ServeOptions) error {
 	})
 	authn := auth.New(verifier, auth.RoleConfig{
 		Allowed: cfg.AllowedRoles, Maintainer: cfg.MaintainerRoles, Admin: cfg.AdminRoles,
+		SourcePreview: cfg.ExternalSourcePreviewRoles, SourceApply: cfg.ExternalSourceApplyRoles,
 	})
 	catalogSvc, partsSvc, sourcingSvc := catalog.New(st), parts.New(st), sourcing.New(st)
 	deps := api.Deps{
 		Catalog: catalogSvc, Parts: partsSvc, Sourcing: sourcingSvc, Audit: audit.New(st),
-		Imports: imports.New(st, catalogSvc, partsSvc, sourcingSvc, cfg.ImportMaxItems),
+		Imports:  imports.New(st, catalogSvc, partsSvc, sourcingSvc, cfg.ImportMaxItems),
+		External: external.New(st), ExternalSources: cfg.ExternalSources, ExternalMaxRecords: cfg.ExternalSourceMaxRecords,
 	}
 	apiSrv := newServer(api.NewHandler(authn, deps, api.Options{
 		Version: o.Build.Version, Commit: o.Build.Commit, CORSOrigins: cfg.CORSAllowedOrigins,
