@@ -68,6 +68,31 @@ type fakeIdP struct {
 	failDiscovery atomic.Bool
 	discoveryHits atomic.Int32
 	jwksHits      atomic.Int32
+	gate          atomic.Pointer[gate]
+}
+
+// gate holds the fake IdP's responses back until release is called.
+type gate struct {
+	entered chan struct{} // receives one value per held request
+	open    chan struct{}
+	release func()
+}
+
+// hang makes later requests to the IdP block.
+func (f *fakeIdP) hang(t *testing.T) *gate {
+	t.Helper()
+	g := &gate{entered: make(chan struct{}, 100), open: make(chan struct{})}
+	g.release = sync.OnceFunc(func() { close(g.open) })
+	t.Cleanup(g.release) // runs before the server is closed
+	f.gate.Store(g)
+	return g
+}
+
+func (f *fakeIdP) wait() {
+	if g := f.gate.Load(); g != nil {
+		g.entered <- struct{}{}
+		<-g.open
+	}
 }
 
 func newFakeIdP(t *testing.T) *fakeIdP {
@@ -76,6 +101,7 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/realms/test/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		f.discoveryHits.Add(1)
+		f.wait()
 		if f.failDiscovery.Load() {
 			http.Error(w, "down", http.StatusInternalServerError)
 			return
@@ -88,6 +114,7 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
 		f.jwksHits.Add(1)
+		f.wait()
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": f.jwks})
@@ -332,8 +359,13 @@ func TestJWKSRefreshesWhenStale(t *testing.T) {
 	}
 	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
 	c.Advance(2 * time.Hour)
-	// Fresh claims for the new clock time; the retired key must stop working.
+	// Fresh claims for the new clock time. The first use still answers from the
+	// cache and starts a refresh; after that the retired key must stop working.
 	stale := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+	if _, err := v.Verify(context.Background(), stale); err != nil {
+		t.Fatalf("cached key rejected while refreshing: %v", err)
+	}
+	waitFetch(t, v)
 	if _, err := v.Verify(context.Background(), stale); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("retired key accepted after max age: %v", err)
 	}
@@ -480,6 +512,7 @@ func TestJWKSRefreshFailureKeepsOldCache(t *testing.T) {
 			if _, err := v.Verify(ctx, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))); err != nil {
 				t.Fatalf("cached key rejected after refresh failure: %v", err)
 			}
+			waitFetch(t, v)
 			if !lb.has(t, "WARN", "jwks refresh failed") {
 				t.Fatalf("no WARN \"jwks refresh failed\" record: %v", lb.records(t))
 			}
@@ -583,10 +616,238 @@ func TestOldCacheSurvivesJWKSWithNoUsableKeys(t *testing.T) {
 	if _, err := v.Verify(ctx, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))); err != nil {
 		t.Fatalf("old key rejected: %v", err)
 	}
+	waitFetch(t, v)
 	if got := f.jwksHits.Load(); got != 2 {
 		t.Fatalf("jwks hits = %d, want 2", got)
 	}
 	if !lb.has(t, "ERROR", "jwks has no usable signing keys") {
 		t.Fatalf("no ERROR record: %v", lb.records(t))
+	}
+}
+
+// patience bounds waits for things that must happen without the IdP answering.
+// It is shorter than fetchTimeout, so that a request stuck behind a fetch fails.
+const patience = 2 * time.Second
+
+func await[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(patience):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+// waitFetch waits for the running background fetch, if there is one.
+func waitFetch(t *testing.T, v *Verifier) {
+	t.Helper()
+	v.mu.Lock()
+	done := v.inflight
+	v.mu.Unlock()
+	if done != nil {
+		await(t, done, "background fetch")
+	}
+}
+
+func verifyAsync(ctx context.Context, v *Verifier, token string) <-chan error {
+	ch := make(chan error, 1)
+	go func() {
+		_, err := v.Verify(ctx, token)
+		ch <- err
+	}()
+	return ch
+}
+
+// wantGivenUp checks the error of a request whose context ended while waiting.
+func wantGivenUp(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrUpstream) || !errors.Is(err, context.Canceled) || errors.Is(err, ErrInvalidToken) {
+		t.Errorf("cancelled caller: err = %v, want ErrUpstream and context.Canceled", err)
+	}
+}
+
+// loadedVerifier returns a verifier that has cached the first key.
+func loadedVerifier(t *testing.T) (*fakeIdP, *clock, *Verifier) {
+	t.Helper()
+	f, c := newFakeIdP(t), newClock()
+	v := newVerifier(f, c)
+	tok := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+	if _, err := v.Verify(context.Background(), tok); err != nil {
+		t.Fatal(err)
+	}
+	return f, c, v
+}
+
+func TestCancelledCallerAfterRotation(t *testing.T) {
+	f, c, v := loadedVerifier(t)
+	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	c.Advance(MinJWKSRefetch + time.Second)
+	rotated := sign(t, jwt.SigningMethodRS256, testKey(t, 1), "key-2", claimsFor(f, c))
+
+	g := f.hang(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	first := verifyAsync(ctx, v, rotated)
+	await(t, g.entered, "jwks request")
+	cancel()
+	wantGivenUp(t, await(t, first, "cancelled caller"))
+	g.release()
+
+	// Same minute: the fetch the first caller started must still take effect.
+	if err := await(t, verifyAsync(context.Background(), v, rotated), "second caller"); err != nil {
+		t.Fatalf("valid token after a cancelled caller: %v", err)
+	}
+	if got := f.jwksHits.Load(); got != 2 {
+		t.Fatalf("jwks hits = %d, want 2", got)
+	}
+}
+
+func TestCancelledCallerAtColdStart(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	v := newVerifier(f, c)
+	tok := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+
+	g := f.hang(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	first := verifyAsync(ctx, v, tok)
+	await(t, g.entered, "discovery request")
+	cancel()
+	wantGivenUp(t, await(t, first, "cancelled caller"))
+	g.release()
+
+	if err := await(t, verifyAsync(context.Background(), v, tok), "second caller"); err != nil {
+		t.Fatalf("valid token after a cancelled caller: %v", err)
+	}
+	if d, j := f.discoveryHits.Load(), f.jwksHits.Load(); d != 1 || j != 1 {
+		t.Fatalf("hits: discovery %d, jwks %d, want 1 and 1", d, j)
+	}
+}
+
+func TestCachedKeyServedWhileIdPHangs(t *testing.T) {
+	f, c, v := loadedVerifier(t)
+	c.Advance(MinJWKSRefetch + time.Second)
+	good := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+
+	g := f.hang(t)
+	unknown := verifyAsync(context.Background(), v,
+		sign(t, jwt.SigningMethodRS256, testKey(t, 1), "nope", claimsFor(f, c)))
+	await(t, g.entered, "jwks request")
+
+	if err := await(t, verifyAsync(context.Background(), v, good), "cached key"); err != nil {
+		t.Fatal(err)
+	}
+	g.release()
+	if err := await(t, unknown, "unknown kid"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("unknown kid: %v", err)
+	}
+}
+
+func TestStaleCacheServedWhileRefreshing(t *testing.T) {
+	f, c, v := loadedVerifier(t)
+	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	c.Advance(jwksMaxAge)
+	old := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+
+	g := f.hang(t)
+	for range 3 {
+		if err := await(t, verifyAsync(context.Background(), v, old), "stale key"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	await(t, g.entered, "background refresh")
+	g.release()
+	waitFetch(t, v)
+
+	if _, err := v.Verify(context.Background(), old); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("retired key after refresh: %v", err)
+	}
+	if got := f.jwksHits.Load(); got != 2 {
+		t.Fatalf("jwks hits = %d, want 2", got)
+	}
+}
+
+func TestConcurrentUnknownKidsShareOneFetch(t *testing.T) {
+	f, c, v := loadedVerifier(t)
+	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	c.Advance(MinJWKSRefetch + time.Second)
+	rotated := sign(t, jwt.SigningMethodRS256, testKey(t, 1), "key-2", claimsFor(f, c))
+	unknown := sign(t, jwt.SigningMethodRS256, testKey(t, 1), "nope", claimsFor(f, c))
+
+	g := f.hang(t)
+	var good, bad []<-chan error
+	for range 20 {
+		good = append(good, verifyAsync(context.Background(), v, rotated))
+		bad = append(bad, verifyAsync(context.Background(), v, unknown))
+	}
+	await(t, g.entered, "jwks request")
+	g.release()
+	for i := range good {
+		if err := await(t, good[i], "rotated key"); err != nil {
+			t.Errorf("rotated key: %v", err)
+		}
+		if err := await(t, bad[i], "unknown kid"); !errors.Is(err, ErrInvalidToken) {
+			t.Errorf("unknown kid: %v", err)
+		}
+	}
+	// Still rate limited afterwards.
+	if _, err := v.Verify(context.Background(), unknown); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("unknown kid: %v", err)
+	}
+	if got := f.jwksHits.Load(); got != 2 {
+		t.Fatalf("jwks hits = %d, want 2", got)
+	}
+}
+
+func TestWaiterStopsWhenItsContextEnds(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	v := newVerifier(f, c)
+	tok := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+
+	g := f.hang(t)
+	patient := verifyAsync(context.Background(), v, tok)
+	await(t, g.entered, "discovery request")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	wantGivenUp(t, await(t, verifyAsync(ctx, v, tok), "cancelled waiter"))
+	g.release()
+	if err := await(t, patient, "patient waiter"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// panicOnce panics on the first request for a path ending in suffix.
+type panicOnce struct {
+	next   http.RoundTripper
+	suffix string
+	done   atomic.Bool
+}
+
+func (p *panicOnce) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.URL.Path, p.suffix) && p.done.CompareAndSwap(false, true) {
+		panic("boom")
+	}
+	return p.next.RoundTrip(r)
+}
+
+func TestPanicInFetchIsAFailure(t *testing.T) {
+	for _, suffix := range []string{"/openid-configuration", "/jwks"} {
+		t.Run(suffix, func(t *testing.T) {
+			f, c := newFakeIdP(t), newClock()
+			v, lb := newLoggedVerifier(f, c)
+			v.cfg.HTTPClient = &http.Client{Transport: &panicOnce{next: f.srv.Client().Transport, suffix: suffix}}
+			tok := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+
+			if err := await(t, verifyAsync(context.Background(), v, tok), "panicking fetch"); !errors.Is(err, ErrUpstream) {
+				t.Fatalf("want ErrUpstream, got %v", err)
+			}
+			if !lb.has(t, "ERROR", "identity provider fetch panicked") {
+				t.Errorf("no panic record: %v", lb.records(t))
+			}
+			c.Advance(retryBackoff)
+			if err := await(t, verifyAsync(context.Background(), v, tok), "retry"); err != nil {
+				t.Fatalf("after the panic: %v", err)
+			}
+		})
 	}
 }
