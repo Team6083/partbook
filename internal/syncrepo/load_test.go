@@ -1,6 +1,7 @@
 package syncrepo_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -239,7 +240,7 @@ parameters:
 manufacturerParts:
   - {key: m, company: c, mpn: 0805}
 supplierParts:
-  - {key: s, company: c, sku: 2026-01-02, packQuantity: 1.50}
+  - {key: s, company: c, sku: 2026-01-02, packQuantity: 1.50, gtin: 012345678905}
 `})
 	r, err := syncrepo.Load(dir)
 	if err != nil {
@@ -254,8 +255,8 @@ supplierParts:
 		values = append(values, v.Value)
 	}
 	got := append(values, p.Name, p.Description, p.Category, *p.Unit, p.ManufacturerParts[0].MPN,
-		*p.SupplierParts[0].SKU, *p.SupplierParts[0].PackQuantity)
-	want := []string{"0805", "10.0", "1e3", "0x1F", "True", "no", "1_000", "2026-01-02", "on", "0805", "2026-01-02", "1.50"}
+		*p.SupplierParts[0].SKU, *p.SupplierParts[0].PackQuantity, *p.SupplierParts[0].GTIN)
+	want := []string{"0805", "10.0", "1e3", "0x1F", "True", "no", "1_000", "2026-01-02", "on", "0805", "2026-01-02", "1.50", "012345678905"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
@@ -281,6 +282,21 @@ func TestMarshalRoundTrips(t *testing.T) {
 	}
 }
 
+// Barcodes are digits with leading zeros, which other YAML tools would drop
+// from an unquoted value.
+func TestMarshalQuotesGTIN(t *testing.T) {
+	for _, gtin := range []string{"012345678905", "00012345678905", "96385074"} {
+		in := external.Part{Key: "k", SupplierParts: []external.SupplierPart{{Key: "s", Company: "c", GTIN: &gtin}}}
+		data, err := syncrepo.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), `gtin: "`+gtin+`"`) {
+			t.Errorf("%s is not quoted:\n%s", gtin, data)
+		}
+	}
+}
+
 func TestSample(t *testing.T) {
 	r, err := syncrepo.Load("../../examples/sync-repo")
 	if err != nil {
@@ -291,5 +307,21 @@ func TestSample(t *testing.T) {
 	}
 	if r.State.Count() == 0 {
 		t.Error("no records")
+	}
+}
+
+// A server that does not know gtin rejects it, even as null, so a state
+// without barcodes must not mention it.
+func TestStateWithoutGTIN(t *testing.T) {
+	r, err := syncrepo.Load("../../examples/sync-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(r.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"sku"`) || strings.Contains(string(data), "gtin") {
+		t.Errorf("state: %s", data)
 	}
 }

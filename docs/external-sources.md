@@ -62,6 +62,9 @@ delete an **inactive** part, manufacturer part or supplier part.
 - All four lists are required. Send `[]` for a kind the source has none of.
 - A field that is left out is empty or has its default. It does not mean
   "leave unchanged".
+- The `gtin` (product barcode) of a supplier part is a string of 8, 12, 13 or
+  14 digits with a correct check digit, such as `"012345678905"`, never a
+  number. It is optional and stored as given.
 - References (`parent`, `category`, `variantOf`, `template`, `company`,
   `manufacturerPart`) are keys of records in the same state, never ids. You
   cannot refer to an object that the source does not own.

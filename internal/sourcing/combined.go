@@ -31,6 +31,7 @@ type ManufacturerPartRequest struct {
 type PairedSupplierPartCreate struct {
 	SKU          *string `json:"sku"`
 	URL          *string `json:"url"`
+	GTIN         *string `json:"gtin"`
 	PackQuantity *string `json:"packQuantity"`
 	PackUnit     *string `json:"packUnit"`
 	Description  string  `json:"description"`
@@ -111,7 +112,7 @@ func buildPair(pid bson.ObjectID, in ManufacturerPartRequest) (*ManufacturerPart
 	}
 	sp, serr := BuildSupplierPart(pid, SupplierPartCreate{
 		CompanyID: in.CompanyID, SKU: s.SKU, URL: s.URL,
-		PackQuantity: s.PackQuantity, PackUnit: s.PackUnit, Description: s.Description,
+		GTIN: s.GTIN, PackQuantity: s.PackQuantity, PackUnit: s.PackUnit, Description: s.Description,
 	})
 	serr = inSupplierPart(serr)
 	var f domain.FieldErrors

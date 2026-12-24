@@ -118,6 +118,7 @@ type SupplierPart struct {
 	ManufacturerPart *string `json:"manufacturerPart" yaml:"manufacturerPart,omitempty"`
 	SKU              *string `json:"sku" yaml:"sku,omitempty"`
 	URL              *string `json:"url" yaml:"url,omitempty"`
+	GTIN             *string `json:"gtin,omitempty" yaml:"gtin,omitempty"` // left out when nil: servers without the field reject it
 	PackQuantity     *string `json:"packQuantity" yaml:"packQuantity,omitempty"`
 	PackUnit         *string `json:"packUnit" yaml:"packUnit,omitempty"`
 	Description      string  `json:"description" yaml:"description,omitempty"`

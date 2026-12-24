@@ -260,15 +260,26 @@ func (s *Service) findParts(ctx context.Context, filter bson.D, opts *options.Fi
 
 // searchFilter matches the parts whose name, or the mpn of a manufacturer part
 // or the sku of a supplier part (of any status, as old labels carry
-// deactivated numbers), contains q, ignoring case.
+// deactivated numbers), contains q, ignoring case. A q that is a GTIN also
+// matches the supplier parts with that barcode, in any of its lengths; never a
+// part of a gtin.
 func (s *Service) searchFilter(ctx context.Context, q string) (bson.E, error) {
 	re := bson.D{{Key: "$regex", Value: regexp.QuoteMeta(q)}, {Key: "$options", Value: "i"}}
 	ids := []bson.ObjectID{}
-	for _, c := range []struct{ collection, field string }{
-		{store.ManufacturerParts, "mpn"}, {store.SupplierParts, "sku"},
+	supplier := bson.D{{Key: "sku", Value: re}}
+	if gtins := domain.GTINSpellings(q); gtins != nil {
+		supplier = bson.D{{Key: "$or", Value: bson.A{
+			supplier, bson.D{{Key: "gtin", Value: bson.D{{Key: "$in", Value: gtins}}}},
+		}}}
+	}
+	for _, c := range []struct {
+		collection string
+		filter     bson.D
+	}{
+		{store.ManufacturerParts, bson.D{{Key: "mpn", Value: re}}}, {store.SupplierParts, supplier},
 	} {
 		var found []bson.ObjectID
-		res := s.st.DB.Collection(c.collection).Distinct(ctx, "partId", bson.D{{Key: c.field, Value: re}})
+		res := s.st.DB.Collection(c.collection).Distinct(ctx, "partId", c.filter)
 		if err := res.Decode(&found); err != nil {
 			return bson.E{}, fmt.Errorf("search %s: %w", c.collection, err)
 		}

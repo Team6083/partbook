@@ -16,7 +16,8 @@ is no web UI yet. The API contract is [`api/openapi.yaml`](api/openapi.yaml)
   number, category, flags and parameter values (including ranges with unit
   conversion).
 - Companies (manufacturers and suppliers), manufacturer parts (company + MPN)
-  and supplier parts (company + SKU or URL, pack size).
+  and supplier parts (company + SKU or URL, pack size, optional product barcode
+  as `gtin`).
 - Soft deactivation of parts, manufacturer parts and supplier parts; hard
   deletes for admins only.
 - Audit log of every change, written in the same transaction as the change.

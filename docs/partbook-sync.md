@@ -114,8 +114,16 @@ supplierParts:
     company: acme
     manufacturerPart: r-10k-acme
     sku: 311-10K
+    gtin: "012345678905"
     packQuantity: 100
 ```
+
+`gtin` is the product barcode of a supplier part (UPC-A, EAN-8, EAN-13 or
+GTIN-14; expand a UPC-E to UPC-A first): 8, 12, 13 or 14 digits with a correct
+check digit. It needs a server and a `partbook-sync` that both know the field;
+update the server first. Quote it. `partbook-sync` reads the text as
+written either way, but other YAML tools read an unquoted barcode as a number
+and drop its leading zeros.
 
 ## Commands
 
