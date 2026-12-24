@@ -23,12 +23,14 @@ const (
 	ManufacturerParts  = "manufacturerParts"
 	SupplierParts      = "supplierParts"
 	AuditEvents        = "auditEvents"
+	// ExternalSources holds one record per external source, by name.
+	ExternalSources = "externalSources"
 )
 
 // Collections lists every collection.
 var Collections = []string{
 	Categories, ParameterTemplates, CategoryParameters, Parts,
-	Companies, ManufacturerParts, SupplierParts, AuditEvents,
+	Companies, ManufacturerParts, SupplierParts, AuditEvents, ExternalSources,
 }
 
 // ConnectTimeout bounds the initial connection check in Open.

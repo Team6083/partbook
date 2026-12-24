@@ -112,6 +112,7 @@ internal/parts/     parts, parameter values, inheritance, search, lifecycle
 internal/sourcing/  companies, manufacturer parts, supplier parts
 internal/units/     unit table and exact number/quantity arithmetic
 internal/imports/   batch import
+internal/external/  apply the desired state of an external source
 internal/audit/     audit events
 api/openapi.yaml    API contract (OpenAPI 3.1)
 examples/           docker-compose.yml and its environment file

@@ -79,7 +79,22 @@ type ManufacturerPartPage struct {
 	NextCursor *string                `json:"nextCursor"`
 }
 
-func isManufacturer(c *Company) bool { return c.IsManufacturer }
+// BuildManufacturerPart validates in and returns the manufacturer part of the
+// part pid that it describes. It reads and writes nothing. It is returned even
+// with an error, so that a caller can go on checking it.
+func BuildManufacturerPart(pid bson.ObjectID, in ManufacturerPartCreate) (*ManufacturerPart, error) {
+	var f domain.FieldErrors
+	cid, _ := requiredID(&f, "companyId", in.CompanyID, "company")
+	domain.Name(&f, "mpn", in.MPN, domain.MaxNameLen)
+	if in.URL != nil {
+		domain.URL(&f, "url", *in.URL, true)
+	}
+	domain.Description(&f, "description", in.Description, domain.MaxDescriptionLen)
+	m := &ManufacturerPart{
+		PartID: pid, CompanyID: cid, MPN: in.MPN, URL: in.URL, Description: in.Description, Status: store.StatusActive,
+	}
+	return m, f.Err()
+}
 
 // CreateManufacturerPart creates a manufacturer part of the part partID.
 // The part must exist (404); the company must exist and be a manufacturer
@@ -91,24 +106,16 @@ func (s *Service) CreateManufacturerPart(ctx context.Context, actor store.Actor,
 	if err != nil {
 		return nil, err
 	}
-	var f domain.FieldErrors
-	cid, _ := requiredID(&f, "companyId", in.CompanyID, "company")
-	domain.Name(&f, "mpn", in.MPN, domain.MaxNameLen)
-	if in.URL != nil {
-		domain.URL(&f, "url", *in.URL, true)
-	}
-	domain.Description(&f, "description", in.Description, domain.MaxDescriptionLen)
-	if err := f.Err(); err != nil {
+	m, err := BuildManufacturerPart(pid, in)
+	if err != nil {
 		return nil, err
 	}
-	m := &ManufacturerPart{
-		PartID: pid, CompanyID: cid, MPN: in.MPN, URL: in.URL, Description: in.Description, Status: store.StatusActive,
-	}
+	cid := m.CompanyID
 	err = s.st.WithTransaction(ctx, func(ctx context.Context) error {
 		if _, err := s.loadPart(ctx, pid); err != nil {
 			return err
 		}
-		if err := s.companyFor(ctx, cid, "manufacturer", isManufacturer); err != nil {
+		if err := s.companyFor(ctx, cid, roleManufacturer); err != nil {
 			return err
 		}
 		return s.st.Insert(ctx, manufacturerPartKind, actor, m)
@@ -176,7 +183,7 @@ func (s *Service) UpdateManufacturerPart(ctx context.Context, actor store.Actor,
 			}
 			if newCompany != nil && *newCompany != m.CompanyID {
 				m.CompanyID = *newCompany
-				return nil, s.companyFor(ctx, m.CompanyID, "manufacturer", isManufacturer)
+				return nil, s.companyFor(ctx, m.CompanyID, roleManufacturer)
 			}
 			return nil, nil
 		})

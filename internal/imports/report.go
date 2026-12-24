@@ -125,11 +125,11 @@ type Match struct {
 	Ref   string `json:"ref,omitempty"`
 }
 
-// toItemErrors converts an API error into report errors: one per field error
+// ToItemErrors converts an API error into report errors: one per field error
 // of an invalid_request (its details.fieldCode holds the field error code),
 // otherwise one carrying the error's details. mapField renames the fields the
-// service reports (xxxId) to the ones the item used (xxxRef).
-func toItemErrors(e *apierr.Error, mapField func(string) string) []ItemError {
+// service reports (xxxId) to the ones the item used (xxxRef or a key).
+func ToItemErrors(e *apierr.Error, mapField func(string) string) []ItemError {
 	var out []ItemError
 	if fields, ok := e.Details["fields"].([]apierr.FieldError); ok {
 		for _, fe := range fields {
@@ -205,7 +205,7 @@ func (it *item) addAPI(e *apierr.Error, mapField func(string) string) {
 	if mapField == nil {
 		mapField = it.mapField
 	}
-	it.errs = append(it.errs, toItemErrors(e, mapField)...)
+	it.errs = append(it.errs, ToItemErrors(e, mapField)...)
 	it.failed = true
 }
 

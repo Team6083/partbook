@@ -117,7 +117,7 @@ func TestCheckVariant(t *testing.T) {
 	}
 	cases[5].p.ID = self
 	for _, c := range cases {
-		err := checkVariant(c.p, c.tmpl)
+		err := CheckVariant(c.p, c.tmpl)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", c.name, err)
 		}

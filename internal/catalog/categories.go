@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/team6083/partbook/internal/apierr"
@@ -127,18 +126,32 @@ func (s *Service) loadParent(ctx context.Context, id bson.ObjectID) (*Category, 
 	return p, err
 }
 
-// CreateCategory validates and stores a new category with its audit event.
-// ancestorIds is computed from the parent.
-func (s *Service) CreateCategory(ctx context.Context, actor store.Actor, in CategoryCreate) (*Category, error) {
+// BuildCategory validates in and returns the category it describes, without
+// ancestorIds. It reads and writes nothing. The category is returned even with
+// an error, so that a caller can go on checking it.
+func BuildCategory(in CategoryCreate) (*Category, error) {
 	var f domain.FieldErrors
 	domain.Name(&f, "name", in.Name, domain.MaxNameLen)
 	domain.Description(&f, "description", in.Description, domain.MaxDescriptionLen)
 	pid := parentID(&f, in.ParentID)
-	if err := f.Err(); err != nil {
+	c := &Category{ParentID: pid, AncestorIDs: []bson.ObjectID{}, Name: in.Name, Description: in.Description}
+	return c, f.Err()
+}
+
+// ErrParentCycle is the error for a parent chain that loops.
+func ErrParentCycle() *apierr.Error {
+	return apierr.InvalidParent("a category cannot be moved under itself or one of its descendants")
+}
+
+// CreateCategory validates and stores a new category with its audit event.
+// ancestorIds is computed from the parent.
+func (s *Service) CreateCategory(ctx context.Context, actor store.Actor, in CategoryCreate) (*Category, error) {
+	c, err := BuildCategory(in)
+	if err != nil {
 		return nil, err
 	}
-	c := &Category{ParentID: pid, AncestorIDs: []bson.ObjectID{}, Name: in.Name, Description: in.Description}
-	err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
+	pid := c.ParentID
+	err = s.st.WithTransaction(ctx, func(ctx context.Context) error {
 		c.AncestorIDs = []bson.ObjectID{}
 		if pid != nil {
 			p, err := s.loadParent(ctx, *pid)
@@ -212,7 +225,7 @@ func (s *Service) move(ctx context.Context, c *Category, parent *bson.ObjectID) 
 			return err
 		}
 		if p.ID == c.ID || slices.Contains(p.AncestorIDs, c.ID) {
-			return apierr.InvalidParent("a category cannot be moved under itself or one of its descendants")
+			return ErrParentCycle()
 		}
 		newAnc = append(slices.Clone(p.AncestorIDs), p.ID)
 	}
@@ -232,16 +245,12 @@ func (s *Service) move(ctx context.Context, c *Category, parent *bson.ObjectID) 
 		return nil
 	}
 	base := append(slices.Clone(newAnc), c.ID)
-	models := make([]mongo.WriteModel, 0, len(subtree))
+	rewritten := make(map[bson.ObjectID][]bson.ObjectID, len(subtree))
 	for _, d := range subtree {
 		i := slices.Index(d.AncestorIDs, c.ID)
-		anc := append(slices.Clone(base), d.AncestorIDs[i+1:]...)
-		models = append(models, mongo.NewUpdateOneModel().
-			SetFilter(bson.D{{Key: "_id", Value: d.ID}}).
-			SetUpdate(bson.D{{Key: "$set", Value: bson.D{{Key: "ancestorIds", Value: anc}}}}))
+		rewritten[d.ID] = append(slices.Clone(base), d.AncestorIDs[i+1:]...)
 	}
-	_, err = coll.BulkWrite(ctx, models)
-	return err
+	return s.st.SetAncestorIDs(ctx, rewritten)
 }
 
 func sameID(a, b *bson.ObjectID) bool {
@@ -279,11 +288,7 @@ func (s *Service) DeleteCategory(ctx context.Context, actor store.Actor, id stri
 			if len(rows) == 0 {
 				return nil, nil
 			}
-			before := bindingList(func(yield func(bson.ObjectID, bool)) {
-				for _, r := range rows {
-					yield(r.TemplateID, r.Required)
-				}
-			})
+			before := BindingList(rows)
 			if _, err := coll.DeleteMany(ctx, bson.D{{Key: "categoryId", Value: c.ID}}); err != nil {
 				return nil, err
 			}

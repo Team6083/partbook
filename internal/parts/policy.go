@@ -28,12 +28,12 @@ const MaxNameLen = 200
 // documented switch, not a feature).
 const BlockWritesOnMissingRequired = false
 
-// checkVariant applies the template/variant rules (one
+// CheckVariant applies the template/variant rules (one
 // level only; the variant's category equals its template's) to part p in its
 // final state. tmpl is the part p.VariantOfID points at, nil when p has no
 // variantOfId. Every violation is 409 invalid_variant. A target that does not
 // exist is not handled here (it is a 400 field error found when loading it).
-func checkVariant(p *Part, tmpl *Part) error {
+func CheckVariant(p *Part, tmpl *Part) error {
 	if p.VariantOfID == nil {
 		return nil
 	}
@@ -50,8 +50,8 @@ func checkVariant(p *Part, tmpl *Part) error {
 	return nil
 }
 
-// errTemplateHasVariants is the error for a template part that still has
+// ErrTemplateHasVariants is the error for a template part that still has
 // variants: it cannot stop being a template or change category.
-func errTemplateHasVariants(what string) error {
+func ErrTemplateHasVariants(what string) *apierr.Error {
 	return apierr.InvalidVariant("a template part that still has variants cannot " + what)
 }
