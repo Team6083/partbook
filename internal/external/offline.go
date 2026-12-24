@@ -15,6 +15,7 @@ import (
 // checks it against the data that exists: names, MPNs and SKUs taken outside
 // the source; keys that belong to the removed records of the source (reused
 // for another type, or for a manufacturer or supplier part of another part);
+// objects to adopt that are missing, changed, inactive or a source's;
 // changes and removals that other data blocks (blocked_by_dependency);
 // maxRemovals; and the limits on records and body size. source must be a
 // valid source name.

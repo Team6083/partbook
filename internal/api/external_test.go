@@ -564,3 +564,72 @@ func TestExternalScale(t *testing.T) {
 	measure("no parts preview", "POST", "/preview", "", noParts)
 	measure("no parts apply", "PUT", "/state?maxRemovals=60000", etag, noParts)
 }
+
+// A source takes over objects created through the API: their ids stay, the
+// audit event records the new owner, and the API refuses to change them.
+func TestExternalAdoption(t *testing.T) {
+	e := newEnv(t)
+	create := func(path string, body obj) obj {
+		t.Helper()
+		code, out := e.call("POST", path, "bob", body)
+		if code != 201 {
+			t.Fatalf("POST %s: %d %v", path, code, out)
+		}
+		return out
+	}
+	cat := create("/categories", obj{"name": "Cat"})
+	co := create("/companies", obj{"name": "Co", "isSupplier": true})
+	part := create("/parts", obj{"name": "Part", "categoryId": cat["id"]})
+
+	state := emptyState()
+	adopting := func(o obj, version int) obj { return obj{"id": o["id"], "version": version} }
+	state["categories"] = []any{obj{"key": "cat", "path": "c.yaml", "name": "Cat", "adopt": adopting(cat, 1)}}
+	state["companies"] = []any{obj{"key": "co", "path": "co.yaml", "name": "Co", "isSupplier": true, "adopt": adopting(co, 1)}}
+	state["parts"] = []any{obj{"key": "part", "path": "p.yaml", "name": "Renamed", "category": "cat", "adopt": adopting(part, 1)}}
+
+	before := e.dump()
+	rep := e.preview("?maxRemovals=0", state)
+	if rep["summary"].(obj)["adopt"] != float64(3) || rep["summary"].(obj)["create"] != float64(0) || rep["removals"] != float64(0) {
+		t.Fatalf("preview %v", rep)
+	}
+	e.requireSame(before)
+
+	// Changed since it was written down: an item error, not a 412.
+	stale := emptyState()
+	stale["companies"] = []any{obj{"key": "co", "path": "co.yaml", "name": "Co", "isSupplier": true, "adopt": adopting(co, 2)}}
+	code, out, _ := e.apply("", `"1"`, stale)
+	d := errBody(t, code, 400, "invalid_request", out)
+	itemErr := d["items"].([]any)[0].(obj)["errors"].([]any)[0].(obj)
+	if itemErr["code"] != "version_conflict" || itemErr["field"] != "adopt.version" || itemErr["details"].(obj)["version"] != float64(1) {
+		t.Errorf("error %v", itemErr)
+	}
+	e.requireSame(before)
+
+	events := len(e.audit(bson.D{}))
+	_, etag := e.applyOK(`"1"`, state)
+	if etag != `"2"` {
+		t.Errorf("etag %s", etag)
+	}
+	for path, was := range map[string]obj{"/categories/": cat, "/companies/": co, "/parts/": part} {
+		code, now := e.call("GET", path+was["id"].(string), "alice", nil)
+		if code != 200 || now["id"] != was["id"] || now["createdAt"] != was["createdAt"] ||
+			!reflect.DeepEqual(now["createdBy"], was["createdBy"]) || now["version"] != float64(2) || now["managedBy"] == nil {
+			t.Errorf("%s: %d %v", path, code, now)
+		}
+		code, out := e.callH("PATCH", path+was["id"].(string), "carol", obj{"name": "x"}, map[string]string{"If-Match": `"2"`})
+		errBody(t, code, 409, "managed_externally", out)
+	}
+	added := e.audit(bson.D{})[events:]
+	if len(added) != 3 {
+		t.Fatalf("%d events", len(added))
+	}
+	for _, ev := range added {
+		owner := false
+		for _, c := range ev.Changes {
+			owner = owner || strings.HasPrefix(c.Field, "managedBy") && c.From == nil
+		}
+		if ev.Action != store.ActionUpdate || !owner {
+			t.Errorf("event %+v", ev)
+		}
+	}
+}

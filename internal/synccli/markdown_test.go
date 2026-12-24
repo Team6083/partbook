@@ -48,6 +48,9 @@ func TestMarkdownCannotBeInjected(t *testing.T) {
 			{Kind: imports.KindParts, Key: evil, Path: evil, Action: store.ActionUpdate,
 				Changes: []store.Change{{Field: evil, From: evil, To: []any{evil}}, {Field: "`", From: nil, To: ""}}},
 			{Kind: imports.KindParts, Key: evil, Path: evil, Action: store.ActionCreate},
+			{Kind: imports.KindParts, Key: evil, Path: evil, Action: external.ActionAdopt},
+			{Kind: imports.KindParts, Key: evil, Path: evil, Action: external.ActionAdopt,
+				Changes: []store.Change{{Field: evil, From: evil, To: evil}}},
 			{Kind: imports.KindParts, Key: evil, Path: evil, Action: store.ActionUpdate,
 				Errors: []imports.ItemError{{Code: evil, Field: evil, Message: evil}}},
 		}}

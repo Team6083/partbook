@@ -96,3 +96,35 @@ func TestScale(t *testing.T) {
 		})
 	}
 }
+
+// Adopting writes every record. PARTBOOK_SCALE_TEST=1 runs it.
+func TestScaleAdopt(t *testing.T) {
+	if os.Getenv("PARTBOOK_SCALE_TEST") != "1" {
+		t.Skip("set PARTBOOK_SCALE_TEST=1")
+	}
+	e := newEnv(t)
+	s := e.released(scaleState(20000))
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d records: state JSON %.1f MB", s.Count(), float64(len(b))/1e6)
+	for _, preview := range []bool{true, false} {
+		start := time.Now()
+		var rep *external.Report
+		if preview {
+			rep, err = e.ext.Preview(e.ctx, actor, "repo", noLimit, s)
+		} else {
+			rep, err = e.ext.Apply(e.ctx, actor, "repo", e.version("repo"), noLimit, s)
+		}
+		d := time.Since(start).Round(time.Millisecond)
+		if err != nil {
+			t.Fatalf("preview %v: failed after %s: %v", preview, d, err)
+		}
+		out, _ := json.Marshal(rep)
+		t.Logf("preview %v: %s, summary %+v, report %.1f MB", preview, d, rep.Summary, float64(len(out))/1e6)
+		if rep.Summary.Adopt != s.Count() || rep.Failed() {
+			t.Fatalf("not everything was adopted")
+		}
+	}
+}

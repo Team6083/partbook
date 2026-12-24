@@ -3,7 +3,8 @@ package store
 // Writes of an external source's apply. Every other write of this package
 // refuses a document that a source manages (guardManaged, guardManagedDelete);
 // WriteManaged is the only way around that guard, and it in turn refuses
-// documents the given source does not own.
+// documents the given source does not own, except one that nobody manages in a
+// write that is marked as taking it over.
 
 import (
 	"bytes"
@@ -26,6 +27,9 @@ type ManagedWrite struct {
 	// delete.
 	Action string
 	Before Doc // the stored document; nil for create
+	// Adopt marks the source taking over a document: Before is managed by
+	// nobody, After by the source.
+	Adopt bool
 	// After is the new state; nil for delete. WriteManaged sets its common
 	// fields except ID and ManagedBy.
 	After Doc
@@ -51,7 +55,14 @@ func (s *Store) WriteManaged(ctx context.Context, actor Actor, source string, wr
 	var audits []audit
 	var deletes, deactivations, parks, replaces, inserts batches
 	for _, w := range writes {
-		for _, d := range []Doc{w.Before, w.After} {
+		owned := []Doc{w.Before, w.After}
+		if w.Adopt {
+			if w.Before == nil || w.After == nil || w.Before.Common().ManagedBy != nil {
+				return fmt.Errorf("store: %s: only a document that nobody manages can be adopted", w.Kind.Label)
+			}
+			owned = owned[1:]
+		}
+		for _, d := range owned {
 			if d == nil {
 				continue
 			}

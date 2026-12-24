@@ -180,7 +180,7 @@ func TestExportRoundTrip(t *testing.T) {
 	from := newServer(t)
 	d := fill(from)
 	dir := emptyDir(t)
-	r := run(from.env(), "export", "--dir", dir)
+	r := run(from.env(), "export", "--dir", dir, "--no-adopt")
 	expect(t, r, exitOK, "inactive part: 1 parts, 1 manufacturer parts, 1 supplier parts", `"duplicate" errors`, "check: ok")
 	expect(t, run(nil, "check", "--dir", dir), exitOK)
 
@@ -203,6 +203,9 @@ func TestExportRoundTrip(t *testing.T) {
 	for _, content := range got {
 		all += content
 	}
+	if strings.Contains(all, "adopt:") {
+		t.Error("adopt is written with --no-adopt")
+	}
 	// Defaults are left out; what another tool could misread is quoted.
 	for _, unwanted := range []string{"trackingMode: quantity", "isTemplate: false", "isPurchaseable: true", `packQuantity: "1"`, "description: \"\""} {
 		if strings.Contains(all, unwanted) {
@@ -218,7 +221,7 @@ func TestExportRoundTrip(t *testing.T) {
 
 	// The same data gives the same files.
 	again := emptyDir(t)
-	expect(t, run(from.env(), "export", "--dir", again), exitOK)
+	expect(t, run(from.env(), "export", "--dir", again, "--no-adopt"), exitOK)
 	if a := files(t, again); len(a) != len(got) || !slices.Equal(sortedValues(a), sortedValues(got)) {
 		t.Error("a second export differs")
 	}
@@ -239,7 +242,7 @@ func TestExportRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	// Applying them where they came from is not possible yet.
+	// Without adopt they cannot be applied where they came from.
 	expect(t, run(from.env(), "preview", "--dir", dir), exitData, "(duplicate)")
 }
 

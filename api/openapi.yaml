@@ -1307,7 +1307,8 @@ paths:
       summary: Apply the complete state of a source
       description: |
         Needs the `external_source_apply` role (maintainer and admin are not enough). Makes the
-        data the source owns equal to the body: records are created, updated or activated, and
+        data the source owns equal to the body: records are created (or take over an object of
+        partbook, see `StateAdopt`), updated or activated, and
         those that are no longer listed are removed (parts, manufacturer parts and supplier
         parts are deactivated; categories, parameter templates and companies are deleted).
         Everything is written in one transaction, or nothing is.
@@ -2506,6 +2507,26 @@ components:
       minLength: 1
       maxLength: 500
       description: Path of the record's file within the source; relative, without empty, `.` or `..` segments.
+    StateAdopt:
+      type: [object, "null"]
+      required: [id, version]
+      additionalProperties: false
+      description: |
+        An existing object for the record to take over instead of creating one. It keeps its id,
+        `createdAt` and `createdBy`. It applies while the record's `key` names nothing of the
+        source. Once it does, `adopt` has no effect if `id` is that object's id (`version` is
+        then ignored), and another id is an error. Errors of the record, all on `adopt.id` except
+        the version: `not_found` when there is no object of the record's type with the id;
+        `managed_externally` when another source manages it; `invalid_request` when this source
+        manages it under another key, when it is inactive, when it is a manufacturer or supplier
+        part of another part than the one the record is nested in, or (fieldCode `duplicate`)
+        when another record names the same id; `version_conflict` (`adopt.version`,
+        `details.version` = the current one) when the object changed since `version`. These are
+        item errors of the report, so an apply answers 400, not 412. There is no way to give an
+        object back to partbook.
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        version: {type: integer, minimum: 1, description: The object's version when the record was written.}
     StateCategory:
       type: object
       required: [key, path, name]
@@ -2513,6 +2534,7 @@ components:
       properties:
         key: {$ref: "#/components/schemas/RecordKey"}
         path: {$ref: "#/components/schemas/RecordPath"}
+        adopt: {$ref: "#/components/schemas/StateAdopt"}
         name: {type: string, minLength: 1, maxLength: 100}
         description: {type: string, maxLength: 2000}
         parent: {type: [string, "null"], description: Key of the parent category; null for a root.}
@@ -2533,6 +2555,7 @@ components:
       properties:
         key: {$ref: "#/components/schemas/RecordKey"}
         path: {$ref: "#/components/schemas/RecordPath"}
+        adopt: {$ref: "#/components/schemas/StateAdopt"}
         name: {type: string, minLength: 1, maxLength: 100}
         description: {type: string, maxLength: 2000}
         type: {$ref: "#/components/schemas/TemplateType"}
@@ -2548,6 +2571,7 @@ components:
       properties:
         key: {$ref: "#/components/schemas/RecordKey"}
         path: {$ref: "#/components/schemas/RecordPath"}
+        adopt: {$ref: "#/components/schemas/StateAdopt"}
         name: {type: string, minLength: 1, maxLength: 200}
         website: {type: [string, "null"], maxLength: 2000}
         description: {type: string, maxLength: 2000}
@@ -2563,6 +2587,7 @@ components:
       properties:
         key: {$ref: "#/components/schemas/RecordKey"}
         path: {$ref: "#/components/schemas/RecordPath"}
+        adopt: {$ref: "#/components/schemas/StateAdopt"}
         name: {type: string, minLength: 1, maxLength: 200}
         description: {type: string, maxLength: 2000}
         category: {type: string, description: Key of the category.}
@@ -2597,6 +2622,7 @@ components:
       additionalProperties: false
       properties:
         key: {$ref: "#/components/schemas/RecordKey"}
+        adopt: {$ref: "#/components/schemas/StateAdopt"}
         company: {type: string, description: Key of a company that is a manufacturer.}
         mpn: {type: string, minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000}
@@ -2608,6 +2634,7 @@ components:
       description: At least one of `sku` and `url` is required.
       properties:
         key: {$ref: "#/components/schemas/RecordKey"}
+        adopt: {$ref: "#/components/schemas/StateAdopt"}
         company: {type: string, description: Key of a company that is a supplier.}
         manufacturerPart: {type: [string, "null"], description: Key of a manufacturer part of the same part.}
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
@@ -2633,11 +2660,12 @@ components:
           items: {$ref: "#/components/schemas/ExternalItem"}
     ExternalSummary:
       type: object
-      required: [create, update, activate, deactivate, delete, unchanged, errors]
+      required: [create, adopt, update, activate, deactivate, delete, unchanged, errors]
       additionalProperties: false
       description: Records without errors by action, and the number of errors.
       properties:
         create: {type: integer, minimum: 0}
+        adopt: {type: integer, minimum: 0, description: "Objects of partbook that the source takes over; they are not removals."}
         update: {type: integer, minimum: 0}
         activate: {type: integer, minimum: 0}
         deactivate: {type: integer, minimum: 0}
@@ -2652,13 +2680,15 @@ components:
         kind: {type: string, enum: [categories, parameterTemplates, companies, parts, manufacturerParts, supplierParts]}
         key: {type: string}
         path: {type: string}
-        id: {type: string, description: "The object's id; absent for a record that was not created (preview, or a run with errors)."}
-        action: {type: string, enum: [create, update, activate, deactivate, delete, unchanged]}
+        id: {type: string, description: "The object's id; absent for a record that was not created (preview, or a run with errors) and for an adoption that found no object it may take."}
+        action: {type: string, enum: [create, adopt, update, activate, deactivate, delete, unchanged]}
         changes:
           type: array
           description: |
             What differs, in the names of the state (keys, not ids). Always empty for a `create`,
-            whose changes would repeat the body; the audit events hold every field.
+            whose changes would repeat the body. For an `adopt`, only differences in content
+            between the object and the record. The audit events hold every field; that of an
+            adoption is an `update` whose changes include `managedBy`.
           items: {$ref: "#/components/schemas/Change"}
         errors:
           type: array

@@ -71,6 +71,8 @@ func node(v reflect.Value) *yaml.Node {
 			n.Content = append(n.Content, node(v.Index(i)))
 		}
 		return n
+	case reflect.Int:
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.FormatInt(v.Int(), 10)}
 	case reflect.Bool:
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(v.Bool())}
 	default:

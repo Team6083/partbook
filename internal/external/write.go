@@ -105,6 +105,16 @@ func viewChanges(old, next store.Doc) ([]store.Change, error) {
 func (r *run) settle(o *object, old, next store.Doc, oldRows, rows []catalog.CategoryParameter) error {
 	switch {
 	case o.action != "": // removal
+	case o.adopting:
+		o.action = ActionAdopt
+		if old == nil {
+			return nil // it failed: there is nothing to compare with
+		}
+		// Only differences in content are changes: compare as if the source
+		// managed the object already.
+		m := old.Common()
+		defer func(by *store.ManagedBy) { m.ManagedBy = by }(m.ManagedBy)
+		m.ManagedBy = next.Common().ManagedBy
 	case old == nil:
 		o.action = store.ActionCreate
 		return nil // the report has no changes for a create
@@ -233,7 +243,11 @@ func (r *run) write(ctx context.Context) (changed bool, err error) {
 			return
 		}
 		w := store.ManagedWrite{Kind: k, Action: o.action, Before: old, After: next, Extra: extra}
-		if o.action == store.ActionUpdate && keyChanged {
+		if o.action == ActionAdopt {
+			// Audited as the update it is; managedBy is among the changes.
+			w.Action, w.Adopt = store.ActionUpdate, true
+		}
+		if o.rewrites() && keyChanged {
 			w.Park = park
 		}
 		writes = append(writes, w)
@@ -259,18 +273,18 @@ func (r *run) write(ctx context.Context) (changed bool, err error) {
 		default:
 			t.Before, t.After = catalog.BindingList(c.oldRows), catalog.BindingList(c.rows)
 		}
-		keyChanged := c.action == store.ActionUpdate && (parentOf(c.old) != parentOf(c.doc) || c.old.Name != c.doc.Name)
+		keyChanged := c.rewrites() && (parentOf(c.old) != parentOf(c.doc) || c.old.Name != c.doc.Name)
 		add(c.object, catalog.CategoryKind, docOf(c.old), docOf(c.doc), keyChanged,
 			bson.D{{Key: "name", Value: parked()}}, store.Extra{"parameters": t})
 		rows.add(r.actor, c.oldRows, c.rows)
 	}
 	for _, t := range slices.Concat(r.templates, r.removedTemplates) {
-		keyChanged := t.action == store.ActionUpdate && t.old.Name != t.doc.Name
+		keyChanged := t.rewrites() && t.old.Name != t.doc.Name
 		add(t.object, catalog.TemplateKind, docOf(t.old), docOf(t.doc), keyChanged,
 			bson.D{{Key: "name", Value: parked()}}, nil)
 	}
 	for _, c := range slices.Concat(r.companies, r.removedCompanies) {
-		keyChanged := c.action == store.ActionUpdate && !slices.Equal(c.old.NameKeys, c.doc.NameKeys)
+		keyChanged := c.rewrites() && !slices.Equal(c.old.NameKeys, c.doc.NameKeys)
 		name := parked()
 		add(c.object, sourcing.CompanyKind, docOf(c.old), docOf(c.doc), keyChanged,
 			bson.D{{Key: "name", Value: name}, {Key: "nameKeys", Value: []string{name}}}, nil)
@@ -279,12 +293,12 @@ func (r *run) write(ctx context.Context) (changed bool, err error) {
 		add(p.object, parts.PartKind, docOf(p.old), docOf(p.doc), false, nil, nil)
 	}
 	for _, m := range r.mps {
-		keyChanged := m.action == store.ActionUpdate && (m.old.CompanyID != m.doc.CompanyID || m.old.MPN != m.doc.MPN)
+		keyChanged := m.rewrites() && (m.old.CompanyID != m.doc.CompanyID || m.old.MPN != m.doc.MPN)
 		add(m.object, sourcing.ManufacturerPartKind, docOf(m.old), docOf(m.doc), keyChanged,
 			bson.D{{Key: "mpn", Value: parked()}}, nil)
 	}
 	for _, s := range r.sps {
-		keyChanged := s.action == store.ActionUpdate && (s.old.CompanyID != s.doc.CompanyID || !equalPtr(s.old.SKU, s.doc.SKU))
+		keyChanged := s.rewrites() && (s.old.CompanyID != s.doc.CompanyID || !equalPtr(s.old.SKU, s.doc.SKU))
 		add(s.object, sourcing.SupplierPartKind, docOf(s.old), docOf(s.doc), keyChanged,
 			bson.D{{Key: "sku", Value: nil}}, nil)
 	}

@@ -24,7 +24,13 @@ type object struct {
 	action          string
 	changes         []store.Change
 	errs            []imports.ItemError
+	// adopting marks a record that takes over an object partbook manages,
+	// successfully or not; adopted that it has that object's id.
+	adopting, adopted bool
 }
+
+// rewrites reports whether the run changes a stored document in place.
+func (o *object) rewrites() bool { return o.action == store.ActionUpdate || o.action == ActionAdopt }
 
 // inputNames renames the fields the services report to those of the input.
 var inputNames = strings.NewReplacer(
@@ -116,6 +122,11 @@ type run struct {
 	removed map[bson.ObjectID]bool
 	names   keyNames
 
+	// candidates are the documents, by kind and id, that the state may adopt:
+	// those named by a record whose key is new.
+	candidates map[string]map[bson.ObjectID]store.Doc
+	claimed    map[bson.ObjectID]bool // ids of the adopt fields
+
 	// ancestors are the silent rewrites of ancestorIds.
 	ancestors map[bson.ObjectID][]bson.ObjectID
 }
@@ -126,6 +137,7 @@ func newRun(st *store.Store, actor store.Actor, source string) *run {
 		ids: map[string]map[string]bson.ObjectID{}, used: map[string]bool{}, mpParts: map[bson.ObjectID]bson.ObjectID{},
 		desired: map[bson.ObjectID]bool{}, removed: map[bson.ObjectID]bool{},
 		names: keyNames{}, ancestors: map[bson.ObjectID][]bson.ObjectID{},
+		candidates: map[string]map[bson.ObjectID]store.Doc{}, claimed: map[bson.ObjectID]bool{},
 	}
 	for kind := range kindRank {
 		r.ids[kind] = map[string]bson.ObjectID{}
@@ -140,7 +152,7 @@ func (r *run) failed() bool {
 // execute validates state against the stored data and, when it has no errors,
 // writes it. changed reports whether anything was written.
 func (r *run) execute(ctx context.Context, state State) (changed bool, err error) {
-	if err := r.load(ctx); err != nil {
+	if err := r.load(ctx, state); err != nil {
 		return false, err
 	}
 	r.build(state)
@@ -162,13 +174,15 @@ func (r *run) execute(ctx context.Context, state State) (changed bool, err error
 }
 
 // register creates the object of a desired record and gives its key an id:
-// the stored document's when the key already names one of this kind.
-func (r *run) register(kind, key, path string, checkPath bool) *object {
+// the stored document's when the key already names one of this kind, else the
+// adopted one's.
+func (r *run) register(kind, key, path string, checkPath bool, adopt *Adopt) *object {
 	o := &object{kind: kind, key: key, path: path, id: bson.NewObjectID()}
 	r.objects = append(r.objects, o)
 	if checkPath {
 		checkRecordPath(o, path)
 	}
+	adoptID := r.checkAdopt(o, adopt)
 	switch {
 	case key == "":
 		o.invalid("key", domain.FieldRequired, "the key is required")
@@ -189,13 +203,81 @@ func (r *run) register(kind, key, path string, checkPath bool) *object {
 	if _, ok := r.ids[kind][key]; ok {
 		return o
 	}
-	if known && s.kind == kind {
+	switch {
+	case known && s.kind == kind:
 		o.id = s.id
+		if !adoptID.IsZero() && adoptID != s.id {
+			o.invalid("adopt.id", domain.FieldInvalid,
+				"the key already names another object of the source; remove adopt or use a new key")
+		}
+	case !known && !adoptID.IsZero():
+		r.adopt(o, kind, adoptID, adopt.Version)
 	}
 	r.ids[kind][key] = o.id
 	r.desired[o.id] = true
 	r.names[o.id] = key
 	return o
+}
+
+// checkAdopt validates the adopt field of a record. It returns the named id,
+// zero when there is none, it is malformed or another record names it.
+func (r *run) checkAdopt(o *object, a *Adopt) bson.ObjectID {
+	if a == nil {
+		return bson.ObjectID{}
+	}
+	if a.Version < 1 {
+		o.invalid("adopt.version", domain.FieldOutOfRange, "must be a version: 1 or more")
+	}
+	id, err := bson.ObjectIDFromHex(a.ID)
+	switch {
+	case a.ID == "":
+		o.invalid("adopt.id", domain.FieldRequired, "the id is required")
+	case err != nil || id.IsZero():
+		o.invalid("adopt.id", domain.FieldInvalid, "must be the id of an object: 24 hexadecimal digits")
+	case r.claimed[id]:
+		o.invalid("adopt.id", domain.FieldDuplicate, "another record adopts the same object")
+	default:
+		r.claimed[id] = true
+		return id
+	}
+	return bson.ObjectID{}
+}
+
+// adopt takes over the object id of a kind for the record o, whose key names
+// nothing yet. An object that could be the record's keeps its id also when the
+// adoption fails, so that comparing with it adds no misleading errors.
+func (r *run) adopt(o *object, kind string, id bson.ObjectID, version int) {
+	o.adopting = true
+	if r.st == nil {
+		return // Check: there is no stored data
+	}
+	doc := r.candidates[kind][id]
+	if doc == nil {
+		o.fail(apierr.NotFound("there is no "+kindNames[kind].Label+" with this id to adopt"), "adopt.id")
+		return
+	}
+	m := doc.Common()
+	switch by := m.ManagedBy; {
+	case by == nil:
+	case by.Source == r.source:
+		o.invalid("adopt.id", domain.FieldInvalid,
+			"the source manages this object already, under the key "+by.Key+"; keys cannot be changed")
+		return
+	default:
+		o.fail(apierr.ManagedExternally(kindNames[kind].Label, by), "adopt.id")
+		return
+	}
+	o.id, o.adopted = id, true
+	r.stored.put(doc)
+	if version > 0 && version != m.Version {
+		e := apierr.VersionConflict(m.Version)
+		e.Message = "the object changed in partbook since it was exported: adopt.version is " + itoa(version) +
+			", the object is now at version " + itoa(m.Version)
+		o.fail(e, "adopt.version")
+	}
+	if s, ok := doc.(store.StatusDoc); ok && s.CurrentStatus() == store.StatusInactive {
+		o.invalid("adopt.id", domain.FieldInvalid, "the object is inactive; activate it first or leave the record out")
+	}
 }
 
 func checkRecordPath(o *object, path string) {
@@ -280,27 +362,27 @@ func (r *run) build(state State) {
 	v := resolver{r: r, ghost: map[[2]string]bson.ObjectID{}}
 
 	for _, in := range state.Categories {
-		o := r.register(imports.KindCategories, in.Key, in.Path, true)
+		o := r.register(imports.KindCategories, in.Key, in.Path, true, in.Adopt)
 		r.categories = append(r.categories, &categoryObj{object: o})
 	}
 	for _, in := range state.ParameterTemplates {
-		o := r.register(imports.KindTemplates, in.Key, in.Path, true)
+		o := r.register(imports.KindTemplates, in.Key, in.Path, true, in.Adopt)
 		r.templates = append(r.templates, &templateObj{object: o})
 	}
 	for _, in := range state.Companies {
-		o := r.register(imports.KindCompanies, in.Key, in.Path, true)
+		o := r.register(imports.KindCompanies, in.Key, in.Path, true, in.Adopt)
 		r.companies = append(r.companies, &companyObj{object: o})
 	}
 	for _, in := range state.Parts {
-		o := r.register(imports.KindParts, in.Key, in.Path, true)
+		o := r.register(imports.KindParts, in.Key, in.Path, true, in.Adopt)
 		r.parts = append(r.parts, &partObj{object: o})
 		for _, m := range in.ManufacturerParts {
-			mp := r.register(imports.KindMPs, m.Key, in.Path, false)
+			mp := r.register(imports.KindMPs, m.Key, in.Path, false, m.Adopt)
 			r.mpParts[mp.id] = o.id
 			r.mps = append(r.mps, &mpObj{object: mp})
 		}
 		for _, s := range in.SupplierParts {
-			r.sps = append(r.sps, &spObj{object: r.register(imports.KindSPs, s.Key, in.Path, false)})
+			r.sps = append(r.sps, &spObj{object: r.register(imports.KindSPs, s.Key, in.Path, false, s.Adopt)})
 		}
 	}
 
@@ -413,7 +495,11 @@ func (r *run) build(state State) {
 			}
 			o.old = lookup(r.stored.mps, o.id)
 			if o.old != nil && o.old.PartID != part.id {
-				o.invalid("key", domain.FieldInvalid, "the manufacturer part of this key belongs to another part; use a new key")
+				if o.adopting {
+					o.invalid("adopt.id", domain.FieldInvalid, "the manufacturer part belongs to another part")
+				} else {
+					o.invalid("key", domain.FieldInvalid, "the manufacturer part of this key belongs to another part; use a new key")
+				}
 			}
 			doc.Meta = r.meta(o.object, oldMeta(o.old))
 			o.doc = doc
@@ -449,7 +535,11 @@ func (r *run) build(state State) {
 			}
 			o.old = lookup(r.stored.sps, o.id)
 			if o.old != nil && o.old.PartID != part.id {
-				o.invalid("key", domain.FieldInvalid, "the supplier part of this key belongs to another part; use a new key")
+				if o.adopting {
+					o.invalid("adopt.id", domain.FieldInvalid, "the supplier part belongs to another part")
+				} else {
+					o.invalid("key", domain.FieldInvalid, "the supplier part of this key belongs to another part; use a new key")
+				}
 			}
 			doc.Meta = r.meta(o.object, oldMeta(o.old))
 			o.doc = doc

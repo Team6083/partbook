@@ -11,7 +11,12 @@
 // A Preview and an Apply take the same path, writes included, in one
 // transaction, which a Preview aborts.
 //
-// Concurrency with normal writes. Those cannot change a managed document; they
+// A record may take over an object that partbook manages (see Adopt). It is
+// then treated as a stored object of the source, and always written.
+//
+// Concurrency with normal writes. An adopted document is written, filtered on
+// the version that was read, so one of the two transactions retries and sees
+// the other's result. Those writes cannot change a managed document; they
 // can only add references to one, and every write that does so calls
 // store.LockReferenced on the target. A run writes (and so conflicts on) every
 // document whose new state depends on who refers to it: the ones it deletes,

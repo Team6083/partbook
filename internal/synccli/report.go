@@ -74,13 +74,17 @@ func printProblems(w io.Writer, problems []syncrepo.Problem) {
 }
 
 func counts(s external.Summary) string {
-	return "create " + show(s.Create) + ", update " + show(s.Update) + ", activate " + show(s.Activate) +
+	return "create " + show(s.Create) + ", adopt " + show(s.Adopt) + ", update " + show(s.Update) + ", activate " + show(s.Activate) +
 		", deactivate " + show(s.Deactivate) + ", delete " + show(s.Delete) + ", unchanged " + show(s.Unchanged) +
 		", errors " + show(s.Errors)
 }
 
-// actions in the order they are printed: what removes data first.
-var actions = []string{store.ActionDeactivate, store.ActionDelete, store.ActionUpdate, store.ActionActivate, store.ActionCreate}
+// The actions in the order they are printed: what removes data first, then the
+// errors, then what takes objects over, then the rest.
+var (
+	removalActions = []string{store.ActionDeactivate, store.ActionDelete}
+	otherActions   = []string{external.ActionAdopt, store.ActionUpdate, store.ActionActivate, store.ActionCreate}
+)
 
 func printReport(w io.Writer, rep *external.Report) {
 	verb := "applied"
@@ -89,27 +93,36 @@ func printReport(w io.Writer, rep *external.Report) {
 	}
 	printf(w, "source %s, version %d: %s\n%s\nremovals: %d (maximum %d)\n",
 		clean(rep.Source), rep.BaseVersion, verb, counts(rep.Summary), rep.Removals, rep.MaxRemovals)
-	for _, action := range actions {
-		first := true
-		for _, it := range rep.Items {
-			if it.Action != action || len(it.Errors) > 0 && !removes(action) {
-				continue
-			}
-			if first {
-				printf(w, "\n%s:\n", action)
-				first = false
-			}
-			printf(w, "  %s: [%s] (%s)\n", clean(it.Path), clean(it.Key), kindLabel(it.Kind))
-			for _, c := range it.Changes {
-				if !removes(action) {
-					printf(w, "      %s: %s -> %s\n", clean(c.Field), show(c.From), show(c.To))
-				}
-			}
-		}
+	for _, action := range removalActions {
+		printAction(w, rep, action)
 	}
 	if problems := itemProblems(rep.Items); len(problems) > 0 {
 		printf(w, "\nerrors:\n")
 		printProblems(w, problems)
+	}
+	for _, action := range otherActions {
+		printAction(w, rep, action)
+	}
+}
+
+// printAction lists the items of an action. One with errors is only listed
+// when it is a removal.
+func printAction(w io.Writer, rep *external.Report, action string) {
+	first := true
+	for _, it := range rep.Items {
+		if it.Action != action || len(it.Errors) > 0 && !removes(action) {
+			continue
+		}
+		if first {
+			printf(w, "\n%s:\n", action)
+			first = false
+		}
+		printf(w, "  %s: [%s] (%s)\n", clean(it.Path), clean(it.Key), kindLabel(it.Kind))
+		for _, c := range it.Changes {
+			if !removes(action) {
+				printf(w, "      %s: %s -> %s\n", clean(c.Field), show(c.From), show(c.To))
+			}
+		}
 	}
 }
 

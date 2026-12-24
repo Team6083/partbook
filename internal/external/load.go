@@ -31,6 +31,32 @@ type storedKey struct {
 	id   bson.ObjectID
 }
 
+// kindNames are the collections and labels of the kinds of records.
+var kindNames = map[string]store.Kind{
+	imports.KindCategories: catalog.CategoryKind, imports.KindTemplates: catalog.TemplateKind,
+	imports.KindCompanies: sourcing.CompanyKind, imports.KindParts: parts.PartKind,
+	imports.KindMPs: sourcing.ManufacturerPartKind, imports.KindSPs: sourcing.SupplierPartKind,
+}
+
+// put adds an adopted document to those of the source.
+func (s *stored) put(doc store.Doc) {
+	id := doc.Common().ID
+	switch d := doc.(type) {
+	case *catalog.Category:
+		s.categories[id] = d
+	case *catalog.ParameterTemplate:
+		s.templates[id] = d
+	case *sourcing.Company:
+		s.companies[id] = d
+	case *parts.Part:
+		s.parts[id] = d
+	case *sourcing.ManufacturerPart:
+		s.mps[id] = d
+	case *sourcing.SupplierPart:
+		s.sps[id] = d
+	}
+}
+
 // lookup returns the document of id, nil when there is none.
 func lookup[T any](m map[bson.ObjectID]*T, id bson.ObjectID) *T { return m[id] }
 
@@ -56,7 +82,7 @@ func loadKind[T any, P interface {
 	return out, nil
 }
 
-func (r *run) load(ctx context.Context) error {
+func (r *run) load(ctx context.Context, state State) error {
 	s := &r.stored
 	s.keys = map[string]storedKey{}
 	var err error
@@ -78,9 +104,17 @@ func (r *run) load(ctx context.Context) error {
 	if s.sps, err = loadKind[sourcing.SupplierPart](ctx, r, store.SupplierParts, imports.KindSPs); err != nil {
 		return err
 	}
+	if err := r.loadCandidates(ctx, state); err != nil {
+		return err
+	}
 	ids := make([]bson.ObjectID, 0, len(s.categories))
 	for id := range s.categories {
 		ids = append(ids, id)
+	}
+	for id := range r.candidates[imports.KindCategories] {
+		if s.categories[id] == nil {
+			ids = append(ids, id)
+		}
 	}
 	rows, err := findIn[catalog.CategoryParameter](ctx, r.st, store.CategoryParameters, "categoryId", ids, nil, nil)
 	if err != nil {
@@ -90,6 +124,71 @@ func (r *run) load(ctx context.Context) error {
 	for _, row := range rows {
 		s.rows[row.CategoryID] = append(s.rows[row.CategoryID], row)
 	}
+	return nil
+}
+
+// loadCandidates reads the documents the state may adopt, whoever manages
+// them.
+func (r *run) loadCandidates(ctx context.Context, state State) error {
+	ids := map[string][]bson.ObjectID{}
+	want := func(kind, key string, a *Adopt) {
+		if _, known := r.stored.keys[key]; known || a == nil {
+			return
+		}
+		if id, err := bson.ObjectIDFromHex(a.ID); err == nil {
+			ids[kind] = append(ids[kind], id)
+		}
+	}
+	for _, c := range state.Categories {
+		want(imports.KindCategories, c.Key, c.Adopt)
+	}
+	for _, t := range state.ParameterTemplates {
+		want(imports.KindTemplates, t.Key, t.Adopt)
+	}
+	for _, c := range state.Companies {
+		want(imports.KindCompanies, c.Key, c.Adopt)
+	}
+	for _, p := range state.Parts {
+		want(imports.KindParts, p.Key, p.Adopt)
+		for _, m := range p.ManufacturerParts {
+			want(imports.KindMPs, m.Key, m.Adopt)
+		}
+		for _, s := range p.SupplierParts {
+			want(imports.KindSPs, s.Key, s.Adopt)
+		}
+	}
+	if err := loadByID[catalog.Category](ctx, r, imports.KindCategories, ids); err != nil {
+		return err
+	}
+	if err := loadByID[catalog.ParameterTemplate](ctx, r, imports.KindTemplates, ids); err != nil {
+		return err
+	}
+	if err := loadByID[sourcing.Company](ctx, r, imports.KindCompanies, ids); err != nil {
+		return err
+	}
+	if err := loadByID[parts.Part](ctx, r, imports.KindParts, ids); err != nil {
+		return err
+	}
+	if err := loadByID[sourcing.ManufacturerPart](ctx, r, imports.KindMPs, ids); err != nil {
+		return err
+	}
+	return loadByID[sourcing.SupplierPart](ctx, r, imports.KindSPs, ids)
+}
+
+func loadByID[T any, P interface {
+	*T
+	store.Doc
+}](ctx context.Context, r *run, kind string, ids map[string][]bson.ObjectID) error {
+	docs, err := findIn[T](ctx, r.st, kindNames[kind].Collection, "_id", ids[kind], nil, nil)
+	if err != nil {
+		return err
+	}
+	out := make(map[bson.ObjectID]store.Doc, len(docs))
+	for i := range docs {
+		d := P(&docs[i])
+		out[d.Common().ID] = d
+	}
+	r.candidates[kind] = out
 	return nil
 }
 

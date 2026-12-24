@@ -2,13 +2,14 @@ package synccli
 
 // export reads what partbook manages through the public API and writes it as
 // files of the source. The result is closed: everything a written record
-// refers to is written too, or is already the source's.
+// refers to is written too, has a file already, or is the source's.
 
 import (
 	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -104,10 +105,50 @@ func sorted[T any](m map[string]T) []T {
 	return out
 }
 
+// filed is what the files of the directory adopt already.
+type filed struct {
+	keys  map[string]string // object id: key
+	parts map[string]string // part id: path of its file
+}
+
+func filedObjects(repo *syncrepo.Repo) filed {
+	f := filed{keys: map[string]string{}, parts: map[string]string{}}
+	add := func(a *external.Adopt, key string) {
+		if a != nil {
+			f.keys[a.ID] = key
+		}
+	}
+	for _, c := range repo.State.Categories {
+		add(c.Adopt, c.Key)
+	}
+	for _, t := range repo.State.ParameterTemplates {
+		add(t.Adopt, t.Key)
+	}
+	for _, c := range repo.State.Companies {
+		add(c.Adopt, c.Key)
+	}
+	for _, p := range repo.State.Parts {
+		add(p.Adopt, p.Key)
+		if p.Adopt != nil {
+			f.parts[p.Adopt.ID] = p.Path
+		}
+		for _, m := range p.ManufacturerParts {
+			add(m.Adopt, m.Key)
+		}
+		for _, s := range p.SupplierParts {
+			add(s.Adopt, s.Key)
+		}
+	}
+	return f
+}
+
 // selection is what export writes and why it may not.
 type selection struct {
 	source string
 	cat    catalogue
+	filed  filed
+	// adopt is whether records and notes name the objects to take over.
+	adopt bool
 	// The objects to write, by id.
 	categories, templates, companies, parts, mps, sps map[string]bool
 
@@ -199,25 +240,40 @@ func (s *selection) part(id string) {
 	}
 }
 
-// sourced selects a manufacturer or supplier part named name of the part
-// partID when it can be written. all means that every part is in scope.
-func (s *selection) sourced(kind, name, partID, status string, by *store.ManagedBy) bool {
-	if by != nil {
+// sourced selects a manufacturer or supplier part named name, the object m of
+// the part partID, when it can be written. All part numbers of the parts that
+// are written, or in scope, are looked at.
+func (s *selection) sourced(kind, name, partID, status string, m store.MetaView) bool {
+	if m.ManagedBy != nil {
 		return false
 	}
+	if _, ok := s.filed.keys[m.ID]; ok {
+		return true // selected for what it refers to, then left out
+	}
 	p, ok := s.cat.parts[partID]
+	path, hasFile := s.filed.parts[partID]
+	if ok && p.ManagedBy != nil && p.ManagedBy.Source == s.source {
+		path, hasFile = p.ManagedBy.Path, true
+	}
 	switch {
 	case !ok:
 		s.missing(name, partID)
-	case p.ManagedBy != nil:
+	case p.ManagedBy != nil && p.ManagedBy.Source != s.source:
 		if status != store.StatusActive {
 			s.inactive[kind]++
-		} else if p.ManagedBy.Source == s.source {
-			s.notes = append(s.notes, fmt.Sprintf("not written: %s belongs to %s, whose file exists already (%s); add it there",
-				name, partName(p), p.ManagedBy.Path))
 		} else {
 			s.notes = append(s.notes, fmt.Sprintf("not written: %s belongs to %s of the source %s", name, partName(p), p.ManagedBy.Source))
 		}
+	case hasFile:
+		if status != store.StatusActive {
+			s.inactive[kind]++
+			break
+		}
+		note := fmt.Sprintf("not written: %s belongs to %s, whose file exists already (%s); add it there", name, partName(p), path)
+		if s.adopt {
+			note += fmt.Sprintf(" with adopt: {id: %q, version: %d}", m.ID, m.Version)
+		}
+		s.notes = append(s.notes, note)
 	case status != store.StatusActive || p.Status != store.StatusActive:
 		// Deactivating a part leaves its part numbers active; they go with it.
 		s.inactive[kind]++
@@ -235,9 +291,9 @@ func (s *selection) subtree(id string, roots []string) bool {
 
 // selectObjects decides what is written: everything partbook manages, or with
 // roots the parts below those categories and what they need.
-func selectObjects(source string, cat catalogue, roots []string) *selection {
+func selectObjects(source string, cat catalogue, roots []string, in filed, adopt bool) *selection {
 	s := &selection{
-		source: source, cat: cat, inactive: map[string]int{},
+		source: source, cat: cat, filed: in, adopt: adopt, inactive: map[string]int{},
 		categories: map[string]bool{}, templates: map[string]bool{}, companies: map[string]bool{},
 		parts: map[string]bool{}, mps: map[string]bool{}, sps: map[string]bool{},
 	}
@@ -276,14 +332,14 @@ func selectObjects(source string, cat catalogue, roots []string) *selection {
 
 	for _, m := range sorted(cat.mps) {
 		name := fmt.Sprintf("manufacturer part %q (%s)", m.MPN, m.ID)
-		if inScope(m.PartID) && s.sourced(imports.KindMPs, name, m.PartID, m.Status, m.ManagedBy) {
+		if (s.parts[m.PartID] || inScope(m.PartID)) && s.sourced(imports.KindMPs, name, m.PartID, m.Status, m.MetaView) {
 			s.mps[m.ID] = true
 			s.company(name, m.CompanyID)
 		}
 	}
 	for _, p := range sorted(cat.sps) {
 		name := fmt.Sprintf("supplier part %s (%s)", supplierLabel(p), p.ID)
-		if !inScope(p.PartID) || !s.sourced(imports.KindSPs, name, p.PartID, p.Status, p.ManagedBy) {
+		if !s.parts[p.PartID] && !inScope(p.PartID) || !s.sourced(imports.KindSPs, name, p.PartID, p.Status, p.MetaView) {
 			continue
 		}
 		s.sps[p.ID] = true
@@ -314,6 +370,19 @@ func supplierLabel(p sourcing.SupplierPartView) string {
 	return "without sku"
 }
 
+// dropFiled removes what has a file already from the objects to write. They
+// were selected like the others, so that a file that was deleted comes back
+// when another one refers to its object.
+func (s *selection) dropFiled() {
+	for _, ids := range []map[string]bool{s.categories, s.templates, s.companies, s.parts, s.mps, s.sps} {
+		for id := range ids {
+			if _, ok := s.filed.keys[id]; ok {
+				delete(ids, id)
+			}
+		}
+	}
+}
+
 // file is one record to write.
 type file struct {
 	path   string
@@ -323,7 +392,7 @@ type file struct {
 // records builds the files of the selection. bindings are the own bindings of
 // the selected categories, taken the keys that may not be used.
 func (s *selection) records(bindings map[string][]catalog.EffectiveParameterView, taken keySet) []file {
-	keys := map[string]string{} // id: key
+	keys := maps.Clone(s.filed.keys) // id: key
 	// The source's own objects, inactive ones included, keep their keys.
 	existing := func(id string, by *store.ManagedBy) {
 		if by != nil && by.Source == s.source {
@@ -407,10 +476,17 @@ func (s *selection) records(bindings map[string][]catalog.EffectiveParameterView
 		return &value
 	}
 
+	adopt := func(m store.MetaView) *external.Adopt {
+		if !s.adopt {
+			return nil
+		}
+		return &external.Adopt{ID: m.ID, Version: m.Version}
+	}
+
 	var files []file
 	for _, id := range sortedIDs(s.categories) {
 		c := s.cat.categories[id]
-		r := external.Category{Key: keys[id], Name: c.Name, Description: c.Description, Parent: ref(c.ParentID)}
+		r := external.Category{Key: keys[id], Adopt: adopt(c.MetaView), Name: c.Name, Description: c.Description, Parent: ref(c.ParentID)}
 		for _, b := range bindings[id] {
 			required := b.Required
 			r.Parameters = append(r.Parameters, external.CategoryParameter{Template: keys[b.TemplateID], Required: &required})
@@ -425,14 +501,14 @@ func (s *selection) records(bindings map[string][]catalog.EffectiveParameterView
 	for _, id := range sortedIDs(s.templates) {
 		t := s.cat.templates[id]
 		r := external.ParameterTemplate{
-			Key: keys[id], Name: t.Name, Description: t.Description, Type: t.Type, Unit: t.Unit, Choices: nilIfEmpty(t.Choices),
+			Key: keys[id], Adopt: adopt(t.MetaView), Name: t.Name, Description: t.Description, Type: t.Type, Unit: t.Unit, Choices: nilIfEmpty(t.Choices),
 		}
 		files = append(files, file{path.Join(syncrepo.Templates, r.Key+".yaml"), r})
 	}
 	for _, id := range sortedIDs(s.companies) {
 		c := s.cat.companies[id]
 		r := external.Company{
-			Key: keys[id], Name: c.Name, Website: c.Website, Description: c.Description,
+			Key: keys[id], Adopt: adopt(c.MetaView), Name: c.Name, Website: c.Website, Description: c.Description,
 			IsManufacturer: c.IsManufacturer, IsSupplier: c.IsSupplier,
 			Aliases: nilIfEmpty(c.Aliases), DefaultCurrency: c.DefaultCurrency,
 		}
@@ -442,7 +518,7 @@ func (s *selection) records(bindings map[string][]catalog.EffectiveParameterView
 	for _, id := range sortedIDs(s.parts) {
 		p := s.cat.parts[id]
 		r := &external.Part{
-			Key: keys[id], Name: p.Name, Description: p.Description, Category: keys[p.CategoryID], Unit: p.Unit,
+			Key: keys[id], Adopt: adopt(p.MetaView), Name: p.Name, Description: p.Description, Category: keys[p.CategoryID], Unit: p.Unit,
 			VariantOf:  ref(p.VariantOfID),
 			IsTemplate: unless(p.IsTemplate, parts.DefaultIsTemplate), IsVirtual: unless(p.IsVirtual, parts.DefaultIsVirtual),
 			IsPurchaseable: unless(p.IsPurchaseable, parts.DefaultIsPurchaseable),
@@ -461,13 +537,13 @@ func (s *selection) records(bindings map[string][]catalog.EffectiveParameterView
 		m := s.cat.mps[id]
 		p := nested[m.PartID]
 		p.ManufacturerParts = append(p.ManufacturerParts, external.ManufacturerPart{
-			Key: keys[id], Company: keys[m.CompanyID], MPN: m.MPN, URL: m.URL, Description: m.Description,
+			Key: keys[id], Adopt: adopt(m.MetaView), Company: keys[m.CompanyID], MPN: m.MPN, URL: m.URL, Description: m.Description,
 		})
 	}
 	for _, id := range sortedIDs(s.sps) {
 		v := s.cat.sps[id]
 		r := external.SupplierPart{
-			Key: keys[id], Company: keys[v.CompanyID], ManufacturerPart: ref(v.ManufacturerPartID),
+			Key: keys[id], Adopt: adopt(v.MetaView), Company: keys[v.CompanyID], ManufacturerPart: ref(v.ManufacturerPartID),
 			SKU: v.SKU, URL: v.URL, PackUnit: v.PackUnit, Description: v.Description,
 		}
 		if v.PackQuantity != sourcing.DefaultPackQuantity {
@@ -566,8 +642,12 @@ func writeFiles(dir string, files []file) error {
 	return nil
 }
 
-const takeoverNote = "Note: applying these files to the server they were exported from fails with\n" +
-	"\"duplicate\" errors: a source cannot take over existing objects yet.\n"
+const (
+	takeoverNote = "Note: the next apply of these files takes the objects over for good: from then on\n" +
+		"they are changed only in the files, and there is no way back. Preview first.\n"
+	noAdoptNote = "Note: without adopt these files are for a server that does not have this data;\n" +
+		"applying them where they came from fails with \"duplicate\" errors.\n"
+)
 
 func (c *cli) export() int {
 	repo, ok := c.load()
@@ -594,7 +674,7 @@ func (c *cli) export() int {
 		}
 	}
 
-	sel := selectObjects(repo.Source, cat, c.categories)
+	sel := selectObjects(repo.Source, cat, c.categories, filedObjects(repo), !c.noAdopt)
 	bindings := map[string][]catalog.EffectiveParameterView{}
 	for _, id := range sortedIDs(sel.categories) {
 		var view catalog.BindingsView
@@ -625,6 +705,7 @@ func (c *cli) export() int {
 		printf(c.stderr, "nothing was written\n")
 		return exitData
 	}
+	sel.dropFiled()
 	files := sel.records(bindings, reservedKeys(repo))
 	if err := writeFiles(c.dir, files); err != nil {
 		printf(c.stderr, "partbook-sync export: %s; nothing was written\n", clean(err.Error()))
@@ -633,7 +714,11 @@ func (c *cli) export() int {
 	printf(c.stdout, "wrote %d files: %d categories, %d parameter templates, %d companies, %d parts "+
 		"(with %d manufacturer parts and %d supplier parts)\n", len(files), len(sel.categories), len(sel.templates),
 		len(sel.companies), len(sel.parts), len(sel.mps), len(sel.sps))
-	if len(files) > 0 {
+	switch {
+	case len(files) == 0:
+	case c.noAdopt:
+		printf(c.stdout, "%s", noAdoptNote)
+	default:
 		printf(c.stdout, "%s", takeoverNote)
 	}
 
