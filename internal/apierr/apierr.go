@@ -35,6 +35,7 @@ const (
 	CodeInvalidParent      = "invalid_parent"
 	CodeInvalidVariant     = "invalid_variant"
 	CodeManagedExternally  = "managed_externally"
+	CodeTooManyRemovals    = "too_many_removals"
 	internalPublicMessage  = "internal server error"
 	defaultUpstreamMessage = "upstream service unavailable"
 )
@@ -182,6 +183,14 @@ func InvalidVariant(message string) *Error {
 func ManagedExternally(label string, managedBy any) *Error {
 	message := "the " + label + " is managed by an external source and must be changed at its source"
 	return New(http.StatusConflict, CodeManagedExternally, message).WithDetails("managedBy", managedBy)
+}
+
+// TooManyRemovals is a 409: applying a source's state would deactivate and
+// delete more records than the caller allowed.
+func TooManyRemovals(removals, maxRemovals int) *Error {
+	message := "the state would remove more records than maxRemovals allows; nothing was written"
+	return New(http.StatusConflict, CodeTooManyRemovals, message).
+		WithDetails("removals", removals).WithDetails("maxRemovals", maxRemovals)
 }
 
 // Blocker is one type of object that keeps a delete or modification from

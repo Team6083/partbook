@@ -107,6 +107,7 @@ func (r *run) settle(o *object, old, next store.Doc, oldRows, rows []catalog.Cat
 	case o.action != "": // removal
 	case old == nil:
 		o.action = store.ActionCreate
+		return nil // the report has no changes for a create
 	default:
 		changes, err := viewChanges(old, next)
 		if err != nil {

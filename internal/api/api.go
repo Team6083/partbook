@@ -7,6 +7,7 @@ import (
 	"github.com/team6083/partbook/internal/audit"
 	"github.com/team6083/partbook/internal/auth"
 	"github.com/team6083/partbook/internal/catalog"
+	"github.com/team6083/partbook/internal/external"
 	"github.com/team6083/partbook/internal/httpx"
 	"github.com/team6083/partbook/internal/imports"
 	"github.com/team6083/partbook/internal/parts"
@@ -21,6 +22,11 @@ type Deps struct {
 	Sourcing *sourcing.Service
 	Audit    *audit.Service
 	Imports  *imports.Service
+	External *external.Service
+	// ExternalSources are the configured sources, name to URL ("" for none);
+	// a state of one holds at most ExternalMaxRecords records.
+	ExternalSources    map[string]string
+	ExternalMaxRecords int
 }
 
 // Routes is the route table of the API. Every route must also be described
@@ -34,6 +40,7 @@ func Routes(d Deps) []Route {
 	routes = append(routes, (&partHandlers{svc: d.Parts}).routes()...)
 	routes = append(routes, (&sourcingHandlers{svc: d.Sourcing}).routes()...)
 	routes = append(routes, (&importHandlers{svc: d.Imports}).routes()...)
+	routes = append(routes, (&externalHandlers{svc: d.External, sources: d.ExternalSources, maxRecords: d.ExternalMaxRecords}).routes()...)
 	return append(routes, (&auditHandlers{svc: d.Audit}).routes()...)
 }
 

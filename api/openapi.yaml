@@ -14,7 +14,8 @@ info:
       `X-Content-Type-Options: nosniff`. For browsers (CORS enabled), the request headers
       `If-Match` and `If-None-Match` are allowed and `ETag` and `Location` are exposed.
     - Request bodies are limited to 1 MiB (1048576 bytes); only `POST /imports` accepts up to
-      10 MiB (10485760 bytes). A larger body is 413 `payload_too_large`; a declared
+      10 MiB (10485760 bytes), and the preview and apply of an external source up to 32 MiB
+      (33554432 bytes). A larger body is 413 `payload_too_large`; a declared
       `Content-Length` over the limit is refused before anything else.
     - Growing lists use `?cursor=&limit=` and return `{items, nextCursor}`; the cursor is
       opaque. `limit` defaults to 50; values above the endpoint maximum are clamped to it,
@@ -47,7 +48,8 @@ info:
       part's parameter value uses the part's ETag, replacing a category's bindings uses the
       category's ETag, and `GET /categories/{id}/parameters` returns the category's `ETag`.
       The batch import is the exception: each update item carries its `version` in the item
-      (see `POST /imports`).
+      (see `POST /imports`). An external source has a version and `ETag` of its own, which
+      `PUT /external-sources/{name}/state` needs as `If-Match`.
     - A PATCH or PUT whose result equals the stored object writes nothing: the version does
       not change, no audit event is recorded, and the current object is returned with the same
       `ETag`. `If-Match` is still checked first (a stale one is 412).
@@ -81,8 +83,11 @@ info:
     Authentication: an OIDC access token in `Authorization: Bearer`. Roles are read from the
     token on every request. Authorization order: 401 `unauthenticated`, then 403
     `missing_role` (the caller has none of the roles allowed to use the service), then 403
-    `forbidden` (the route needs maintainer or admin). Maintainers and admins always pass the
-    `missing_role` check, whether or not they hold a role allowed to use the service. `GET /me`
+    `forbidden` (the route needs maintainer, admin or a role of external sources). Maintainers,
+    admins and holders of an external source role always pass the `missing_role` check, whether
+    or not they hold a role allowed to use the service. The two external source roles
+    (`external_source_preview`, `external_source_apply`, which includes preview) are not
+    implied by maintainer or admin, and give no maintainer or admin right. `GET /me`
     is the exception: it needs only a valid token, so that a caller can learn that they are not
     allowed. The
     identity provider is contacted on first use, so the service starts while it is down and
@@ -115,6 +120,8 @@ tags:
     description: The audit log of every change.
   - name: Imports
     description: Batch import of many objects, previewed first and written all or nothing.
+  - name: External sources
+    description: Data that is maintained outside partbook and written as the complete state of its source.
 paths:
   /me:
     get:
@@ -1230,6 +1237,129 @@ paths:
         "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /external-sources/{name}:
+    parameters:
+      - {$ref: "#/components/parameters/SourceName"}
+    get:
+      tags: [External sources]
+      operationId: getExternalSource
+      summary: Get an external source
+      description: |
+        Returns a configured source (`EXTERNAL_SOURCES`) and its version, also as the `ETag`
+        that an apply needs. Any authenticated user. A name that is not configured is 404.
+      responses:
+        "200":
+          description: The source.
+          headers:
+            X-App-Version: {$ref: "#/components/headers/XAppVersion"}
+            X-App-Commit: {$ref: "#/components/headers/XAppCommit"}
+            X-Request-ID: {$ref: "#/components/headers/XRequestID"}
+            X-Content-Type-Options: {$ref: "#/components/headers/XContentTypeOptions"}
+            ETag: {$ref: "#/components/headers/SourceETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExternalSource"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+  /external-sources/{name}/preview:
+    parameters:
+      - {$ref: "#/components/parameters/SourceName"}
+    post:
+      tags: [External sources]
+      operationId: previewExternalSource
+      summary: Preview applying a state
+      description: |
+        Needs the `external_source_preview` or `external_source_apply` role. Reports what
+        `PUT .../state` would do with the same body, and writes nothing, not even audit events.
+        The answer is 200 also when the report has errors, or removes more than `maxRemovals`:
+        compare `summary.errors` with 0 and `removals` with `maxRemovals`. No `If-Match`.
+      parameters:
+        - {$ref: "#/components/parameters/MaxRemovals"}
+      requestBody: {$ref: "#/components/requestBodies/State"}
+      responses:
+        "200":
+          description: The report.
+          headers:
+            X-App-Version: {$ref: "#/components/headers/XAppVersion"}
+            X-App-Commit: {$ref: "#/components/headers/XAppCommit"}
+            X-Request-ID: {$ref: "#/components/headers/XRequestID"}
+            X-Content-Type-Options: {$ref: "#/components/headers/XContentTypeOptions"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExternalReport"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+        "504": {$ref: "#/components/responses/TransactionTimeout"}
+  /external-sources/{name}/state:
+    parameters:
+      - {$ref: "#/components/parameters/SourceName"}
+    put:
+      tags: [External sources]
+      operationId: applyExternalSource
+      summary: Apply the complete state of a source
+      description: |
+        Needs the `external_source_apply` role (maintainer and admin are not enough). Makes the
+        data the source owns equal to the body: records are created, updated or activated, and
+        those that are no longer listed are removed (parts, manufacturer parts and supplier
+        parts are deactivated; categories, parameter templates and companies are deleted).
+        Everything is written in one transaction, or nothing is.
+
+        `If-Match` is the source's `ETag` and is checked before the body is read. The answer
+        carries the new `ETag`: one higher when something changed, the same when nothing did.
+
+        When the report has errors nothing is written and the answer is 400 `invalid_request`,
+        with the items that have errors in `details.items` and the counts in `details.summary`.
+        Otherwise, when `removals` is over `maxRemovals`, nothing is written and the answer is
+        409 `too_many_removals`.
+
+        A state that cannot be written within MongoDB's transaction lifetime (60 seconds by
+        default) is 504 `upstream_timeout`; nothing is written.
+      parameters:
+        - {$ref: "#/components/parameters/IfMatch"}
+        - {$ref: "#/components/parameters/MaxRemovals"}
+      requestBody: {$ref: "#/components/requestBodies/State"}
+      responses:
+        "200":
+          description: Applied; the report.
+          headers:
+            X-App-Version: {$ref: "#/components/headers/XAppVersion"}
+            X-App-Commit: {$ref: "#/components/headers/XAppCommit"}
+            X-Request-ID: {$ref: "#/components/headers/XRequestID"}
+            X-Content-Type-Options: {$ref: "#/components/headers/XContentTypeOptions"}
+            ETag: {$ref: "#/components/headers/SourceETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExternalReport"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: |
+            409 `too_many_removals` (`details.removals`, `details.maxRemovals`), or `duplicate`
+            when a concurrent writer took a unique value. Nothing was written.
+          headers:
+            X-App-Version: {$ref: "#/components/headers/XAppVersion"}
+            X-App-Commit: {$ref: "#/components/headers/XAppCommit"}
+            X-Request-ID: {$ref: "#/components/headers/XRequestID"}
+            X-Content-Type-Options: {$ref: "#/components/headers/XContentTypeOptions"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/UpstreamUnavailable"}
+        "504": {$ref: "#/components/responses/TransactionTimeout"}
 components:
   securitySchemes:
     bearerAuth:
@@ -1258,11 +1388,37 @@ components:
       description: Path of the created resource, for example `/api/v1/parts/65f0c1a2b3c4d5e6f7a8b9c0`.
       required: true
       schema: {type: string}
+    SourceETag:
+      description: Strong entity-tag of the external source, its version in quotes; send it as `If-Match` when applying a state.
+      required: true
+      schema: {type: string, pattern: '^"[1-9][0-9]*"$'}
     XContentTypeOptions:
       description: Always `nosniff`.
       required: true
       schema: {type: string, const: nosniff}
+  requestBodies:
+    State:
+      required: true
+      description: |
+        The complete state of the source, up to 32 MiB (33554432 bytes) and
+        `EXTERNAL_SOURCE_MAX_RECORDS` records (default 60000) of all types together, nested
+        ones included.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/State"}
   parameters:
+    SourceName:
+      name: name
+      in: path
+      required: true
+      description: Name of a configured external source.
+      schema: {type: string}
+    MaxRemovals:
+      name: maxRemovals
+      in: query
+      required: false
+      description: The most records an apply may remove (deactivate and delete together).
+      schema: {type: integer, minimum: 0, default: 20}
     TemplateId:
       name: templateId
       in: path
@@ -1314,9 +1470,9 @@ components:
         email: {type: [string, "null"], description: "The token's `email` claim; null when it has none."}
         roles:
           type: array
-          description: The roles of this service in effect for the caller (not the identity provider's role names), in the order user, maintainer, admin. Empty when `allowed` is false.
-          items: {type: string, enum: [user, maintainer, admin]}
-        allowed: {type: boolean, description: "Whether the caller passes `ALLOWED_ROLES` (always true when it is unset, and for maintainers and admins)."}
+          description: The roles of this service in effect for the caller (not the identity provider's role names), in the order user, maintainer, admin, external_source_preview, external_source_apply. Holders of the apply role also have preview. Empty when `allowed` is false.
+          items: {type: string, enum: [user, maintainer, admin, external_source_preview, external_source_apply]}
+        allowed: {type: boolean, description: "Whether the caller passes `ALLOWED_ROLES` (always true when it is unset, and for maintainers, admins and holders of an external source role)."}
         isMaintainer: {type: boolean, description: True for maintainers and admins.}
         isAdmin: {type: boolean}
     UnitCategory:
@@ -2308,6 +2464,205 @@ components:
           type: object
           description: Present only when a real run committed; the new id of every created item that has a ref.
           additionalProperties: {$ref: "#/components/schemas/Id"}
+    ExternalSource:
+      type: object
+      required: [name, url, version]
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        url:
+          type: [string, "null"]
+          description: "URL under which a record's `path` can be opened, without a trailing slash (join them with `/`); null when none is configured."
+        version: {type: integer, minimum: 1, description: "1, plus one for every apply that changed something."}
+    State:
+      type: object
+      required: [categories, parameterTemplates, companies, parts]
+      additionalProperties: false
+      description: |
+        Everything a source has. All four lists are required (`[]` for none; missing or null is
+        a `required` field error). Every reference is the `key` of a record in the same state.
+        An omitted field has its default or is empty; it does not mean "unchanged". Values obey
+        the rules of the single-object endpoints.
+      properties:
+        categories:
+          type: array
+          items: {$ref: "#/components/schemas/StateCategory"}
+        parameterTemplates:
+          type: array
+          items: {$ref: "#/components/schemas/StateParameterTemplate"}
+        companies:
+          type: array
+          items: {$ref: "#/components/schemas/StateCompany"}
+        parts:
+          type: array
+          items: {$ref: "#/components/schemas/StatePart"}
+    RecordKey:
+      type: string
+      maxLength: 100
+      pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$'
+      description: Identifies a record; unique among all records of the source, of every type, and never changes. The key of a deactivated record stays with its object.
+    RecordPath:
+      type: string
+      minLength: 1
+      maxLength: 500
+      description: Path of the record's file within the source; relative, without empty, `.` or `..` segments.
+    StateCategory:
+      type: object
+      required: [key, path, name]
+      additionalProperties: false
+      properties:
+        key: {$ref: "#/components/schemas/RecordKey"}
+        path: {$ref: "#/components/schemas/RecordPath"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, maxLength: 2000}
+        parent: {type: [string, "null"], description: Key of the parent category; null for a root.}
+        parameters:
+          type: array
+          description: The category's own parameter bindings; each template at most once.
+          items:
+            type: object
+            required: [template, required]
+            additionalProperties: false
+            properties:
+              template: {type: string, description: Key of a parameter template.}
+              required: {type: boolean}
+    StateParameterTemplate:
+      type: object
+      required: [key, path, name, type]
+      additionalProperties: false
+      properties:
+        key: {$ref: "#/components/schemas/RecordKey"}
+        path: {$ref: "#/components/schemas/RecordPath"}
+        name: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, maxLength: 2000}
+        type: {$ref: "#/components/schemas/TemplateType"}
+        unit: {type: [string, "null"]}
+        choices:
+          type: [array, "null"]
+          items: {type: string, minLength: 1, maxLength: 200}
+    StateCompany:
+      type: object
+      required: [key, path, name]
+      additionalProperties: false
+      description: At least one of `isManufacturer` and `isSupplier` must be true.
+      properties:
+        key: {$ref: "#/components/schemas/RecordKey"}
+        path: {$ref: "#/components/schemas/RecordPath"}
+        name: {type: string, minLength: 1, maxLength: 200}
+        website: {type: [string, "null"], maxLength: 2000}
+        description: {type: string, maxLength: 2000}
+        isManufacturer: {type: boolean}
+        isSupplier: {type: boolean}
+        aliases: {$ref: "#/components/schemas/CompanyAliases"}
+        defaultCurrency: {type: [string, "null"]}
+    StatePart:
+      type: object
+      required: [key, path, name, category]
+      additionalProperties: false
+      description: A part with its own parameter values, manufacturer parts and supplier parts; the nested records take the part's `path`.
+      properties:
+        key: {$ref: "#/components/schemas/RecordKey"}
+        path: {$ref: "#/components/schemas/RecordPath"}
+        name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, maxLength: 2000}
+        category: {type: string, description: Key of the category.}
+        unit: {type: [string, "null"]}
+        trackingMode:
+          oneOf: [{$ref: "#/components/schemas/TrackingMode"}, {type: "null"}]
+        isTemplate: {type: [boolean, "null"]}
+        variantOf: {type: [string, "null"], description: Key of the template part.}
+        isVirtual: {type: [boolean, "null"]}
+        isPurchaseable: {type: [boolean, "null"]}
+        isAssembly: {type: [boolean, "null"]}
+        parameters:
+          type: array
+          description: Own parameter values; each template at most once.
+          items:
+            type: object
+            required: [template, value]
+            additionalProperties: false
+            properties:
+              template: {type: string, description: Key of a parameter template.}
+              value: {type: string, minLength: 1, maxLength: 200}
+              unit: {type: [string, "null"]}
+        manufacturerParts:
+          type: array
+          items: {$ref: "#/components/schemas/StateManufacturerPart"}
+        supplierParts:
+          type: array
+          items: {$ref: "#/components/schemas/StateSupplierPart"}
+    StateManufacturerPart:
+      type: object
+      required: [key, company, mpn]
+      additionalProperties: false
+      properties:
+        key: {$ref: "#/components/schemas/RecordKey"}
+        company: {type: string, description: Key of a company that is a manufacturer.}
+        mpn: {type: string, minLength: 1, maxLength: 100}
+        url: {type: [string, "null"], maxLength: 2000}
+        description: {type: string, maxLength: 2000}
+    StateSupplierPart:
+      type: object
+      required: [key, company]
+      additionalProperties: false
+      description: At least one of `sku` and `url` is required.
+      properties:
+        key: {$ref: "#/components/schemas/RecordKey"}
+        company: {type: string, description: Key of a company that is a supplier.}
+        manufacturerPart: {type: [string, "null"], description: Key of a manufacturer part of the same part.}
+        sku: {type: [string, "null"], minLength: 1, maxLength: 100}
+        url: {type: [string, "null"], maxLength: 2000}
+        packQuantity: {type: [string, "null"], maxLength: 64}
+        packUnit: {type: [string, "null"]}
+        description: {type: string, maxLength: 2000}
+    ExternalReport:
+      type: object
+      required: [source, baseVersion, version, dryRun, summary, removals, maxRemovals, items]
+      additionalProperties: false
+      properties:
+        source: {type: string}
+        baseVersion: {type: integer, minimum: 1, description: The source's version before the run.}
+        version: {type: integer, minimum: 1, description: The version after it; one more than `baseVersion` only when an apply changed something.}
+        dryRun: {type: boolean, description: True for a preview.}
+        summary: {$ref: "#/components/schemas/ExternalSummary"}
+        removals: {type: integer, minimum: 0, description: "`summary.deactivate` plus `summary.delete`."}
+        maxRemovals: {type: integer, minimum: 0}
+        items:
+          type: array
+          description: Every record that changes or has an error, deactivations and deletes first.
+          items: {$ref: "#/components/schemas/ExternalItem"}
+    ExternalSummary:
+      type: object
+      required: [create, update, activate, deactivate, delete, unchanged, errors]
+      additionalProperties: false
+      description: Records without errors by action, and the number of errors.
+      properties:
+        create: {type: integer, minimum: 0}
+        update: {type: integer, minimum: 0}
+        activate: {type: integer, minimum: 0}
+        deactivate: {type: integer, minimum: 0}
+        delete: {type: integer, minimum: 0}
+        unchanged: {type: integer, minimum: 0}
+        errors: {type: integer, minimum: 0}
+    ExternalItem:
+      type: object
+      required: [kind, key, path, action, changes, errors]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [categories, parameterTemplates, companies, parts, manufacturerParts, supplierParts]}
+        key: {type: string}
+        path: {type: string}
+        id: {type: string, description: "The object's id; absent for a record that was not created (preview, or a run with errors)."}
+        action: {type: string, enum: [create, update, activate, deactivate, delete, unchanged]}
+        changes:
+          type: array
+          description: |
+            What differs, in the names of the state (keys, not ids). Always empty for a `create`,
+            whose changes would repeat the body; the audit events hold every field.
+          items: {$ref: "#/components/schemas/Change"}
+        errors:
+          type: array
+          items: {$ref: "#/components/schemas/ImportError"}
     Error:
       type: object
       required: [error]
@@ -2345,14 +2700,17 @@ components:
             - invalid_parent
             - invalid_variant
             - managed_externally
+            - too_many_removals
         message:
           type: string
           description: English fallback message; clients should switch on `code`.
         details:
           type: object
           description: |
-            Extra data, depending on the code. For `payload_too_large` on an import, `items` is the
-            number of items sent and `maxItems` the limit. For `invalid_request`, `fields` lists the
+            Extra data, depending on the code. For `payload_too_large` on an import or a state,
+            `items` is the number of items (records) sent and `maxItems` the limit. For
+            `too_many_removals`, `removals` and `maxRemovals`. For an apply whose report has
+            errors, `items` is the items with errors and `summary` the counts. For `invalid_request`, `fields` lists the
             invalid fields (every problem at once); `duplicate` also lists the conflicting
             fields there. For `version_conflict` on a single object, `version` is the current version. For a failed real batch import (400 `invalid_request`, 412 `version_conflict`, 428 `if_match_required`), `items` is the per-item results and `summary` the counts of the import report. For
             `blocked_by_dependency`, `blockers` lists what stands in the way. For `managed_externally`,
@@ -2368,13 +2726,20 @@ components:
               type: array
               items: {$ref: "#/components/schemas/Blocker"}
             items:
-              description: Number of items in an oversized import (`payload_too_large`), or the per-item results of a failed real import (same objects as `items` of the report).
+              description: Number of items in an oversized import or state (`payload_too_large`), or the per-item results of a failed real import or apply (same objects as `items` of the report).
               oneOf:
                 - {type: integer}
                 - type: array
                   items: {$ref: "#/components/schemas/ImportItemReport"}
-            summary: {$ref: "#/components/schemas/ImportSummary"}
-            maxItems: {type: integer, description: The import item limit.}
+                - type: array
+                  items: {$ref: "#/components/schemas/ExternalItem"}
+            summary:
+              anyOf:
+                - {$ref: "#/components/schemas/ImportSummary"}
+                - {$ref: "#/components/schemas/ExternalSummary"}
+            maxItems: {type: integer, description: The limit of items of an import or records of a state.}
+            removals: {type: integer}
+            maxRemovals: {type: integer}
     FieldError:
       type: object
       required: [field, code, message]
@@ -2595,7 +2960,7 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     Forbidden:
-      description: 403. `missing_role` when the caller has none of the roles allowed to use the service; `forbidden` when the route needs a maintainer or admin role the caller lacks.
+      description: 403. `missing_role` when the caller has none of the roles allowed to use the service; `forbidden` when the route needs a role (maintainer, admin or an external source role) the caller lacks.
       headers: *errorHeaders
       content:
         application/json:
@@ -2625,13 +2990,19 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     PayloadTooLarge:
-      description: 413 `payload_too_large`. The body exceeds 1 MiB (10 MiB for `POST /imports`), or an import exceeds the item limit.
+      description: 413 `payload_too_large`. The body exceeds 1 MiB (10 MiB for `POST /imports`, 32 MiB for a state of an external source), or an import or a state exceeds the item limit.
       headers: *errorHeaders
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     InternalError:
       description: 500 `internal_error`. Details are only in the server log, correlated by `X-Request-ID`.
+      headers: *errorHeaders
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    TransactionTimeout:
+      description: 504 `upstream_timeout`. The database transaction ran out of time; the state may be too large. Nothing was written.
       headers: *errorHeaders
       content:
         application/json:

@@ -32,7 +32,10 @@ func getMe(w http.ResponseWriter, r *http.Request) {
 	for _, role := range []struct {
 		level auth.Level
 		held  bool
-	}{{auth.User, p.Allowed}, {auth.Maintainer, p.IsMaintainer}, {auth.Admin, p.IsAdmin}} {
+	}{
+		{auth.User, p.Allowed}, {auth.Maintainer, p.IsMaintainer}, {auth.Admin, p.IsAdmin},
+		{auth.SourcePreview, p.CanPreviewSource}, {auth.SourceApply, p.CanApplySource},
+	} {
 		if role.held {
 			out.Roles = append(out.Roles, role.level.String())
 		}

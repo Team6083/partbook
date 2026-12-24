@@ -50,9 +50,12 @@ func newHandler(t *testing.T) http.Handler {
 		"bob":   {Sub: "sub-bob", Name: "Bob", Roles: roles.Held{Realm: []string{"staff", "maint"}}},
 		"carol": {Sub: "sub-carol", Name: "Carol", Roles: roles.Held{Realm: []string{"admin"}}},
 		"dave":  {Sub: "sub-dave", Name: "Dave", Roles: roles.Held{Realm: []string{"stranger"}}},
+		"pat":   {Sub: "sub-pat", Name: "Pat", Roles: roles.Held{Realm: []string{"sync-preview"}}},
+		"ann":   {Sub: "sub-ann", Name: "Ann", Roles: roles.Held{Realm: []string{"sync-apply"}}},
 	}
 	a := auth.New(v, auth.RoleConfig{
 		Allowed: parse(t, "staff"), Maintainer: parse(t, "maint"), Admin: parse(t, "admin"),
+		SourcePreview: parse(t, "sync-preview"), SourceApply: parse(t, "sync-apply"),
 	})
 	return api.NewHandler(a, api.Deps{}, api.Options{
 		Version: "1.2.3", Commit: "abc1234", Logger: slog.New(slog.DiscardHandler),
@@ -125,6 +128,10 @@ func TestMe(t *testing.T) {
 			"roles": []any{"user", "maintainer"}, "allowed": true, "isMaintainer": true, "isAdmin": false}},
 		{"admin is also maintainer", "carol", 200, "", map[string]any{"sub": "sub-carol", "name": "Carol",
 			"roles": []any{"user", "maintainer", "admin"}, "allowed": true, "isMaintainer": true, "isAdmin": true}},
+		{"preview role", "pat", 200, "", map[string]any{"sub": "sub-pat", "allowed": true,
+			"roles": []any{"user", "external_source_preview"}, "isMaintainer": false, "isAdmin": false}},
+		{"apply role includes preview", "ann", 200, "", map[string]any{"sub": "sub-ann", "allowed": true,
+			"roles": []any{"user", "external_source_preview", "external_source_apply"}, "isMaintainer": false, "isAdmin": false}},
 		{"no token", "", 401, "unauthenticated", nil},
 		{"bad token", "mallory", 401, "unauthenticated", nil},
 		{"not allowed", "dave", 200, "", map[string]any{"sub": "sub-dave", "roles": []any{}, "allowed": false,

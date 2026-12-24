@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -207,5 +209,77 @@ func TestEffectiveConfigLog(t *testing.T) {
 	}
 	if rec.Config["MONGO_URI"] != "mongodb://user:xxxxx@mongo:27017/partbook?replicaSet=rs0" {
 		t.Errorf("MONGO_URI = %v", rec.Config["MONGO_URI"])
+	}
+}
+
+func TestExternalSources(t *testing.T) {
+	m := validEnv()
+	c, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ExternalSources != nil || c.ExternalSourceMaxRecords != 60000 {
+		t.Fatalf("defaults: %+v", c)
+	}
+	// Without a source the feature is off, roles or not.
+	m["EXTERNAL_SOURCE_APPLY_ROLES"] = "sync"
+	if c, err = Load(env(m)); err != nil || c.ExternalSourceApplyRoles != nil {
+		t.Fatalf("roles without sources: %v %+v", err, c.ExternalSourceApplyRoles)
+	}
+
+	m["EXTERNAL_SOURCES"] = " repo=https://git.example.com/data/blob/main/ , other,local=http://localhost:8000, "
+	m["EXTERNAL_SOURCE_PREVIEW_ROLES"] = "partbook-api:preview"
+	m["EXTERNAL_SOURCE_MAX_RECORDS"] = "5"
+	if c, err = Load(env(m)); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"repo": "https://git.example.com/data/blob/main", "other": "", "local": "http://localhost:8000"}
+	if !maps.Equal(c.ExternalSources, want) || c.ExternalSourceMaxRecords != 5 ||
+		c.ExternalSourceApplyRoles.String() != "sync" || c.ExternalSourcePreviewRoles.String() != "partbook-api:preview" {
+		t.Fatalf("%+v", c)
+	}
+	var b bytes.Buffer
+	slog.New(slog.NewJSONHandler(&b, nil)).Info("x", "config", c)
+	for _, part := range []string{
+		`"EXTERNAL_SOURCES":"local=http://localhost:8000,other,repo=https://git.example.com/data/blob/main"`,
+		`"EXTERNAL_SOURCE_APPLY_ROLES":"sync"`, `"EXTERNAL_SOURCE_PREVIEW_ROLES":"partbook-api:preview"`,
+		`"EXTERNAL_SOURCE_MAX_RECORDS":5`,
+	} {
+		if !strings.Contains(b.String(), part) {
+			t.Errorf("log lacks %s: %s", part, b.String())
+		}
+	}
+}
+
+func TestExternalSourceProblems(t *testing.T) {
+	m := validEnv()
+	m["EXTERNAL_SOURCES"] = "Bad_,a,a,b=ftp://x.example,c=https://u:hunter2@x.example,d=https://x.example/?q=1," +
+		"e=https://x.example/#f,f=," + strings.Repeat("g", 51)
+	m["EXTERNAL_SOURCE_PREVIEW_ROLES"] = ":x"
+	m["EXTERNAL_SOURCE_MAX_RECORDS"] = "0"
+	_, err := Load(env(m))
+	var ce *Error
+	if !errors.As(err, &ce) {
+		t.Fatal(err)
+	}
+	msg := err.Error()
+	for _, part := range []string{
+		`"Bad_"`, `"a" is listed twice`, `source "b"`, `source "c"`, `source "d"`, `source "e"`, `source "f"`,
+		"gggg", "EXTERNAL_SOURCE_APPLY_ROLES: required", "EXTERNAL_SOURCE_PREVIEW_ROLES", "EXTERNAL_SOURCE_MAX_RECORDS",
+	} {
+		if !strings.Contains(msg, part) {
+			t.Errorf("missing %q in:\n%s", part, msg)
+		}
+	}
+	if len(ce.Problems) != 11 || strings.Contains(msg, "hunter2") {
+		t.Errorf("%d problems:\n%s", len(ce.Problems), msg)
+	}
+
+	for _, v := range []string{",", " , "} {
+		m = validEnv()
+		m["EXTERNAL_SOURCES"], m["EXTERNAL_SOURCE_APPLY_ROLES"] = v, "sync"
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "at least one source") {
+			t.Errorf("%q: %v", v, err)
+		}
 	}
 }

@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/team6083/partbook/internal/external"
 	"github.com/team6083/partbook/internal/roles"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/connstring"
 )
@@ -24,6 +27,8 @@ const (
 	DefaultShutdownTimeout   = 30 * time.Second
 	DefaultClockSkew         = 60 * time.Second
 	DefaultImportMaxItems    = 1000
+
+	DefaultExternalSourceMaxRecords = 60000
 
 	// MetricsOff disables the ops server when used as METRICS_LISTEN_ADDR.
 	MetricsOff = "off"
@@ -51,6 +56,14 @@ type Config struct {
 
 	CORSAllowedOrigins []string
 	ImportMaxItems     int
+
+	// ExternalSources maps the name of each external source to the URL under
+	// which its records' paths can be opened, without a trailing slash, or "".
+	// It is nil when EXTERNAL_SOURCES is unset, and so are the two role lists.
+	ExternalSources            map[string]string
+	ExternalSourcePreviewRoles roles.List
+	ExternalSourceApplyRoles   roles.List
+	ExternalSourceMaxRecords   int
 }
 
 // MetricsEnabled reports whether the ops server should run.
@@ -147,6 +160,55 @@ func (l *loader) roleList(key string, required bool) roles.List {
 	return list
 }
 
+func (l *loader) positive(key string, def int) int {
+	v, ok := l.get(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		l.fail(key, "%q must be an integer > 0", v)
+		return def
+	}
+	return n
+}
+
+// externalSources parses a comma separated list of name or name=URL.
+func (l *loader) externalSources(key, v string) map[string]string {
+	out, before := map[string]string{}, len(l.problems)
+	for _, entry := range strings.Split(v, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		name, raw, hasURL := strings.Cut(entry, "=")
+		name, raw = strings.TrimSpace(name), strings.TrimSpace(raw)
+		if !external.ValidSourceName(name) {
+			l.fail(key, "%q is not a valid source name (at most %d lowercase letters and digits, separated by . _ or -)",
+				name, external.MaxSourceLen)
+			continue
+		}
+		if _, dup := out[name]; dup {
+			l.fail(key, "source %q is listed twice", name)
+			continue
+		}
+		if hasURL {
+			// The URL is shown to users, so it must not carry credentials; the
+			// messages do not repeat it for the same reason.
+			u, err := url.Parse(raw)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
+				strings.ContainsAny(raw, "?#") {
+				l.fail(key, "the URL of source %q must be an absolute http(s) URL without user info, query or fragment", name)
+			}
+		}
+		out[name] = strings.TrimRight(raw, "/")
+	}
+	if len(out) == 0 && len(l.problems) == before {
+		l.fail(key, "must name at least one source")
+	}
+	return out
+}
+
 // Load reads and validates the configuration. On failure the returned error
 // is a *Error listing every problem.
 func Load(lookup Lookup) (Config, error) {
@@ -214,15 +276,17 @@ func Load(lookup Lookup) (Config, error) {
 		}
 	}
 
-	c.ImportMaxItems = DefaultImportMaxItems
-	if v, ok := l.get("IMPORT_MAX_ITEMS"); ok {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			l.fail("IMPORT_MAX_ITEMS", "%q must be an integer > 0", v)
-		} else {
-			c.ImportMaxItems = n
-		}
+	c.ImportMaxItems = l.positive("IMPORT_MAX_ITEMS", DefaultImportMaxItems)
+
+	// The role lists are checked also when there is no source, then dropped.
+	sources, enabled := l.get("EXTERNAL_SOURCES")
+	preview := l.roleList("EXTERNAL_SOURCE_PREVIEW_ROLES", false)
+	apply := l.roleList("EXTERNAL_SOURCE_APPLY_ROLES", enabled)
+	if enabled {
+		c.ExternalSources = l.externalSources("EXTERNAL_SOURCES", sources)
+		c.ExternalSourcePreviewRoles, c.ExternalSourceApplyRoles = preview, apply
 	}
+	c.ExternalSourceMaxRecords = l.positive("EXTERNAL_SOURCE_MAX_RECORDS", DefaultExternalSourceMaxRecords)
 
 	if len(l.problems) > 0 {
 		return Config{}, &Error{Problems: l.problems}
@@ -332,6 +396,19 @@ func (c Config) LogValue() slog.Value {
 	if len(c.CORSAllowedOrigins) > 0 {
 		origins = strings.Join(c.CORSAllowedOrigins, ",")
 	}
+	var sources []string
+	for _, name := range slices.Sorted(maps.Keys(c.ExternalSources)) {
+		if u := c.ExternalSources[name]; u != "" {
+			name += "=" + u
+		}
+		sources = append(sources, name)
+	}
+	orNone := func(s string) string {
+		if s == "" {
+			return "none"
+		}
+		return s
+	}
 	return slog.GroupValue(
 		slog.String("LISTEN_ADDR", c.ListenAddr),
 		slog.String("METRICS_LISTEN_ADDR", c.MetricsListenAddr),
@@ -346,5 +423,9 @@ func (c Config) LogValue() slog.Value {
 		slog.String("MONGO_URI", MaskMongoURI(c.MongoURI)),
 		slog.String("CORS_ALLOWED_ORIGINS", origins),
 		slog.Int("IMPORT_MAX_ITEMS", c.ImportMaxItems),
+		slog.String("EXTERNAL_SOURCES", orNone(strings.Join(sources, ","))),
+		slog.String("EXTERNAL_SOURCE_PREVIEW_ROLES", orNone(c.ExternalSourcePreviewRoles.String())),
+		slog.String("EXTERNAL_SOURCE_APPLY_ROLES", orNone(c.ExternalSourceApplyRoles.String())),
+		slog.Int("EXTERNAL_SOURCE_MAX_RECORDS", c.ExternalSourceMaxRecords),
 	)
 }

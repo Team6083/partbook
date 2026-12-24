@@ -20,6 +20,8 @@ is no web UI yet. The API contract is [`api/openapi.yaml`](api/openapi.yaml)
   deletes for admins only.
 - Audit log of every change, written in the same transaction as the change.
 - Batch import (many kinds of objects in one request) with a preview step.
+- [External sources](docs/external-sources.md): data maintained elsewhere, such
+  as in a Git repository, previewed and applied as a whole and read-only here.
 - Authentication with OIDC access tokens, roles read from the token.
 - Operations endpoints: health, readiness and Prometheus metrics on a separate port.
 
@@ -116,7 +118,7 @@ internal/external/  apply the desired state of an external source
 internal/audit/     audit events
 api/openapi.yaml    API contract (OpenAPI 3.1)
 examples/           docker-compose.yml and its environment file
-docs/               configuration and identity provider setup
+docs/               configuration, identity provider setup, external sources
 ```
 
 ## Operations endpoints
@@ -156,6 +158,8 @@ authoritative description of every endpoint, field and error. In short:
   `/parts/{id}/...`)
 - `GET /audit-events`
 - `POST /imports`
+- [External sources](docs/external-sources.md): `/external-sources/{name}`,
+  `POST .../preview`, `PUT .../state`
 
 Conventions: JSON fields and query parameters are camelCase, enum values are
 lower snake_case, times are RFC 3339 in UTC, ids are 24-character hex strings,
@@ -165,7 +169,7 @@ return `{items, nextCursor}`. Errors always have the shape
 `X-App-Version`, `X-App-Commit`, `X-Request-ID` and `X-Content-Type-Options: nosniff`.
 A create answers 201 with a `Location` header holding the path of the new
 object. Request bodies are limited to 1 MiB; only `POST /imports` accepts up to
-10 MiB. Unknown body fields are rejected, each listed in `details.fields` with
+10 MiB, and the preview and apply of an external source up to 32 MiB. Unknown body fields are rejected, each listed in `details.fields` with
 the code `unknown_field` and its JSON path.
 
 ## Roles
@@ -178,23 +182,30 @@ Roles are read from the access token on every request; nothing is cached.
 | maintainer | Everything a user can, plus create, change and deactivate/activate objects, run imports, and read the audit log. |
 | admin      | Everything a maintainer can, plus delete objects. |
 
-Three settings decide who has which role (each is a comma-separated list of
+Two more roles exist for [external sources](docs/external-sources.md):
+`external_source_preview` and `external_source_apply` (which includes preview),
+set by `EXTERNAL_SOURCE_PREVIEW_ROLES` and `EXTERNAL_SOURCE_APPLY_ROLES`.
+Maintainer and admin do not include them, and they include no maintainer or
+admin right. Their holders pass `ALLOWED_ROLES`.
+
+Three settings decide who has which of the first three roles (each is a comma-separated list of
 `role` for a realm role or `client-id:role` for a client role; any single
 match is enough):
 
 - `ADMIN_ROLES` (required): admins.
 - `MAINTAINER_ROLES` (required): maintainers. Admins are always maintainers.
 - `ALLOWED_ROLES` (optional): who may use the service at all. Unset means no
-  restriction: every authenticated caller is a user. Maintainers and admins
-  always pass.
+  restriction: every authenticated caller is a user. Maintainers, admins and
+  holders of an external source role always pass.
 
 So admin implies maintainer, and maintainer implies user. The order of checks
 is 401 `unauthenticated`, then 403 `missing_role` (not in `ALLOWED_ROLES`),
-then 403 `forbidden` (the action needs maintainer or admin).
+then 403 `forbidden` (the action needs a role the caller lacks).
 
 `GET /me` needs only a valid token. It returns the caller's `sub`, `name`,
 `email` (null when the token has none), `roles` (partbook's roles in effect:
-`user`, `maintainer`, `admin`), `allowed` (whether they pass `ALLOWED_ROLES`),
+`user`, `maintainer`, `admin`, `external_source_preview`,
+`external_source_apply`), `allowed` (whether they pass `ALLOWED_ROLES`),
 `isMaintainer` and `isAdmin`. A caller who is not allowed gets `allowed: false`
 and no roles there, and 403 `missing_role` everywhere else.
 
@@ -236,7 +247,8 @@ and no roles there, and 403 `missing_role` everywhere else.
   object is changed at its source: the API refuses to modify, deactivate or
   activate it with 409 `managed_externally`, and to delete it unless it is an
   inactive part, manufacturer part or supplier part. Data managed by partbook
-  may reference managed data.
+  may reference managed data. See
+  [External sources](docs/external-sources.md).
 - **Blocked by dependencies.** A delete is refused with 409
   `blocked_by_dependency` while something still refers to the object, and so is
   a change that would break objects depending on it (removing a company's

@@ -21,8 +21,12 @@ type Principal struct {
 	IsMaintainer bool
 	// IsAdmin is true for ADMIN_ROLES holders.
 	IsAdmin bool
+	// CanApplySource is true for EXTERNAL_SOURCE_APPLY_ROLES holders,
+	// CanPreviewSource for them and EXTERNAL_SOURCE_PREVIEW_ROLES holders.
+	CanPreviewSource bool
+	CanApplySource   bool
 	// Allowed is true for callers who pass ALLOWED_ROLES: everyone when it is
-	// unset, and always maintainers and admins.
+	// unset, and always maintainers, admins and holders of a source role.
 	Allowed bool
 }
 
