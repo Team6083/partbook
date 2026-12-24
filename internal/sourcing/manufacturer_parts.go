@@ -75,8 +75,14 @@ type ManufacturerPartPatch struct {
 
 // ManufacturerPartPage is one page of GET /manufacturer-parts.
 type ManufacturerPartPage struct {
-	Items      []ManufacturerPartView `json:"items"`
+	Items      []ManufacturerPartItem `json:"items"`
 	NextCursor *string                `json:"nextCursor"`
+}
+
+// ManufacturerPartItem is an item of GET /manufacturer-parts.
+type ManufacturerPartItem struct {
+	ManufacturerPartView
+	Part *PartSummary `json:"part,omitempty"` // only with include=part
 }
 
 // BuildManufacturerPart validates in and returns the manufacturer part of the
@@ -219,7 +225,7 @@ func (s *Service) ListPartManufacturerParts(ctx context.Context, partID string, 
 	}
 	cur, err := s.st.DB.Collection(store.ManufacturerParts).Find(ctx,
 		statusFilter(bson.D{{Key: "partId", Value: pid}}, status),
-		options.Find().SetSort(bson.D{{Key: "mpn", Value: 1}, {Key: "_id", Value: 1}}).SetCollation(ciCollation()))
+		options.Find().SetSort(mpnOrder()).SetCollation(ciCollation()))
 	if err != nil {
 		return nil, err
 	}
@@ -230,13 +236,18 @@ func (s *Service) ListPartManufacturerParts(ctx context.Context, partID string, 
 	return out, nil
 }
 
+// mpnOrder, with ciCollation, is the order of the manufacturer parts of a part.
+func mpnOrder() bson.D { return bson.D{{Key: "mpn", Value: 1}, {Key: "_id", Value: 1}} }
+
 // ListManufacturerParts implements GET /manufacturer-parts: filters companyId,
 // mpn (case-insensitive exact) and status (default active), sorted by mpn
 // (case-insensitive) then id, in cursor pages (limit default 50, maximum 200).
+// include=part adds the part of each item.
 func (s *Service) ListManufacturerParts(ctx context.Context, v url.Values) (*ManufacturerPartPage, error) {
 	var f domain.FieldErrors
 	company := parseIDParam(&f, v, "companyId")
 	status := parseStatus(&f, v)
+	withPart := domain.Include(&f, v.Get("include"), "part")
 	if err := f.Err(); err != nil {
 		return nil, err
 	}
@@ -265,9 +276,25 @@ func (s *Service) ListManufacturerParts(ctx context.Context, v url.Values) (*Man
 	if err != nil {
 		return nil, err
 	}
-	out := &ManufacturerPartPage{Items: make([]ManufacturerPartView, len(page)), NextCursor: next}
-	for i, m := range page {
-		out.Items[i] = m.View()
+	var ps map[bson.ObjectID]*PartSummary
+	if withPart {
+		ids := make([]bson.ObjectID, len(page))
+		for i, m := range page {
+			ids[i] = m.PartID
+		}
+		if ps, err = s.partSummaries(ctx, ids); err != nil {
+			return nil, err
+		}
+	}
+	out := &ManufacturerPartPage{Items: make([]ManufacturerPartItem, 0, len(page)), NextCursor: next}
+	for _, m := range page {
+		it := ManufacturerPartItem{ManufacturerPartView: m.View()}
+		if withPart {
+			if it.Part = ps[m.PartID]; it.Part == nil {
+				continue // the part, and with it m, was deleted since the first query
+			}
+		}
+		out.Items = append(out.Items, it)
 	}
 	return out, nil
 }
