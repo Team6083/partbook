@@ -822,9 +822,15 @@ paths:
     post:
       tags: [Manufacturer parts]
       operationId: createManufacturerPart
-      summary: Create a manufacturer part
+      summary: Create a manufacturer part, optionally with its supplier part
       description: |
         Maintainer only. The part comes from the path (404 when it does not exist) and cannot be changed later. `companyId` must name an existing company with `isManufacturer` true (400 field error on `companyId`). `mpn` is 1 to 100 characters without leading or trailing whitespace. `url`, when given, is an absolute http or https URL. The status of a new manufacturer part is `active`. An active manufacturer part of the same company with the same mpn (case-insensitive) gives 409 `duplicate`; inactive ones do not count.
+
+        `supplierPart`, when given and not null, also creates the supplier part of the same company (`companyId`) that points at the new manufacturer part, under the rules and defaults of `POST /parts/{id}/supplier-parts`; nothing is copied from the outer object, so a missing `sku` does not default to `mpn`. Both objects and their two `create` audit events are written together or not at all. The company must then have both `isManufacturer` and `isSupplier` (400 field error on `companyId` naming the missing role). Errors:
+
+        - The field errors of both objects are reported together in one 400 `invalid_request`. Fields of the supplier part are `supplierPart.<field>`, such as `supplierPart.sku`; its company is `companyId`.
+        - A duplicate mpn is 409 `duplicate` with `details.fields` `companyId` and `mpn`; a duplicate sku is 409 `duplicate` with `companyId` and `supplierPart.sku`. When both collide, only the mpn is reported.
+        - 400 `unknown_unit` and `incompatible_unit` carry, besides their usual details, one `details.fields` entry with field `supplierPart.packUnit` and code `invalid`. Field errors win over an unknown unit.
       parameters:
         - {$ref: "#/components/parameters/Id"}
       requestBody:
@@ -1965,6 +1971,15 @@ components:
           properties:
             part: {$ref: "#/components/schemas/IncludedPart"}
       unevaluatedProperties: false
+    ManufacturerPartWithSupplierPart:
+      allOf:
+        - {$ref: "#/components/schemas/ManufacturerPartFields"}
+        - type: object
+          properties:
+            supplierPart:
+              allOf: [{$ref: "#/components/schemas/SupplierPart"}]
+              description: Only when the request had `supplierPart`.
+      unevaluatedProperties: false
     ManufacturerPartFields:
       type: object
       required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, partId, companyId, mpn, url, description, status]
@@ -2021,6 +2036,19 @@ components:
         companyId: {$ref: "#/components/schemas/Id"}
         mpn: {type: string, minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        description: {type: string, maxLength: 2000}
+        supplierPart:
+          oneOf: [{$ref: "#/components/schemas/PairedSupplierPartCreate"}, {type: "null"}]
+          description: Also create the supplier part of the same company for the new manufacturer part; null or absent creates none.
+    PairedSupplierPartCreate:
+      type: object
+      additionalProperties: false
+      description: A supplier part without `companyId` and `manufacturerPartId`. At least one of `sku` and `url` is required.
+      properties:
+        sku: {type: [string, "null"], minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
+        url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        packQuantity: {type: [string, "null"], maxLength: 64, default: "1", description: "Number grammar (decimal, fraction or mixed number), greater than 0."}
+        packUnit: {type: [string, "null"], description: Symbol or alias from the unit table; null follows the part's unit.}
         description: {type: string, maxLength: 2000}
     ManufacturerPartPatch:
       type: object
@@ -3001,14 +3029,14 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/ManufacturerPart"}
     ManufacturerPartCreated:
-      description: The created manufacturer part.
+      description: The created manufacturer part, with the supplier part when one was requested. `Location` and `ETag` are those of the manufacturer part.
       headers:
         <<: *errorHeaders
         ETag: {$ref: "#/components/headers/ETag"}
         Location: {$ref: "#/components/headers/Location"}
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/ManufacturerPart"}
+          schema: {$ref: "#/components/schemas/ManufacturerPartWithSupplierPart"}
     SupplierPartList:
       description: A page of supplier parts.
       headers: *errorHeaders

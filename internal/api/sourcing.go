@@ -116,17 +116,22 @@ func (h *sourcingHandlers) listPartMPs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *sourcingHandlers) createMP(w http.ResponseWriter, r *http.Request) {
-	var in sourcing.ManufacturerPartCreate
+	var in sourcing.ManufacturerPartRequest
 	if err := httpx.DecodeJSON(r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	m, err := h.svc.CreateManufacturerPart(r.Context(), actor(r), r.PathValue("id"), in)
+	m, sp, err := h.svc.CreateManufacturerPartWithSupplierPart(r.Context(), actor(r), r.PathValue("id"), in)
 	if err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	writeCreated(w, "/manufacturer-parts", m.ID.Hex(), m.Version, m.View())
+	out := sourcing.ManufacturerPartCreated{ManufacturerPartView: m.View()}
+	if sp != nil {
+		v := sp.View()
+		out.SupplierPart = &v
+	}
+	writeCreated(w, "/manufacturer-parts", m.ID.Hex(), m.Version, out)
 }
 
 func (h *sourcingHandlers) listMPs(w http.ResponseWriter, r *http.Request) {
