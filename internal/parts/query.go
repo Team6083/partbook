@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -251,10 +252,8 @@ type Sorter struct {
 	typ      domain.TemplateType
 }
 
-// numeric reports whether keys are compared as exact numbers.
-func (s Sorter) numeric() bool {
-	return s.kind == sortUpdated || (s.kind == sortParam && s.typ == domain.TypeNumber)
-}
+// numeric reports whether param sort keys are compared as exact numbers.
+func (s Sorter) numeric() bool { return s.typ == domain.TypeNumber }
 
 // Query is a validated GET /parts query.
 type Query struct {
@@ -386,7 +385,7 @@ func (q *Query) NeedsEffective() bool {
 	return len(q.Filters) > 0 || q.MissingParameters != nil || q.Sorter.kind == sortParam
 }
 
-// Candidate is a part with its computed parameters, input of Select.
+// Candidate is a part with its computed parameters, input of match and Select.
 type Candidate struct {
 	Part    *Part
 	Eff     []EffectiveParameter
@@ -439,7 +438,96 @@ func (fl *Filter) matches(e EffectiveParameter) bool {
 	return true
 }
 
-// sortKey is the position of an item in the final order: the sort value
+// match reports whether c satisfies the param and missingParameters filters.
+// c must carry its effective parameters when q.NeedsEffective().
+func (q *Query) match(c Candidate) bool {
+	if q.MissingParameters != nil && (len(c.Missing) > 0) != *q.MissingParameters {
+		return false
+	}
+	for i := range q.Filters {
+		e, ok := effOf(c, q.Filters[i].Template)
+		if !ok || !q.Filters[i].matches(e) {
+			return false
+		}
+	}
+	return true
+}
+
+// cursor is the content of an opaque page cursor: the sort it belongs to and
+// the key of the last item of the previous page. Key is the name, the
+// updatedAt time in Unix milliseconds or the parameter value.
+type cursor struct {
+	Sort    string `json:"s"`
+	Missing bool   `json:"m,omitempty"`
+	Key     string `json:"k"`
+	ID      string `json:"id"`
+}
+
+func badCursor() error {
+	return apierr.InvalidRequest("invalid cursor", apierr.FieldError{Field: "cursor", Code: "invalid", Message: "malformed cursor"})
+}
+
+// decodeCursor decodes raw and checks that it belongs to this sort and names a
+// well-formed id.
+func (s Sorter) decodeCursor(raw string) (cursor, bson.ObjectID, error) {
+	var c cursor
+	if err := pagination.DecodeCursor(raw, &c); err != nil {
+		return cursor{}, bson.NilObjectID, err
+	}
+	id, err := bson.ObjectIDFromHex(c.ID)
+	if err != nil || c.Sort != s.raw {
+		return cursor{}, bson.NilObjectID, badCursor()
+	}
+	return c, id, nil
+}
+
+// order is the MongoDB sort document of the name and -updatedAt sorts; the
+// name sort also needs store.CICollation.
+func (s Sorter) order() bson.D {
+	if s.kind == sortUpdated {
+		return bson.D{{Key: "updatedAt", Value: -1}, {Key: "_id", Value: 1}}
+	}
+	return bson.D{{Key: "name", Value: 1}, {Key: "_id", Value: 1}}
+}
+
+// after is the condition selecting what follows cur in order(). The bound next
+// to the $or is implied by it and lets an index start at the cursor.
+func (s Sorter) after(cur string) (bson.D, error) {
+	c, id, err := s.decodeCursor(cur)
+	if err != nil {
+		return nil, err
+	}
+	if c.Missing {
+		return nil, badCursor()
+	}
+	field, from, past := "name", "$gte", "$gt"
+	var key any = c.Key
+	if s.kind == sortUpdated {
+		ms, err := strconv.ParseInt(c.Key, 10, 64)
+		if err != nil {
+			return nil, badCursor()
+		}
+		field, from, past, key = "updatedAt", "$lte", "$lt", bson.DateTime(ms)
+	}
+	return bson.D{
+		{Key: field, Value: bson.D{{Key: from, Value: key}}},
+		{Key: "$or", Value: bson.A{
+			bson.D{{Key: field, Value: bson.D{{Key: past, Value: key}}}},
+			bson.D{{Key: "_id", Value: bson.D{{Key: "$gt", Value: id}}}},
+		}},
+	}, nil
+}
+
+// cursorAt is the cursor of the page following p in order().
+func (s Sorter) cursorAt(p *Part) (string, error) {
+	c := cursor{Sort: s.raw, Key: p.Name, ID: p.ID.Hex()}
+	if s.kind == sortUpdated {
+		c.Key = strconv.FormatInt(p.UpdatedAt.UnixMilli(), 10)
+	}
+	return pagination.EncodeCursor(c)
+}
+
+// sortKey is the position of an item in the order of a param sort: the value
 // (missing sorts last) and the id as tie-breaker.
 type sortKey struct {
 	missing bool
@@ -448,41 +536,32 @@ type sortKey struct {
 	id      string
 }
 
-// keyOf computes the sort key of c. Names sort by a stable case fold of the
-// whole name; param sorts use the effective value: numbers by their exact
-// value converted to the base unit, everything else by its string.
+// keyOf computes the param sort key of c from the effective value: numbers by
+// their exact value converted to the base unit, everything else by its string.
 func (s Sorter) keyOf(c Candidate) sortKey {
 	k := sortKey{id: c.Part.ID.Hex()}
-	switch s.kind {
-	case sortName:
-		k.str = strings.ToLower(c.Part.Name)
-	case sortUpdated:
-		k.num = new(big.Rat).SetInt64(c.Part.UpdatedAt.UnixMilli())
-	case sortParam:
-		e, ok := effOf(c, s.template)
-		if !ok {
-			k.missing = true
-			break
-		}
-		if !s.numeric() {
-			k.str = e.Value
-			break
-		}
-		v, err := units.ParseNumber(e.Value)
-		if err == nil && e.Unit != nil {
-			v, err = units.ToBase(v, *e.Unit)
-		}
-		if err != nil {
-			k.missing = true
-			break
-		}
-		k.num = v
+	e, ok := effOf(c, s.template)
+	if !ok {
+		k.missing = true
+		return k
 	}
+	if !s.numeric() {
+		k.str = e.Value
+		return k
+	}
+	v, err := units.ParseNumber(e.Value)
+	if err == nil && e.Unit != nil {
+		v, err = units.ToBase(v, *e.Unit)
+	}
+	if err != nil {
+		k.missing = true
+		return k
+	}
+	k.num = v
 	return k
 }
 
-// compare orders two keys: values (descending for -updatedAt), values that
-// are missing last, then id ascending.
+// compare orders two keys: values, values that are missing last, then id.
 func (s Sorter) compare(a, b sortKey) int {
 	if a.missing != b.missing {
 		if a.missing {
@@ -497,23 +576,11 @@ func (s Sorter) compare(a, b sortKey) int {
 		} else {
 			c = strings.Compare(a.str, b.str)
 		}
-		if s.kind == sortUpdated {
-			c = -c
-		}
 		if c != 0 {
 			return c
 		}
 	}
 	return strings.Compare(a.id, b.id)
-}
-
-// cursor is the content of an opaque page cursor: the sort it belongs to and
-// the key of the last item of the previous page.
-type cursor struct {
-	Sort    string `json:"s"`
-	Missing bool   `json:"m,omitempty"`
-	Key     string `json:"k"`
-	ID      string `json:"id"`
 }
 
 func (s Sorter) encode(k sortKey) (string, error) {
@@ -525,19 +592,15 @@ func (s Sorter) encode(k sortKey) (string, error) {
 }
 
 func (s Sorter) decode(raw string) (sortKey, error) {
-	var c cursor
-	if err := pagination.DecodeCursor(raw, &c); err != nil {
+	c, _, err := s.decodeCursor(raw)
+	if err != nil {
 		return sortKey{}, err
-	}
-	bad := apierr.InvalidRequest("invalid cursor", apierr.FieldError{Field: "cursor", Code: "invalid", Message: "malformed cursor"})
-	if c.Sort != s.raw || c.ID == "" {
-		return sortKey{}, bad
 	}
 	k := sortKey{missing: c.Missing, id: c.ID, str: c.Key}
 	if s.numeric() && !c.Missing {
 		r, ok := new(big.Rat).SetString(c.Key)
 		if !ok {
-			return sortKey{}, bad
+			return sortKey{}, badCursor()
 		}
 		k.num = r
 		k.str = ""
@@ -545,12 +608,13 @@ func (s Sorter) decode(raw string) (sortKey, error) {
 	return k, nil
 }
 
-// Select applies the query's filters to cands, sorts them and returns the
-// page after cursor (empty for the first page) with at most limit items,
-// plus the cursor of the next page (nil at the end). Paging is keyset based:
-// the cursor holds the sort key and id of the last item, so it stays valid
-// when other parts are added or changed between requests. cands must carry
-// their effective parameters when q.NeedsEffective().
+// Select answers a param sort, which MongoDB cannot do (values compare by
+// exact unit conversion): it applies the filters to cands, sorts them and
+// returns the page after cursor (empty for the first page) with at most limit
+// items, plus the cursor of the next page (nil at the end). Paging is keyset
+// based: the cursor holds the sort key and id of the last item, so it stays
+// valid when other parts are added or changed between requests. cands must
+// carry their effective parameters.
 func (q *Query) Select(cands []Candidate, limit int, cur string) ([]Candidate, *string, error) {
 	var after *sortKey
 	if cur != "" {
@@ -565,18 +629,10 @@ func (q *Query) Select(cands []Candidate, limit int, cur string) ([]Candidate, *
 		k sortKey
 	}
 	var items []keyed
-candidates:
 	for _, c := range cands {
-		if q.MissingParameters != nil && (len(c.Missing) > 0) != *q.MissingParameters {
-			continue
+		if q.match(c) {
+			items = append(items, keyed{c, q.Sorter.keyOf(c)})
 		}
-		for i := range q.Filters {
-			e, ok := effOf(c, q.Filters[i].Template)
-			if !ok || !q.Filters[i].matches(e) {
-				continue candidates
-			}
-		}
-		items = append(items, keyed{c, q.Sorter.keyOf(c)})
 	}
 	sort.Slice(items, func(i, j int) bool { return q.Sorter.compare(items[i].k, items[j].k) < 0 })
 	start := 0

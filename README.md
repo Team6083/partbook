@@ -12,8 +12,9 @@ is no web UI yet. The API contract is [`api/openapi.yaml`](api/openapi.yaml)
   boolean) bound to categories; child categories inherit and may tighten the
   bindings of their parents.
 - Parts with parameter values, template/variant relations (a variant inherits
-  the values it does not set from its template part) and search by name,
-  category, flags and parameter values (including ranges with unit conversion).
+  the values it does not set from its template part) and search by name or part
+  number, category, flags and parameter values (including ranges with unit
+  conversion).
 - Companies (manufacturers and suppliers), manufacturer parts (company + MPN)
   and supplier parts (company + SKU or URL, pack size).
 - Soft deactivation of parts, manufacturer parts and supplier parts; hard
@@ -333,12 +334,14 @@ Deliberate behaviours that may surprise you:
 - **MongoDB must be a replica set.** Writes, the audit log and imports use
   transactions, which MongoDB only supports on a replica set (a single-node
   one is enough).
-- **In-memory filtering and sorting.** `GET /parts` filters on parameter values
-  and sorts on effective values in memory after a database prefilter on plain
-  fields; the company and part-number lists also sort and page in memory.
-  Categories and parameter templates are sorted by the database, and audit
-  events are filtered, sorted and paged by the database. This is fine for the intended
-  data volume (thousands of parts, not millions).
+- **In-memory filtering and sorting.** `GET /parts` sorts and pages by name or
+  update time in the database, but filters on parameter values in memory, reading
+  the parts in batches. A parameter sort holds every part that passes the plain
+  filters in memory and is refused above 20000 of them. The company and
+  part-number lists sort and page in memory. Categories and parameter
+  templates are sorted by the database, and audit events are filtered, sorted
+  and paged by the database. This is fine for the intended data volume
+  (thousands of parts, not millions).
 - **The server never creates indexes.** Run `partbook migrate` (see above).
 
 ## License

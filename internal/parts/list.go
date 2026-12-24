@@ -1,0 +1,300 @@
+package parts
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"regexp"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"github.com/team6083/partbook/internal/apierr"
+	"github.com/team6083/partbook/internal/catalog"
+	"github.com/team6083/partbook/internal/domain"
+	"github.com/team6083/partbook/internal/store"
+)
+
+const (
+	// listBatchSize is how many parts are read at a time when the filters
+	// need their effective parameters.
+	listBatchSize = 500
+	// paramSortCap is the most parts a param sort, which holds them all in
+	// memory, accepts.
+	paramSortCap = 20000
+)
+
+// List implements GET /parts: a MongoDB prefilter on plain fields (name,
+// manufacturer and supplier part numbers, category subtree, status, flags,
+// trackingMode, variantOf), the param and missingParameters filters on the
+// effective parameters, the sort and the keyset page. MongoDB sorts and pages
+// by name and updatedAt (see listSorted); a param sort happens in memory (see
+// listByParam).
+func (s *Service) List(ctx context.Context, vals url.Values) (*Page, error) {
+	raw, err := ParseListQuery(vals)
+	if err != nil {
+		return nil, err
+	}
+	return s.run(ctx, raw)
+}
+
+// Variants implements GET /parts/{id}/variants: the parts whose variantOfId is
+// id, ordered by name then id, status filter (default active) and paging as
+// in List.
+func (s *Service) Variants(ctx context.Context, id string, vals url.Values) (*Page, error) {
+	oid, ok := catalog.ParseID(id)
+	if !ok {
+		return nil, apierr.NotFound("part not found")
+	}
+	if _, err := store.Load[*Part](ctx, s.st, partKind, oid); err != nil {
+		return nil, err
+	}
+	raw, err := ParseVariantsQuery(vals, oid)
+	if err != nil {
+		return nil, err
+	}
+	return s.run(ctx, raw)
+}
+
+func (s *Service) run(ctx context.Context, raw *RawQuery) (*Page, error) {
+	infos, err := s.templateInfos(ctx, raw.TemplateIDs())
+	if err != nil {
+		return nil, err
+	}
+	q, err := Resolve(raw, infos)
+	if err != nil {
+		return nil, err
+	}
+	filter, err := s.prefilter(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	var page []Candidate
+	var next *string
+	if q.Sorter.kind == sortParam {
+		page, next, err = s.listByParam(ctx, q, filter)
+	} else {
+		page, next, err = s.listSorted(ctx, q, filter)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &Page{Items: make([]PartRead, len(page)), NextCursor: next}
+	for i, c := range page {
+		out.Items[i] = PartRead{PartView: c.Part.View(), EffectiveParameters: c.Eff, MissingParameters: c.Missing}
+	}
+	return out, nil
+}
+
+// listSorted pages a sort that MongoDB does. It looks for one match more than
+// the page holds, to know whether there is a next page. Without filters on
+// effective parameters that is a query with a limit; with them it reads the
+// sorted parts in batches until enough match.
+func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Candidate, *string, error) {
+	if q.Cursor != "" {
+		after, err := q.Sorter.after(q.Cursor)
+		if err != nil {
+			return nil, nil, err
+		}
+		filter = bson.D{{Key: "$and", Value: bson.A{filter, after}}}
+	}
+	opts := options.Find().SetSort(q.Sorter.order())
+	if q.Sorter.kind == sortName {
+		opts.SetCollation(store.CICollation())
+	}
+	batch := s.listBatchSize
+	if q.NeedsEffective() {
+		// No limit, so a sort without an index may outgrow its memory.
+		opts.SetBatchSize(int32(batch)).SetAllowDiskUse(true)
+	} else {
+		batch = q.Limit + 1
+		opts.SetLimit(int64(batch))
+	}
+	cur, err := s.st.DB.Collection(store.Parts).Find(ctx, filter, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+
+	var found []*Part
+	for len(found) <= q.Limit {
+		ps, err := nextParts(ctx, cur, batch)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(ps) == 0 {
+			break
+		}
+		if !q.NeedsEffective() {
+			found = append(found, ps...)
+			continue
+		}
+		cands, err := s.candidates(ctx, ps)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, c := range cands {
+			if q.match(c) {
+				found = append(found, c.Part)
+			}
+		}
+	}
+	var next *string
+	if len(found) > q.Limit {
+		found = found[:q.Limit]
+		c, err := q.Sorter.cursorAt(found[len(found)-1])
+		if err != nil {
+			return nil, nil, err
+		}
+		next = &c
+	}
+	page, err := s.candidates(ctx, found)
+	return page, next, err
+}
+
+// nextParts reads up to n parts from cur; none means the end.
+func nextParts(ctx context.Context, cur *mongo.Cursor, n int) ([]*Part, error) {
+	var ps []*Part
+	for len(ps) < n && cur.Next(ctx) {
+		p := &Part{}
+		if err := cur.Decode(p); err != nil {
+			return nil, err
+		}
+		ps = append(ps, p)
+	}
+	return ps, cur.Err()
+}
+
+// listByParam pages a param sort: it loads what filtering and sorting need of
+// every part the prefilter keeps, selects the page in memory (see
+// Query.Select) and then loads the parts of the page.
+func (s *Service) listByParam(ctx context.Context, q *Query, filter bson.D) ([]Candidate, *string, error) {
+	ps, err := s.findParts(ctx, filter, options.Find().
+		SetProjection(bson.D{{Key: "categoryId", Value: 1}, {Key: "variantOfId", Value: 1}, {Key: "parameters", Value: 1}}).
+		SetLimit(int64(s.paramSortCap)+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(ps) > s.paramSortCap {
+		return nil, nil, apierr.InvalidRequest("too many parts to sort by a parameter", apierr.FieldError{
+			Field: "sort", Code: domain.FieldOutOfRange,
+			Message: fmt.Sprintf("more than %d parts match; narrow the search (for example with categoryId) to sort by a parameter", s.paramSortCap),
+		})
+	}
+	cands, err := s.candidates(ctx, ps)
+	if err != nil {
+		return nil, nil, err
+	}
+	selected, next, err := q.Select(cands, q.Limit, q.Cursor)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := make([]bson.ObjectID, len(selected))
+	for i, c := range selected {
+		ids[i] = c.Part.ID
+	}
+	full, err := s.findParts(ctx, bson.D{{Key: "_id", Value: idsIn(ids)}}, options.Find())
+	if err != nil {
+		return nil, nil, err
+	}
+	byID := make(map[bson.ObjectID]*Part, len(full))
+	for _, p := range full {
+		byID[p.ID] = p
+	}
+	ordered := make([]*Part, 0, len(ids))
+	for _, id := range ids {
+		if p := byID[id]; p != nil { // else deleted since the first query
+			ordered = append(ordered, p)
+		}
+	}
+	page, err := s.candidates(ctx, ordered)
+	return page, next, err
+}
+
+func (s *Service) findParts(ctx context.Context, filter bson.D, opts *options.FindOptionsBuilder) ([]*Part, error) {
+	cur, err := s.st.DB.Collection(store.Parts).Find(ctx, filter, opts)
+	if err != nil {
+		return nil, err
+	}
+	var ps []*Part
+	if err := cur.All(ctx, &ps); err != nil {
+		return nil, err
+	}
+	return ps, nil
+}
+
+// searchFilter matches the parts whose name, or the mpn of a manufacturer part
+// or the sku of a supplier part (of any status, as old labels carry
+// deactivated numbers), contains q, ignoring case.
+func (s *Service) searchFilter(ctx context.Context, q string) (bson.E, error) {
+	re := bson.D{{Key: "$regex", Value: regexp.QuoteMeta(q)}, {Key: "$options", Value: "i"}}
+	ids := []bson.ObjectID{}
+	for _, c := range []struct{ collection, field string }{
+		{store.ManufacturerParts, "mpn"}, {store.SupplierParts, "sku"},
+	} {
+		var found []bson.ObjectID
+		res := s.st.DB.Collection(c.collection).Distinct(ctx, "partId", bson.D{{Key: c.field, Value: re}})
+		if err := res.Decode(&found); err != nil {
+			return bson.E{}, fmt.Errorf("search %s: %w", c.collection, err)
+		}
+		ids = append(ids, found...)
+	}
+	return bson.E{Key: "$or", Value: bson.A{
+		bson.D{{Key: "name", Value: re}},
+		bson.D{{Key: "_id", Value: idsIn(uniqueIDs(ids))}},
+	}}, nil
+}
+
+// prefilter builds the MongoDB filter for the plain-field conditions.
+func (s *Service) prefilter(ctx context.Context, r *RawQuery) (bson.D, error) {
+	f := bson.D{}
+	if r.Q != "" {
+		e, err := s.searchFilter(ctx, r.Q)
+		if err != nil {
+			return nil, err
+		}
+		f = append(f, e)
+	}
+	if r.CategoryID != nil {
+		if !r.IncludeSubcategories {
+			f = append(f, bson.E{Key: "categoryId", Value: *r.CategoryID})
+		} else {
+			cur, err := s.st.DB.Collection(store.Categories).Find(ctx,
+				bson.D{{Key: "$or", Value: bson.A{bson.D{{Key: "_id", Value: *r.CategoryID}}, bson.D{{Key: "ancestorIds", Value: *r.CategoryID}}}}},
+				options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+			if err != nil {
+				return nil, err
+			}
+			var cats []struct {
+				ID bson.ObjectID `bson:"_id"`
+			}
+			if err := cur.All(ctx, &cats); err != nil {
+				return nil, err
+			}
+			ids := make([]bson.ObjectID, len(cats))
+			for i, c := range cats {
+				ids[i] = c.ID
+			}
+			f = append(f, bson.E{Key: "categoryId", Value: idsIn(ids)})
+		}
+	}
+	if r.Status != StatusAll {
+		f = append(f, bson.E{Key: "status", Value: r.Status})
+	}
+	for _, c := range []struct {
+		key string
+		v   *bool
+	}{{"isTemplate", r.IsTemplate}, {"isVirtual", r.IsVirtual}, {"isPurchaseable", r.IsPurchaseable}} {
+		if c.v != nil {
+			f = append(f, bson.E{Key: c.key, Value: *c.v})
+		}
+	}
+	if r.TrackingMode != "" {
+		f = append(f, bson.E{Key: "trackingMode", Value: r.TrackingMode})
+	}
+	if r.VariantOf != nil {
+		f = append(f, bson.E{Key: "variantOfId", Value: *r.VariantOf})
+	}
+	return f, nil
+}

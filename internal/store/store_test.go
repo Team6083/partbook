@@ -146,6 +146,8 @@ func TestMigrateIndexNames(t *testing.T) {
 		{store.AuditEvents, "importId_at_id"},
 		{store.AuditEvents, "actor.id_at_id"},
 		{store.SupplierParts, "companyId_sku_ci_active_unique"},
+		{store.Parts, "status_name_id_ci"},
+		{store.Parts, "name_id_ci"},
 	} {
 		cur, err := st.DB.Collection(tc.coll).Indexes().List(ctx)
 		if err != nil {

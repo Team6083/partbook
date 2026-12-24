@@ -21,10 +21,16 @@ import (
 )
 
 // Service is the entry point of the part operations.
-type Service struct{ st *store.Store }
+type Service struct {
+	st *store.Store
+	// listBatchSize and paramSortCap are fields so that tests can lower them.
+	listBatchSize, paramSortCap int
+}
 
 // New returns a Service on st.
-func New(st *store.Store) *Service { return &Service{st: st} }
+func New(st *store.Store) *Service {
+	return &Service{st: st, listBatchSize: listBatchSize, paramSortCap: paramSortCap}
+}
 
 var (
 	partKind = store.Kind{Collection: store.Parts, ObjectType: store.TypePart, Label: "part"}

@@ -10,8 +10,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// ciCollation makes an index (and unique constraint) case-insensitive.
-func ciCollation() *options.Collation {
+// CICollation makes an index (and unique constraint) case-insensitive; a query
+// must use it too to be answered by such an index.
+func CICollation() *options.Collation {
 	return &options.Collation{Locale: "en", Strength: 2}
 }
 
@@ -21,7 +22,7 @@ func idx(name string, keys bson.D) mongo.IndexModel {
 
 // uniqueCI is a unique, case-insensitive index.
 func uniqueCI(name string, keys bson.D) mongo.IndexModel {
-	return mongo.IndexModel{Keys: keys, Options: options.Index().SetName(name).SetUnique(true).SetCollation(ciCollation())}
+	return mongo.IndexModel{Keys: keys, Options: options.Index().SetName(name).SetUnique(true).SetCollation(CICollation())}
 }
 
 func stringOnly(field string) bson.D {
@@ -66,6 +67,15 @@ func indexes() map[string][]mongo.IndexModel {
 			idx("variantOfId", bson.D{{Key: "variantOfId", Value: 1}}),
 			idx("parameters.templateId", bson.D{{Key: "parameters.templateId", Value: 1}}),
 			idx("status", bson.D{{Key: "status", Value: 1}}),
+			// GET /parts orders by (name, _id), case-insensitively, with a
+			// keyset cursor on the same pair; the first index serves the
+			// status filter, the second status=all. Nothing indexes
+			// updatedAt: sorting by it with a limit needs bounded memory, and
+			// a descending index slows large transactions (see AuditEvents).
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "name", Value: 1}, {Key: "_id", Value: 1}},
+				Options: options.Index().SetName("status_name_id_ci").SetCollation(CICollation())},
+			{Keys: bson.D{{Key: "name", Value: 1}, {Key: "_id", Value: 1}},
+				Options: options.Index().SetName("name_id_ci").SetCollation(CICollation())},
 			managedByKey(),
 		},
 		Companies: {
@@ -82,7 +92,7 @@ func indexes() map[string][]mongo.IndexModel {
 			// revision can reuse the mpn once the old one is deactivated.
 			{Keys: bson.D{{Key: "companyId", Value: 1}, {Key: "mpn", Value: 1}},
 				Options: options.Index().SetName("companyId_mpn_ci_active_unique").SetUnique(true).
-					SetCollation(ciCollation()).SetPartialFilterExpression(activeOnly())},
+					SetCollation(CICollation()).SetPartialFilterExpression(activeOnly())},
 			idx("partId", bson.D{{Key: "partId", Value: 1}}),
 			managedByKey(),
 		},
@@ -91,7 +101,7 @@ func indexes() map[string][]mongo.IndexModel {
 			// manufacturerParts index above).
 			{Keys: bson.D{{Key: "companyId", Value: 1}, {Key: "sku", Value: 1}},
 				Options: options.Index().SetName("companyId_sku_ci_active_unique").SetUnique(true).
-					SetCollation(ciCollation()).SetPartialFilterExpression(append(stringOnly("sku"), activeOnly()...))},
+					SetCollation(CICollation()).SetPartialFilterExpression(append(stringOnly("sku"), activeOnly()...))},
 			idx("partId", bson.D{{Key: "partId", Value: 1}}),
 			// In-use checks for companies and manufacturer parts.
 			idx("companyId", bson.D{{Key: "companyId", Value: 1}}),
