@@ -22,6 +22,8 @@ is no web UI yet. The API contract is [`api/openapi.yaml`](api/openapi.yaml)
 - Batch import (many kinds of objects in one request) with a preview step.
 - [External sources](docs/external-sources.md): data maintained elsewhere, such
   as in a Git repository, previewed and applied as a whole and read-only here.
+  There is a [template with GitHub Actions workflows](docs/sync-repository.md)
+  for such a repository.
 - Authentication with OIDC access tokens, roles read from the token.
 - Operations endpoints: health, readiness and Prometheus metrics on a separate port.
 
@@ -120,8 +122,8 @@ internal/syncrepo/  the YAML files of an external source: read and write
 internal/synccli/   the partbook-sync commands
 internal/audit/     audit events
 api/openapi.yaml    API contract (OpenAPI 3.1)
-examples/           docker-compose.yml and its environment file, a sample data directory
-docs/               configuration, identity provider setup, external sources, partbook-sync
+examples/           docker-compose.yml and its environment file, a data repository template
+docs/               configuration, identity provider setup, external sources, partbook-sync, data repository
 ```
 
 ## Operations endpoints

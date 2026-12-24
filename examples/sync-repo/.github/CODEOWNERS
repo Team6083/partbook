@@ -1,0 +1,11 @@
+# Who must review what. Everything here is commented out: replace the
+# placeholder owners, remove the "#" and turn on "Require review from Code
+# Owners" in the branch ruleset. The last matching line wins.
+#
+# *                      @your-org/partbook-data
+# /parts/electronics/    @your-org/electronics
+#
+# The workflows and the file naming the source decide what gets written where,
+# so keep them last.
+# /.github/              @your-org/partbook-admins
+# /partbook.yaml         @your-org/partbook-admins

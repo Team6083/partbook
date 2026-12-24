@@ -54,7 +54,9 @@ parts/            one part per file, with its manufacturer and supplier parts
 
 The fields are those of the [state](external-sources.md#the-state); a field
 that is left out is empty or has its default. A working directory is in
-[`examples/sync-repo`](../examples/sync-repo).
+[`examples/sync-repo`](../examples/sync-repo)
+(`go run ./cmd/partbook-sync check --dir examples/sync-repo` at the root of
+this repository checks it).
 
 `categories/resistors.yaml` (`parent` and `parameters` are optional):
 
@@ -183,6 +185,11 @@ apply role, `apply` the apply role, and `export` only reads as a user.
 | 3 | Version conflict: something else was applied. Start over. |
 
 ## Jobs
+
+For GitHub Actions, ready workflows are in
+[`examples/sync-repo`](../examples/sync-repo), and
+[sync-repository.md](sync-repository.md) sets such a repository up. Other CI
+systems need the two jobs below.
 
 ### On a pull request
 

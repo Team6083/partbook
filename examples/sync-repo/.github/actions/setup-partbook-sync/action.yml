@@ -1,0 +1,25 @@
+name: setup partbook-sync
+description: Install the pinned version of partbook-sync.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version: stable
+        # There is no go.mod here to cache for.
+        cache: false
+    - name: Install partbook-sync
+      shell: bash
+      env:
+        # THE VERSION OF THE TOOL, for all workflows: a release tag (v1.2.3) or
+        # a full commit hash of github.com/team6083/partbook.
+        PARTBOOK_SYNC_VERSION: REPLACE_WITH_A_TAG_OR_COMMIT_HASH
+        # setup-go sets "local"; let Go fetch a newer toolchain if needed.
+        GOTOOLCHAIN: auto
+      run: |
+        if ! [[ "$PARTBOOK_SYNC_VERSION" =~ ^([0-9a-f]{40}|v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+          echo "::error::Set PARTBOOK_SYNC_VERSION in .github/actions/setup-partbook-sync/action.yml to a release tag or a full commit hash of partbook."
+          exit 2
+        fi
+        go install "github.com/team6083/partbook/cmd/partbook-sync@$PARTBOOK_SYNC_VERSION"
