@@ -6,7 +6,8 @@ always sends the **complete state** of the source; partbook compares it with
 what the source owns and creates, updates, activates, deactivates or deletes.
 For a Git repository of YAML files, use the tool that comes with partbook,
 [`partbook-sync`](partbook-sync.md): it checks the files, previews and applies
-them as described here, and exports existing data to such files. This page
+them as described here, and exports existing data to such files. To set up such
+a repository on GitHub, see [sync-repository.md](sync-repository.md). This page
 describes what the server does, also for people writing a job of their own.
 The exact schemas and errors are in [`api/openapi.yaml`](../api/openapi.yaml).
 

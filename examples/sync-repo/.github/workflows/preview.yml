@@ -1,0 +1,93 @@
+name: preview
+
+# Checks every pull request and, for branches of this repository, comments what
+# merging it would change. Never use pull_request_target here: it would give the
+# secrets to the code of any pull request.
+on:
+  pull_request:
+    # labeled and unlabeled: for the "large-removal" label. Every job must run
+    # for any label, since a skipped job counts as passed and would replace a
+    # failed result.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: partbook-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # No secrets, so it also runs for forks and Dependabot.
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-partbook-sync
+      - name: Check the files
+        run: partbook-sync check
+
+  # Do not add "needs: check": a failed check would skip this job, and a skipped
+  # job counts as passed.
+  preview:
+    name: preview
+    # Forks and Dependabot get no secrets.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-partbook-sync
+      - name: Preview
+        shell: bash
+        env:
+          PARTBOOK_URL: ${{ vars.PARTBOOK_URL }}
+          OIDC_ISSUER: ${{ vars.OIDC_ISSUER }}
+          OIDC_CLIENT_ID: ${{ vars.PARTBOOK_PREVIEW_CLIENT_ID }}
+          OIDC_CLIENT_SECRET: ${{ secrets.PARTBOOK_PREVIEW_CLIENT_SECRET }}
+          LARGE_REMOVAL: ${{ contains(github.event.pull_request.labels.*.name, 'large-removal') }}
+        run: |
+          args=()
+          if [ "$LARGE_REMOVAL" = true ]; then
+            # More than a source can have records.
+            args=(--max-removals 1000000000)
+          fi
+          partbook-sync preview --markdown "$RUNNER_TEMP/preview.md" "${args[@]}"
+      - name: Comment on the pull request
+        # Also when the preview failed.
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          report="$RUNNER_TEMP/preview.md"
+          body="$RUNNER_TEMP/comment.md"
+          {
+            echo '<!-- partbook-preview -->'
+            if [ -f "$report" ]; then
+              cat "$report"
+            else
+              printf '## partbook preview\n\n**The preview failed.** See the log of the job.\n'
+            fi
+          } > "$body"
+          cat "$body" >> "$GITHUB_STEP_SUMMARY"
+          # Only a comment of the workflow's own bot: anybody can copy the marker.
+          ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body // "" | startswith("<!-- partbook-preview -->"))) | .id')"
+          id="${ids%%$'\n'*}"
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" > /dev/null
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F "body=@$body" > /dev/null
+          fi

@@ -1,0 +1,77 @@
+name: apply
+
+# Writes the newest main branch to partbook.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      max_removals:
+        description: How many records this run may remove (empty for the server's default)
+        required: false
+        type: string
+
+permissions: {}
+
+# A running apply is never cancelled. A waiting run is replaced by a newer one,
+# which applies the newest main anyway.
+concurrency:
+  group: partbook-apply
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: apply
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Holds the apply secret; must be restricted to main.
+    environment: partbook-apply
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-partbook-sync
+      # Inline on purpose: a script file of the checkout would be replaced
+      # while it runs.
+      - name: Apply the newest main
+        shell: bash
+        env:
+          PARTBOOK_URL: ${{ vars.PARTBOOK_URL }}
+          OIDC_ISSUER: ${{ vars.OIDC_ISSUER }}
+          OIDC_CLIENT_ID: ${{ vars.PARTBOOK_APPLY_CLIENT_ID }}
+          OIDC_CLIENT_SECRET: ${{ secrets.PARTBOOK_APPLY_CLIENT_SECRET }}
+          MAX_REMOVALS: ${{ inputs.max_removals }}
+          GIT_TOKEN: ${{ github.token }}
+        run: |
+          # Only git fetch gets the token; it is not written to disk.
+          token="$GIT_TOKEN"
+          unset GIT_TOKEN
+          args=()
+          if [ -n "$MAX_REMOVALS" ]; then
+            if ! [[ "$MAX_REMOVALS" =~ ^[0-9]{1,9}$ ]]; then
+              echo "::error::max_removals must be a whole number"
+              exit 2
+            fi
+            args=(--max-removals "$MAX_REMOVALS")
+          fi
+          attempt=1
+          while :; do
+            version="$(partbook-sync version)"   # first
+            # Then the newest files.
+            # The helper's $GIT_TOKEN is expanded by the shell git starts.
+            # shellcheck disable=SC2016
+            GIT_TOKEN="$token" git -c credential.helper= \
+              -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f' \
+              fetch origin main
+            git checkout --detach origin/main
+            status=0
+            partbook-sync apply --version "$version" "${args[@]}" || status=$?
+            # 3: something else was applied meanwhile. Start over, a few times at most.
+            if [ "$status" -ne 3 ] || [ "$attempt" -ge 5 ]; then
+              exit "$status"
+            fi
+            attempt=$((attempt + 1))
+          done
