@@ -180,6 +180,14 @@ type PartListItem struct {
 	PartRead
 	// ManufacturerParts is nil, and left out, without include=manufacturerParts.
 	ManufacturerParts []sourcing.ManufacturerPartSummary `json:"manufacturerParts,omitzero"`
+	// VariantCounts is set on template parts with groupVariants=true only.
+	VariantCounts *VariantCounts `json:"variantCounts,omitzero"`
+}
+
+// VariantCounts counts the variants of a template part in a grouped list.
+type VariantCounts struct {
+	Total    int `json:"total"`    // under the status filter
+	Matching int `json:"matching"` // under all filters
 }
 
 // isNotFound reports whether err is a 404 API error.

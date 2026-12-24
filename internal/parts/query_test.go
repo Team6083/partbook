@@ -268,3 +268,31 @@ func TestSelectKeysetPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestParseListQueryGroupVariants(t *testing.T) {
+	id := bson.NewObjectID().Hex()
+	for query, want := range map[string]bool{"": false, "groupVariants=false": false, "groupVariants=true": true,
+		"groupVariants=false&variantOf=" + id: false} {
+		vals, _ := url.ParseQuery(query)
+		raw, err := ParseListQuery(vals)
+		if err != nil || raw.GroupVariants != want {
+			t.Errorf("%s: %v %v", query, raw, err)
+		}
+	}
+	for _, query := range []string{"groupVariants=TRUE", "groupVariants=", "groupVariants=true&variantOf=" + id} {
+		vals, _ := url.ParseQuery(query)
+		_, err := ParseListQuery(vals)
+		if errCode(err) != apierr.CodeInvalidRequest {
+			t.Errorf("%s: %v", query, err)
+			continue
+		}
+		fields, _ := apierr.From(err).Details["fields"].([]apierr.FieldError)
+		if len(fields) != 1 || fields[0].Field != "groupVariants" {
+			t.Errorf("%s: %+v", query, fields)
+		}
+	}
+	raw, err := ParseVariantsQuery(url.Values{"groupVariants": {"true"}}, bson.NewObjectID())
+	if err != nil || raw.GroupVariants {
+		t.Errorf("variants: %v %v", raw, err)
+	}
+}

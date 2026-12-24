@@ -60,6 +60,9 @@ type RawQuery struct {
 	// IncludeManufacturerParts is include=manufacturerParts; it does not
 	// affect which parts are listed.
 	IncludeManufacturerParts bool
+	// GroupVariants lists variants under their template part; it excludes
+	// VariantOf.
+	GroupVariants bool
 }
 
 // RawParam holds the values of param.{id}, param.{id}.min and param.{id}.max.
@@ -192,6 +195,12 @@ func ParseListQuery(v url.Values) (*RawQuery, error) {
 			fieldErr(&f, "sort", domain.FieldInvalid, "must be name, -updatedAt or param.{templateId}")
 		}
 	}
+	if b := parseBool(&f, v, "groupVariants"); b != nil && *b {
+		q.GroupVariants = true
+		if v.Has("variantOf") {
+			fieldErr(&f, "groupVariants", domain.FieldInvalid, "cannot be combined with variantOf")
+		}
+	}
 	q.IncludeManufacturerParts = domain.Include(&f, v.Get("include"), includeManufacturerParts)
 	q.Cursor = v.Get("cursor")
 	if err := f.Err(); err != nil {
@@ -269,6 +278,9 @@ type Query struct {
 	*RawQuery
 	Filters []Filter
 	Sorter  Sorter
+	// matchingVariants counts the matching variants of each template part in
+	// a grouped list; nil otherwise.
+	matchingVariants map[bson.ObjectID]int
 }
 
 // TemplateIDs lists the templates the query refers to (filters and sort).
@@ -391,7 +403,12 @@ func parseFilterQuantity(key, s string, t TemplateInfo) (*Quantity, error) {
 // parameters of every candidate (param filters, param sort, missingParameters
 // filter). Otherwise only the returned page needs them.
 func (q *Query) NeedsEffective() bool {
-	return len(q.Filters) > 0 || q.MissingParameters != nil || q.Sorter.kind == sortParam
+	return q.filtersEffective() || q.Sorter.kind == sortParam
+}
+
+// filtersEffective reports whether a filter is on effective parameters.
+func (q *Query) filtersEffective() bool {
+	return len(q.Filters) > 0 || q.MissingParameters != nil
 }
 
 // Candidate is a part with its computed parameters, input of match and Select.
@@ -460,6 +477,12 @@ func (q *Query) match(c Candidate) bool {
 		}
 	}
 	return true
+}
+
+// matchRow reports whether c, which the database filter kept, is a row: it
+// matches itself or, in a grouped list, one of its variants does.
+func (q *Query) matchRow(c Candidate) bool {
+	return q.matchingVariants[c.Part.ID] > 0 || q.match(c)
 }
 
 // cursor is the content of an opaque page cursor: the sort it belongs to and
@@ -639,7 +662,7 @@ func (q *Query) Select(cands []Candidate, limit int, cur string) ([]Candidate, *
 	}
 	var items []keyed
 	for _, c := range cands {
-		if q.match(c) {
+		if q.matchRow(c) {
 			items = append(items, keyed{c, q.Sorter.keyOf(c)})
 		}
 	}
