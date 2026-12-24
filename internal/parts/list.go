@@ -198,13 +198,8 @@ func nextParts(ctx context.Context, cur *mongo.Cursor, n int) ([]*Part, error) {
 // every part the prefilter keeps, selects the page in memory (see
 // Query.Select) and then loads the parts of the page.
 func (s *Service) listByParam(ctx context.Context, q *Query, filter bson.D) ([]Candidate, *string, error) {
-	fields := matchFields()
-	if q.GroupVariants {
-		// A template part is never missing parameters.
-		fields = append(fields, bson.E{Key: "isTemplate", Value: 1})
-	}
 	ps, err := s.findParts(ctx, filter, options.Find().
-		SetProjection(fields).
+		SetProjection(matchFields()).
 		SetLimit(int64(s.paramSortCap)+1))
 	if err != nil {
 		return nil, nil, err
@@ -245,9 +240,10 @@ func (s *Service) listByParam(ctx context.Context, q *Query, filter bson.D) ([]C
 	return page, next, err
 }
 
-// matchFields projects what candidates and matching need of a part.
+// matchFields projects what candidates and matching need of a part: the fields
+// Effective reads.
 func matchFields() bson.D {
-	return bson.D{{Key: "categoryId", Value: 1}, {Key: "variantOfId", Value: 1}, {Key: "parameters", Value: 1}}
+	return bson.D{{Key: "categoryId", Value: 1}, {Key: "isTemplate", Value: 1}, {Key: "variantOfId", Value: 1}, {Key: "parameters", Value: 1}}
 }
 
 func (s *Service) findParts(ctx context.Context, filter bson.D, opts *options.FindOptionsBuilder) ([]*Part, error) {

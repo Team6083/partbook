@@ -96,6 +96,24 @@ func (e *env) setUpdatedAt(p obj, at time.Time) {
 	}
 }
 
+// The missingParameters filter agrees with the returned parts for every sort,
+// also for a template part, which never misses any.
+func TestMissingParametersOfTemplatePartInEverySort(t *testing.T) {
+	e := newEnv(t)
+	cat := e.category("c", nil)
+	length := e.template(obj{"name": "Length", "type": "number", "unit": "mm"})
+	e.ok(200, "PUT", "/categories/"+idOf(cat)+"/parameters", obj{"version": 1, "parameters": []obj{{"templateId": length["id"], "required": true}}})
+	tmpl := e.newPart("a template", cat, obj{"isTemplate": true})
+	e.newPart("b variant", cat, obj{"variantOfId": tmpl["id"]})
+	for _, sortBy := range []string{"name", "-updatedAt", "param." + idOf(length)} {
+		for filter, want := range map[string][]string{"true": {"b variant"}, "false": {"a template"}} {
+			if got := itemNames(e.list("?sort=" + sortBy + "&missingParameters=" + filter)); !reflect.DeepEqual(got, want) {
+				t.Errorf("sort=%s missingParameters=%s: %v, want %v", sortBy, filter, got, want)
+			}
+		}
+	}
+}
+
 func TestPartSortOrderAndWalk(t *testing.T) {
 	e := newEnv(t)
 	cat := e.category("c", nil)
