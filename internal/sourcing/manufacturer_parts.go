@@ -53,8 +53,8 @@ func (m *ManufacturerPart) CurrentStatus() string { return m.Status }
 func (m *ManufacturerPart) AssignStatus(s string) { m.Status = s }
 
 // ManufacturerPartCreate is the input of CreateManufacturerPart (POST
-// /parts/{id}/manufacturer-parts). The part comes from the path, the status of
-// a new manufacturer part is always active.
+// /parts/{id}/manufacturer-parts, see ManufacturerPartRequest). The part comes
+// from the path, the status of a new manufacturer part is always active.
 type ManufacturerPartCreate struct {
 	CompanyID   string  `json:"companyId"`
 	MPN         string  `json:"mpn"`
@@ -108,28 +108,8 @@ func BuildManufacturerPart(pid bson.ObjectID, in ManufacturerPartCreate) (*Manuf
 // (store.LockReferenced). An active manufacturer part of the same company
 // with the same mpn (case-insensitive) is 409 duplicate.
 func (s *Service) CreateManufacturerPart(ctx context.Context, actor store.Actor, partID string, in ManufacturerPartCreate) (*ManufacturerPart, error) {
-	pid, err := parsePartID(partID)
-	if err != nil {
-		return nil, err
-	}
-	m, err := BuildManufacturerPart(pid, in)
-	if err != nil {
-		return nil, err
-	}
-	cid := m.CompanyID
-	err = s.st.WithTransaction(ctx, func(ctx context.Context) error {
-		if _, err := s.loadPart(ctx, pid); err != nil {
-			return err
-		}
-		if err := s.companyFor(ctx, cid, roleManufacturer); err != nil {
-			return err
-		}
-		return s.st.Insert(ctx, manufacturerPartKind, actor, m)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return m, nil
+	m, _, err := s.CreateManufacturerPartWithSupplierPart(ctx, actor, partID, ManufacturerPartRequest{ManufacturerPartCreate: in})
+	return m, err
 }
 
 // GetManufacturerPart returns one manufacturer part; an id that is not valid
