@@ -17,6 +17,10 @@ or run it without installing, with
 `go run github.com/team6083/partbook/cmd/partbook-sync@<version> check`. Pin
 the version in CI jobs. `partbook-sync --version` prints it.
 
+`go run ...@version` exits 1 whenever the tool fails, so the
+[exit codes](#exit-codes) are lost. Do not use it in the apply job, which
+starts over on code 3.
+
 ## Files
 
 The data directory (`--dir`, default the current directory):
@@ -47,10 +51,17 @@ parts/            one part per file, with its manufacturer and supplier parts
 - Inside the four folders, `.yml` and `.json` files, other spellings such as
   `.YAML`, symbolic links and unreadable files are errors. Other files
   (`README.md`, ...) are ignored.
+- Outside the four folders, any `*.yaml` or `*.yml` file but `partbook.yaml` is
+  an error, so that a record in `part/` is not lost, and so is a folder that
+  cannot be read. Files and folders whose names start with a dot (`.github`,
+  `.pre-commit-config.yaml`, ...) are skipped. Symbolic links are not followed. Other files are ignored.
 - Each file holds exactly one YAML document. Unknown and repeated fields, empty
   files and empty list items are errors.
 - Text is taken as written: `mpn: 0805`, `value: 10.0`, `value: 1e3` and
   `name: no` need no quotes. `true` and `false` are the only booleans.
+- A `#` after a space starts a comment, so `name: Screw #8-32` would be read as
+  `Screw`. When no space follows that `#` and the value has no quotes, it is an
+  error: write `name: "Screw #8-32"`, or `name: Screw # a comment`.
 
 The fields are those of the [state](external-sources.md#the-state); a field
 that is left out is empty or has its default. A working directory is in
@@ -219,8 +230,9 @@ set -eu
 attempt=1
 while :; do
   version=$(partbook-sync version)   # first
-  git fetch origin main              # then the newest files
-  git checkout --detach origin/main
+  # then the newest files; full names, as a tag named main would win
+  git fetch origin +refs/heads/main:refs/remotes/origin/main
+  git checkout --detach refs/remotes/origin/main
   status=0
   partbook-sync apply --version "$version" || status=$?
   # 3: something else was applied meanwhile. Start over, a few times at most.

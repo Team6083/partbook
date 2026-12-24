@@ -60,13 +60,13 @@ jobs:
           attempt=1
           while :; do
             version="$(partbook-sync version)"   # first
-            # Then the newest files.
+            # Then the newest files. Full names: a tag named main would win.
             # The helper's $GIT_TOKEN is expanded by the shell git starts.
             # shellcheck disable=SC2016
             GIT_TOKEN="$token" git -c credential.helper= \
               -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f' \
-              fetch origin main
-            git checkout --detach origin/main
+              fetch origin +refs/heads/main:refs/remotes/origin/main
+            git checkout --detach refs/remotes/origin/main
             status=0
             partbook-sync apply --version "$version" "${args[@]}" || status=$?
             # 3: something else was applied meanwhile. Start over, a few times at most.

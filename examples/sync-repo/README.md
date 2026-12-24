@@ -46,7 +46,8 @@ go run github.com/team6083/partbook/cmd/partbook-sync@<version> check
 ## The preview comment
 
 The comment on a pull request shows what merging it would change on the server
-at the time the preview ran. It is updated on every push.
+at the time the preview ran, and for which commit. It is updated on every push,
+and when the pull request is edited, such as a change of its base branch.
 
 | In the comment | Meaning |
 | -------------- | ------- |

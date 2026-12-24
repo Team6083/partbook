@@ -7,8 +7,9 @@ on:
   pull_request:
     # labeled and unlabeled: for the "large-removal" label. Every job must run
     # for any label, since a skipped job counts as passed and would replace a
-    # failed result.
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # failed result. edited: the base branch may have changed; no job skips
+    # other edits, for the same reason.
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions: {}
 
@@ -70,11 +71,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           report="$RUNNER_TEMP/preview.md"
           body="$RUNNER_TEMP/comment.md"
           {
             echo '<!-- partbook-preview -->'
+            printf 'Preview for commit %s.\n\n' "$HEAD_SHA"
             if [ -f "$report" ]; then
               cat "$report"
             else

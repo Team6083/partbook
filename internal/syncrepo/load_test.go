@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/team6083/partbook/internal/external"
 	"github.com/team6083/partbook/internal/syncrepo"
@@ -91,7 +92,10 @@ func TestLayout(t *testing.T) {
 		"README.md":                "ignored",
 		"parts/notes.txt":          "ignored",
 		"parts/p.yaml.bak":         "ignored: [",
-		"other/x.yaml":             "ignored: [",
+		"other/notes.md":           "ignored",
+		".github/workflows/a.yml":  "ignored: [",
+		"other/.cache/x.yaml":      "ignored: [",
+		".pre-commit-config.yaml":  "ignored: [",
 	})
 	r, err := syncrepo.Load(dir)
 	if err != nil {
@@ -107,6 +111,151 @@ func TestLayout(t *testing.T) {
 	}
 	if r.State.Categories[0].Path != "categories/a/b/deep.yaml" || r.State.Parts[0].Path != "parts/anything/p.yaml" {
 		t.Errorf("paths: %q %q", r.State.Categories[0].Path, r.State.Parts[0].Path)
+	}
+}
+
+// A YAML file beside the four folders would lose its record without a word.
+func TestStrayYAML(t *testing.T) {
+	for _, name := range []string{"part/p.yaml", "other/a/b/x.yml", "x.yaml", "docs/c.YAML", "old/partbook.yaml"} {
+		want := name + ": YAML files belong in categories/, templates/, companies/, parts/"
+		if got := problems(t, tree(t, map[string]string{name: "ignored: ["})); len(got) != 1 || got[0] != want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	// The record may be there, so a reference to it is not reported as missing.
+	got := problems(t, tree(t, map[string]string{
+		"category/c.yaml": "key: c\nname: C\n",
+		"parts/p.yaml":    "key: p\nname: P\ncategory: c\n",
+	}))
+	if len(got) != 1 || !strings.HasPrefix(got[0], "category/c.yaml:") {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestStraySymlinks(t *testing.T) {
+	dir := tree(t, map[string]string{".hidden/p.yaml": "key: p\n"})
+	// A linked folder is not looked into.
+	if err := os.Symlink(".hidden", filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if got := problems(t, dir); len(got) != 0 {
+		t.Errorf("%q", got)
+	}
+}
+
+// "Screw #8-32" is read as "Screw" and a comment.
+func TestTextCutByComment(t *testing.T) {
+	const part = "key: p\nname: P\ncategory: c\n"
+	const category = "key: c\nname: C\n"
+	for name, tt := range map[string]struct{ content, field, cut string }{
+		"value":                {"key: p\nname: Screw #8-32\ncategory: c\n", "name: line 2", `"#8-32"`},
+		"end of a mapping":     {part + "description: 91251A #10\n", "description: line 4", `"#10"`},
+		"no final newline":     {part + "description: a #b c", "description:", `"#b c"`},
+		"tab":                  {part + "description: a\t#1\n", "description:", `"#1"`},
+		"crlf":                 {"key: p\r\nname: P\r\ncategory: c\r\ndescription: a #1\r\n", "description: line 4", `"#1"`},
+		"byte order mark":      {"\ufeffkey: p #1\nname: P\ncategory: c\n", "key: line 1", `"#1"`},
+		"after wide text":      {part + "description: 螺絲 𝔸 #8\n", "description:", `"#8"`},
+		"two lines":            {part + "description: one\n  two #3\n", "description: line 5", `"#3"`},
+		"bool":                 {part + "isAssembly: true #x\n", "isAssembly:", `"#x"`},
+		"written null":         {part + "unit: ~ #x\n", "unit:", `"#x"`},
+		"empty":                {part + "unit: #x\n", "unit: line 4", `"#x"`},
+		"empty, then more":     {"key: p\nunit:    #x\nname: P\ncategory: c\n", "unit: line 2", `"#x"`},
+		"required and empty":   {"key: p\nname: #8 screw\ncategory: c\n", "name: line 2", `"#8 screw"`},
+		"quoted key":           {part + "\"unit\": #x\n", "unit:", `"#x"`},
+		"anchor":               {part + "description: &a x #1\n", "description:", `"#1"`},
+		"tag and anchor":       {part + "description: !!str &a x #1\n", "description:", `"#1"`},
+		"value under anchor":   {part + "description: &a\n  x #1\n", "description: line 5", `"#1"`},
+		"empty with anchor":    {part + "unit: &a #x\n", "unit:", `"#x"`},
+		"nested value":         {part + "parameters:\n  - template: t\n    value: M3 #8\n", "parameters[0].value: line 6", `"#8"`},
+		"first nested field":   {part + "manufacturerParts:\n  - key: m #1\n    company: co\n    mpn: x\n", "manufacturerParts[0].key:", `"#1"`},
+		"flow mapping":         {part + "parameters:\n  - {template: t, value: M3 #8\n    }\n", "parameters[0].value:", `"#8"`},
+		"empty in flow":        {part + "manufacturerParts:\n  - {key: m, company: co, mpn: x, url: #x\n    }\n", "manufacturerParts[0].url: line 5", `"#x"`},
+		"field name in flow":   {part + "manufacturerParts:\n  - {key: m, company: co, mpn: x, url #x\n    }\n", "manufacturerParts[0].url:", `"#x"`},
+		"after flow and block": {part + "parameters: [{template: t, value: 1}] # ok\ndescription: x #1\n", "description: line 5", `"#1"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, err := syncrepo.Load(tree(t, map[string]string{"parts/p.yaml": tt.content}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.Problems) != 1 {
+				t.Fatalf("problems: %q", r.Problems)
+			}
+			got := r.Problems[0].String()
+			for _, w := range []string{"parts/p.yaml:", tt.field, tt.cut + " was read as a comment", "quotes", "space after #"} {
+				if !strings.Contains(got, w) {
+					t.Errorf("%q does not contain %q", got, w)
+				}
+			}
+		})
+	}
+	for name, tt := range map[string]struct{ aliases, field string }{
+		"block item":     {"\n  - a\n  - b #2\n", "aliases[1]: line 5"},
+		"empty item":     {"\n  - #2\n", "aliases[0]: line 4"},
+		"anchored item":  {"\n  - &a #2\n", "aliases[0]: line 4"},
+		"flow item":      {" [a #1\n  , b]\n", "aliases[0]: line 3"},
+		"last flow item": {" [a, b #2\n  ]\n", "aliases[1]: line 3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := problems(t, tree(t, map[string]string{"companies/c.yaml": category + "aliases:" + tt.aliases + "isSupplier: true\n"}))
+			if len(got) != 1 || !strings.Contains(got[0], tt.field) || !strings.Contains(got[0], "read as a comment") {
+				t.Errorf("problems: %q", got)
+			}
+		})
+	}
+	t.Run("marker", func(t *testing.T) {
+		dir := tree(t, map[string]string{syncrepo.MarkerFile: "formatVersion: 1\nsource: repo #2\n"})
+		if _, err := syncrepo.Load(dir); err == nil || !strings.Contains(err.Error(), "read as a comment") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("utf-16", func(t *testing.T) {
+		b := []byte{0xff, 0xfe}
+		for _, u := range utf16.Encode([]rune("key: c\nname: C #1\n")) {
+			b = append(b, byte(u), byte(u>>8))
+		}
+		got := problems(t, tree(t, map[string]string{"categories/c.yaml": string(b)}))
+		if len(got) != 1 || !strings.Contains(got[0], "read as a comment") {
+			t.Errorf("problems: %q", got)
+		}
+	})
+}
+
+// Comments that cut nothing off.
+func TestCommentsAllowed(t *testing.T) {
+	r, err := syncrepo.Load(tree(t, map[string]string{"parts/p.yaml": `#top
+key: p # note
+name: Bolt # note
+#own line
+  #indented
+category: c #
+unit:  # none yet
+description: |  #header
+  Screw #8-32
+  #9
+parameters: #list
+  - #item
+    template: "a #1" #after-quotes
+    value: A#1
+    unit: 'x #2' #after-quotes
+  - {template: b, value: "#3"} #after-a-flow-collection
+  - template: d
+    value: >- #header
+      M #4
+manufacturerParts: [] #none
+supplierParts: # later
+`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Problems) != 0 {
+		t.Fatalf("problems: %q", r.Problems)
+	}
+	p := r.State.Parts[0]
+	got := []string{p.Name, p.Description, p.Parameters[0].Template, p.Parameters[0].Value, p.Parameters[2].Value}
+	want := []string{"Bolt", "Screw #8-32\n#9\n", "a #1", "A#1", "M #4"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
 	}
 }
 
@@ -167,7 +316,7 @@ func TestNullIsNotAValue(t *testing.T) {
 
 func TestSymlinks(t *testing.T) {
 	for _, link := range []string{"parts/link.yaml", "parts/dir", "companies", "parts/README.md"} {
-		dir := tree(t, map[string]string{"elsewhere/p.yaml": "key: p\n"})
+		dir := tree(t, map[string]string{"elsewhere/p.txt": "key: p\n"})
 		p := filepath.Join(dir, filepath.FromSlash(link))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -263,7 +412,7 @@ supplierParts:
 }
 
 func TestMarshalRoundTrips(t *testing.T) {
-	texts := []string{"no", "0805", "10.0", "1e3", "2026-01-02", "null", "~", "<<", "y", "1:30", "-", ": a", "# x",
+	texts := []string{"Screw #8-32", "#8", "a\t#b", "one\ntwo #3", "no", "0805", "10.0", "1e3", "2026-01-02", "null", "~", "<<", "y", "1:30", "-", ": a", "# x",
 		"two\nlines\n", "  indented\n\ttab", "crlf\r\n", "trailing ", "中文", "a\u2028b", "\x00", "'\"", strings.Repeat("long ", 60)}
 	for _, s := range texts {
 		v := s
