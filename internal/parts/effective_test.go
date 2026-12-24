@@ -71,6 +71,30 @@ func TestEffectiveMissingRequired(t *testing.T) {
 	}
 }
 
+// A template part may leave required values to its variants, so only the
+// variant that neither sets nor inherits one is incomplete.
+func TestEffectiveMissingOnTemplatePart(t *testing.T) {
+	cat, length, width := oid(), oid(), oid()
+	tmpl := &Part{CategoryID: cat, IsTemplate: true, Parameters: []Parameter{{TemplateID: width, Value: "3"}}}
+	tmpl.ID = oid()
+	env := &Env{
+		Category:      map[bson.ObjectID][]CategoryTemplate{cat: {{length, true}, {width, true}}},
+		TemplateParts: map[bson.ObjectID][]Parameter{tmpl.ID: tmpl.Parameters},
+	}
+	eff, missing := Effective(tmpl, env)
+	if len(eff) != 1 || !eff[0].Required || missing == nil || len(missing) != 0 {
+		t.Errorf("template part: eff=%v missing=%v", eff, missing)
+	}
+	variant := &Part{CategoryID: cat, VariantOfID: &tmpl.ID}
+	if _, missing := Effective(variant, env); !reflect.DeepEqual(missing, []MissingParameter{{TemplateID: length.Hex()}}) {
+		t.Errorf("variant without a value: %v", missing)
+	}
+	variant.Parameters = []Parameter{{TemplateID: length, Value: "10"}}
+	if _, missing := Effective(variant, env); len(missing) != 0 {
+		t.Errorf("variant with a value: %v", missing)
+	}
+}
+
 func TestEffectiveVariantWithoutTemplateValue(t *testing.T) {
 	cat := oid()
 	a := oid()
