@@ -175,6 +175,7 @@ func TestAuditEvents(t *testing.T) {
 	wantCreate := []store.Change{
 		{Field: "ancestorIds[0]", To: root["id"]},
 		{Field: "description", To: "d"},
+		{Field: "managedBy"},
 		{Field: "name", To: "child"},
 		{Field: "parentId", To: root["id"]},
 	}

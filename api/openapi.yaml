@@ -56,6 +56,15 @@ info:
       `details.blockers` lists, per type of blocking object, `objectType`, the total `count` and
       a `sample` of at most five of them ordered by id, each `{id, label}` (the label is the
       name; the `mpn` of a manufacturer part; the `sku`, else the `url`, of a supplier part).
+    - Ownership: every category, parameter template, part, company, manufacturer part and
+      supplier part is managed by partbook (`managedBy` null) or by one external source, where
+      it must be changed. On a managed object PATCH, PUT, DELETE of a parameter value,
+      deactivate and activate are 409 `managed_externally` with `details.managedBy`, also when
+      nothing would change; a stale `If-Match` is still 412. DELETE of the object is refused the
+      same way, except for a managed part, manufacturer part or supplier part that is
+      `inactive`; deleting a part is also refused when a manufacturer or supplier part that
+      would be deleted with it is managed and `active`. Objects managed by partbook may
+      reference managed ones. `managedBy` is read-only: in a request body it is an unknown field.
 
     Numbers. Exact numbers are strings in one of three forms: decimal `-?\d+(\.\d+)?`,
     fraction `-?\d+/\d+` (denominator greater than 0) and mixed number `-?\d+ \d+/\d+`
@@ -1081,7 +1090,7 @@ paths:
       operationId: deleteSupplierPart
       summary: Delete a supplier part
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). Nothing references a supplier part, so it can always be deleted. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). Nothing references a supplier part, so dependencies never block it (an `active` managed one is 409 `managed_externally`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1359,9 +1368,18 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
+    ManagedBy:
+      type: object
+      required: [source, key, path]
+      additionalProperties: false
+      description: The external source that manages an object.
+      properties:
+        source: {type: string, description: Name of the source.}
+        key: {type: string, description: Key of the record in the source; it does not change.}
+        path: {type: string, description: Path of the record's file within the source.}
     Category:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, parentId, ancestorIds, name, description]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, parentId, ancestorIds, name, description]
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
@@ -1370,6 +1388,10 @@ components:
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/Actor"}
         updatedBy: {$ref: "#/components/schemas/Actor"}
+        managedBy:
+          oneOf: [{$ref: "#/components/schemas/ManagedBy"}, {type: "null"}]
+          readOnly: true
+          description: The external source that manages the object; null when partbook does.
         parentId:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
           description: Parent category; null for a top-level category.
@@ -1410,7 +1432,7 @@ components:
       enum: [number, text, choice, boolean]
     ParameterTemplate:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, description, type, unit, choices]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, name, description, type, unit, choices]
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
@@ -1419,6 +1441,10 @@ components:
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/Actor"}
         updatedBy: {$ref: "#/components/schemas/Actor"}
+        managedBy:
+          oneOf: [{$ref: "#/components/schemas/ManagedBy"}, {type: "null"}]
+          readOnly: true
+          description: The external source that manages the object; null when partbook does.
         name: {type: string, minLength: 1, maxLength: 100}
         description: {type: string, maxLength: 2000}
         type: {$ref: "#/components/schemas/TemplateType"}
@@ -1431,7 +1457,7 @@ components:
           items: {type: string, minLength: 1, maxLength: 200}
     ParameterTemplateDetail:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, description, type, unit, choices, usage]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, name, description, type, unit, choices, usage]
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
@@ -1440,6 +1466,10 @@ components:
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/Actor"}
         updatedBy: {$ref: "#/components/schemas/Actor"}
+        managedBy:
+          oneOf: [{$ref: "#/components/schemas/ManagedBy"}, {type: "null"}]
+          readOnly: true
+          description: The external source that manages the object; null when partbook does.
         name: {type: string, minLength: 1, maxLength: 100}
         description: {type: string, maxLength: 2000}
         type: {$ref: "#/components/schemas/TemplateType"}
@@ -1569,7 +1599,7 @@ components:
         templateId: {$ref: "#/components/schemas/Id"}
     Part:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, description, categoryId, unit, trackingMode, isTemplate, variantOfId, isVirtual, isPurchaseable, isAssembly, status, parameters, effectiveParameters, missingParameters]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, name, description, categoryId, unit, trackingMode, isTemplate, variantOfId, isVirtual, isPurchaseable, isAssembly, status, parameters, effectiveParameters, missingParameters]
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
@@ -1578,6 +1608,10 @@ components:
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/Actor"}
         updatedBy: {$ref: "#/components/schemas/Actor"}
+        managedBy:
+          oneOf: [{$ref: "#/components/schemas/ManagedBy"}, {type: "null"}]
+          readOnly: true
+          description: The external source that manages the object; null when partbook does.
         name: {type: string, minLength: 1, maxLength: 200}
         description: {type: string, maxLength: 2000}
         categoryId: {$ref: "#/components/schemas/Id"}
@@ -1659,7 +1693,7 @@ components:
         unit: {type: [string, "null"], description: Required for numbers of a template with a unit, not allowed otherwise.}
     Company:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, name, website, description, isManufacturer, isSupplier, aliases, defaultCurrency]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, name, website, description, isManufacturer, isSupplier, aliases, defaultCurrency]
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
@@ -1668,6 +1702,10 @@ components:
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/Actor"}
         updatedBy: {$ref: "#/components/schemas/Actor"}
+        managedBy:
+          oneOf: [{$ref: "#/components/schemas/ManagedBy"}, {type: "null"}]
+          readOnly: true
+          description: The external source that manages the object; null when partbook does.
         name: {type: string, minLength: 1, maxLength: 200}
         website: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL; null when not given.}
         description: {type: string, maxLength: 2000}
@@ -1720,7 +1758,7 @@ components:
         defaultCurrency: {$ref: "#/components/schemas/CurrencyCode"}
     ManufacturerPart:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, partId, companyId, mpn, url, description, status]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, partId, companyId, mpn, url, description, status]
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
@@ -1729,6 +1767,10 @@ components:
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/Actor"}
         updatedBy: {$ref: "#/components/schemas/Actor"}
+        managedBy:
+          oneOf: [{$ref: "#/components/schemas/ManagedBy"}, {type: "null"}]
+          readOnly: true
+          description: The external source that manages the object; null when partbook does.
         partId: {$ref: "#/components/schemas/Id"}
         companyId: {$ref: "#/components/schemas/Id"}
         mpn: {type: string, minLength: 1, maxLength: 100}
@@ -1774,7 +1816,7 @@ components:
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
     SupplierPart:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, partId, companyId, manufacturerPartId, sku, url, packQuantity, packUnit, status, description]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, partId, companyId, manufacturerPartId, sku, url, packQuantity, packUnit, status, description]
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
@@ -1783,6 +1825,10 @@ components:
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/Actor"}
         updatedBy: {$ref: "#/components/schemas/Actor"}
+        managedBy:
+          oneOf: [{$ref: "#/components/schemas/ManagedBy"}, {type: "null"}]
+          readOnly: true
+          description: The external source that manages the object; null when partbook does.
         partId: {$ref: "#/components/schemas/Id"}
         companyId: {$ref: "#/components/schemas/Id"}
         manufacturerPartId:
@@ -2198,7 +2244,7 @@ components:
       properties:
         code:
           type: string
-          description: A code of the single-object endpoints (`invalid_request`, `duplicate`, `blocked_by_dependency`, `invalid_variant`, `invalid_parent`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, ...).
+          description: A code of the single-object endpoints (`invalid_request`, `duplicate`, `blocked_by_dependency`, `invalid_variant`, `invalid_parent`, `unknown_unit`, `incompatible_unit`, `invalid_value`, `version_conflict`, `not_found`, `managed_externally`, ...).
         message: {type: string}
         field: {type: string, description: "The field of the item the error is about, as the item spelled it (e.g. `name`, `categoryRef`, `parameters[0].templateRef`)."}
         details:
@@ -2207,6 +2253,7 @@ components:
           description: Extra data as in the standard error; for an `invalid_request` field error, `fieldCode` is the field's code.
           properties:
             fieldCode: {type: string}
+            managedBy: {$ref: "#/components/schemas/ManagedBy"}
             blockers:
               type: array
               items: {$ref: "#/components/schemas/Blocker"}
@@ -2297,6 +2344,7 @@ components:
             - blocked_by_dependency
             - invalid_parent
             - invalid_variant
+            - managed_externally
         message:
           type: string
           description: English fallback message; clients should switch on `code`.
@@ -2307,13 +2355,15 @@ components:
             number of items sent and `maxItems` the limit. For `invalid_request`, `fields` lists the
             invalid fields (every problem at once); `duplicate` also lists the conflicting
             fields there. For `version_conflict` on a single object, `version` is the current version. For a failed real batch import (400 `invalid_request`, 412 `version_conflict`, 428 `if_match_required`), `items` is the per-item results and `summary` the counts of the import report. For
-            `blocked_by_dependency`, `blockers` lists what stands in the way. Always present, possibly empty.
+            `blocked_by_dependency`, `blockers` lists what stands in the way. For `managed_externally`,
+            `managedBy` says which source manages the object. Always present, possibly empty.
           additionalProperties: true
           properties:
             fields:
               type: array
               items: {$ref: "#/components/schemas/FieldError"}
             version: {type: integer}
+            managedBy: {$ref: "#/components/schemas/ManagedBy"}
             blockers:
               type: array
               items: {$ref: "#/components/schemas/Blocker"}
@@ -2557,7 +2607,7 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     Conflict:
-      description: 409. `invalid_transition`, `duplicate`, `blocked_by_dependency`, `invalid_parent` or `invalid_variant`.
+      description: 409. `invalid_transition`, `duplicate`, `blocked_by_dependency`, `invalid_parent`, `invalid_variant` or `managed_externally`.
       headers: *errorHeaders
       content:
         application/json:

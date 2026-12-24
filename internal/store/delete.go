@@ -23,7 +23,8 @@ type DeleteHooks[T Doc] struct {
 
 // Delete is the shared implementation of the admin deletes. In one
 // transaction it loads the document (404 not_found), checks the version the
-// caller read (412 version_conflict, details.version = current), runs
+// caller read (412 version_conflict, details.version = current), refuses a
+// managed document unless it is inactive (409 managed_externally), runs
 // h.Blocked and h.Cascade, deletes the document with filter {_id, version} and
 // writes the audit event: action "delete" (a WithAudit override still
 // applies), changes = every leaf of the API view and of the extra fields of
@@ -42,6 +43,9 @@ func Delete[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.O
 		}
 		if cur := doc.Common().Version; cur != version {
 			return apierr.VersionConflict(cur)
+		}
+		if err := guardManagedDelete(k, doc); err != nil {
+			return err
 		}
 		if h.Blocked != nil {
 			if err := h.Blocked(ctx, doc); err != nil {
@@ -90,7 +94,9 @@ func deleteVersioned[T Doc](ctx context.Context, s *Store, k Kind, id bson.Objec
 // its own "delete" audit event holding its full pre-delete view, and returns
 // how many it deleted. It is meant for Delete's Cascade hook (the documents
 // that go with their owner) and must run inside a transaction. The owner is
-// locked by the caller's own delete, so no version check is made here.
+// locked by the caller's own delete, so no version check is made here. An
+// active managed document among them fails the call with 409
+// managed_externally, which must abort the transaction.
 func DeleteCascade[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, filter bson.D) (int, error) {
 	cur, err := s.DB.Collection(k.Collection).Find(ctx, filter)
 	if err != nil {
@@ -101,6 +107,9 @@ func DeleteCascade[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, fi
 		return 0, err
 	}
 	for _, doc := range docs {
+		if err := guardManagedDelete(k, doc); err != nil {
+			return 0, err
+		}
 		id := doc.Common().ID
 		changes, err := Diff(doc.AuditView(), nil)
 		if err != nil {
