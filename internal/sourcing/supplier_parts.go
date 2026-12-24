@@ -99,8 +99,14 @@ type SupplierPartPatch struct {
 
 // SupplierPartPage is one page of GET /supplier-parts.
 type SupplierPartPage struct {
-	Items      []SupplierPartView `json:"items"`
+	Items      []SupplierPartItem `json:"items"`
 	NextCursor *string            `json:"nextCursor"`
+}
+
+// SupplierPartItem is an item of GET /supplier-parts.
+type SupplierPartItem struct {
+	SupplierPartView
+	Part *PartSummary `json:"part,omitempty"` // only with include=part
 }
 
 func checkPackQuantity(f *domain.FieldErrors, v string) {
@@ -439,11 +445,12 @@ func supplierPartKey(p *SupplierPart) pageKey {
 // ListSupplierParts implements GET /supplier-parts: filters companyId, sku
 // (case-insensitive exact) and status (default active), sorted by sku
 // (case-insensitive, supplier parts without sku last) then id, in cursor pages
-// (limit default 50, maximum 200).
+// (limit default 50, maximum 200). include=part adds the part of each item.
 func (s *Service) ListSupplierParts(ctx context.Context, v url.Values) (*SupplierPartPage, error) {
 	var f domain.FieldErrors
 	company := parseIDParam(&f, v, "companyId")
 	status := parseStatus(&f, v)
+	withPart := domain.Include(&f, v.Get("include"), "part")
 	if err := f.Err(); err != nil {
 		return nil, err
 	}
@@ -466,9 +473,25 @@ func (s *Service) ListSupplierParts(ctx context.Context, v url.Values) (*Supplie
 	if err != nil {
 		return nil, err
 	}
-	out := &SupplierPartPage{Items: make([]SupplierPartView, len(page)), NextCursor: next}
-	for i, p := range page {
-		out.Items[i] = p.View()
+	var ps map[bson.ObjectID]*PartSummary
+	if withPart {
+		ids := make([]bson.ObjectID, len(page))
+		for i, p := range page {
+			ids[i] = p.PartID
+		}
+		if ps, err = s.partSummaries(ctx, ids); err != nil {
+			return nil, err
+		}
+	}
+	out := &SupplierPartPage{Items: make([]SupplierPartItem, 0, len(page)), NextCursor: next}
+	for _, p := range page {
+		it := SupplierPartItem{SupplierPartView: p.View()}
+		if withPart {
+			if it.Part = ps[p.PartID]; it.Part == nil {
+				continue // the part, and with it p, was deleted since the first query
+			}
+		}
+		out.Items = append(out.Items, it)
 	}
 	return out, nil
 }

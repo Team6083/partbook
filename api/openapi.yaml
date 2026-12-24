@@ -474,6 +474,7 @@ paths:
           in: query
           description: "`name` (default), `-updatedAt` or `param.{templateId}`. Any other value, or an unknown template, is 400 `invalid_request`, as is a parameter sort over more than 20000 candidate parts."
           schema: {type: string, default: name}
+        - {$ref: "#/components/parameters/IncludeManufacturerParts"}
         - {$ref: "#/components/parameters/Cursor"}
         - name: limit
           in: query
@@ -671,6 +672,7 @@ paths:
         - name: status
           in: query
           schema: {type: string, enum: [active, inactive, all], default: active}
+        - {$ref: "#/components/parameters/IncludeManufacturerParts"}
         - {$ref: "#/components/parameters/Cursor"}
         - name: limit
           in: query
@@ -859,6 +861,7 @@ paths:
           in: query
           description: Default `active`.
           schema: {type: string, enum: [active, inactive, all], default: active}
+        - {$ref: "#/components/parameters/IncludePart"}
         - {$ref: "#/components/parameters/Cursor"}
         - name: limit
           in: query
@@ -1038,6 +1041,7 @@ paths:
           in: query
           description: Default `active`.
           schema: {type: string, enum: [active, inactive, all], default: active}
+        - {$ref: "#/components/parameters/IncludePart"}
         - {$ref: "#/components/parameters/Cursor"}
         - name: limit
           in: query
@@ -1454,6 +1458,18 @@ components:
         endpoint states its own maximum.
       required: false
       schema: {type: integer, minimum: 1, default: 50}
+    IncludePart:
+      name: include
+      in: query
+      description: Comma-separated; the only value is `part`, which adds `part` to every item. Empty means none; any other element is 400 `invalid_request`.
+      required: false
+      schema: {type: string}
+    IncludeManufacturerParts:
+      name: include
+      in: query
+      description: Comma-separated; the only value is `manufacturerParts`, which adds `manufacturerParts` to every item. Empty means none; any other element is 400 `invalid_request`.
+      required: false
+      schema: {type: string}
     Cursor:
       name: cursor
       in: query
@@ -1755,9 +1771,21 @@ components:
       properties:
         templateId: {$ref: "#/components/schemas/Id"}
     Part:
+      allOf: [{$ref: "#/components/schemas/PartFields"}]
+      unevaluatedProperties: false
+    PartListItem:
+      allOf:
+        - {$ref: "#/components/schemas/PartFields"}
+        - type: object
+          properties:
+            manufacturerParts:
+              type: array
+              description: Only with `include=manufacturerParts`. The part's active manufacturer parts, ordered by mpn (case-insensitive) then id.
+              items: {$ref: "#/components/schemas/PartListManufacturerPart"}
+      unevaluatedProperties: false
+    PartFields:
       type: object
       required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, name, description, categoryId, unit, trackingMode, isTemplate, variantOfId, isVirtual, isPurchaseable, isAssembly, status, parameters, effectiveParameters, missingParameters]
-      additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
         version: {type: integer, minimum: 1, readOnly: true}
@@ -1794,6 +1822,20 @@ components:
           type: array
           description: Required category templates without an effective value. They never block writes.
           items: {$ref: "#/components/schemas/MissingParameter"}
+    PartListManufacturerPart:
+      type: object
+      required: [id, mpn, company]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        mpn: {type: string}
+        company:
+          type: object
+          required: [id, name]
+          additionalProperties: false
+          properties:
+            id: {$ref: "#/components/schemas/Id"}
+            name: {type: string}
     PartList:
       type: object
       required: [items, nextCursor]
@@ -1801,7 +1843,7 @@ components:
       properties:
         items:
           type: array
-          items: {$ref: "#/components/schemas/Part"}
+          items: {$ref: "#/components/schemas/PartListItem"}
         nextCursor:
           type: [string, "null"]
           description: Cursor of the next page; null on the last page.
@@ -1914,9 +1956,18 @@ components:
         aliases: {allOf: [{$ref: "#/components/schemas/CompanyAliases"}], description: Replaces the whole list; null is not allowed.}
         defaultCurrency: {$ref: "#/components/schemas/CurrencyCode"}
     ManufacturerPart:
+      allOf: [{$ref: "#/components/schemas/ManufacturerPartFields"}]
+      unevaluatedProperties: false
+    ManufacturerPartListItem:
+      allOf:
+        - {$ref: "#/components/schemas/ManufacturerPartFields"}
+        - type: object
+          properties:
+            part: {$ref: "#/components/schemas/IncludedPart"}
+      unevaluatedProperties: false
+    ManufacturerPartFields:
       type: object
       required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, partId, companyId, mpn, url, description, status]
-      additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
         version: {type: integer, minimum: 1, readOnly: true}
@@ -1934,6 +1985,15 @@ components:
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL; null when not given.}
         description: {type: string, maxLength: 2000}
         status: {$ref: "#/components/schemas/PartStatus"}
+    IncludedPart:
+      type: object
+      description: Only with `include=part`. The part the item belongs to, whatever its status.
+      required: [id, name, status]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        name: {type: string}
+        status: {$ref: "#/components/schemas/PartStatus"}
     ManufacturerPartList:
       type: object
       required: [items, nextCursor]
@@ -1941,7 +2001,7 @@ components:
       properties:
         items:
           type: array
-          items: {$ref: "#/components/schemas/ManufacturerPart"}
+          items: {$ref: "#/components/schemas/ManufacturerPartListItem"}
         nextCursor:
           type: [string, "null"]
           description: Cursor of the next page; null on the last page.
@@ -1972,9 +2032,18 @@ components:
         url: {type: [string, "null"], maxLength: 2000, description: "Absolute http or https URL; null clears it."}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
     SupplierPart:
+      allOf: [{$ref: "#/components/schemas/SupplierPartFields"}]
+      unevaluatedProperties: false
+    SupplierPartListItem:
+      allOf:
+        - {$ref: "#/components/schemas/SupplierPartFields"}
+        - type: object
+          properties:
+            part: {$ref: "#/components/schemas/IncludedPart"}
+      unevaluatedProperties: false
+    SupplierPartFields:
       type: object
       required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, partId, companyId, manufacturerPartId, sku, url, packQuantity, packUnit, status, description]
-      additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/Id"}
         version: {type: integer, minimum: 1, readOnly: true}
@@ -2004,7 +2073,7 @@ components:
       properties:
         items:
           type: array
-          items: {$ref: "#/components/schemas/SupplierPart"}
+          items: {$ref: "#/components/schemas/SupplierPartListItem"}
         nextCursor:
           type: [string, "null"]
           description: Cursor of the next page; null on the last page.

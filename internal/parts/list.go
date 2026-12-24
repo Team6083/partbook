@@ -13,6 +13,7 @@ import (
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/domain"
+	"github.com/team6083/partbook/internal/sourcing"
 	"github.com/team6083/partbook/internal/store"
 )
 
@@ -30,7 +31,7 @@ const (
 // trackingMode, variantOf), the param and missingParameters filters on the
 // effective parameters, the sort and the keyset page. MongoDB sorts and pages
 // by name and updatedAt (see listSorted); a param sort happens in memory (see
-// listByParam).
+// listByParam). include=manufacturerParts adds those of the parts of the page.
 func (s *Service) List(ctx context.Context, vals url.Values) (*Page, error) {
 	raw, err := ParseListQuery(vals)
 	if err != nil {
@@ -40,8 +41,8 @@ func (s *Service) List(ctx context.Context, vals url.Values) (*Page, error) {
 }
 
 // Variants implements GET /parts/{id}/variants: the parts whose variantOfId is
-// id, ordered by name then id, status filter (default active) and paging as
-// in List.
+// id, ordered by name then id, status filter (default active), include and
+// paging as in List.
 func (s *Service) Variants(ctx context.Context, id string, vals url.Values) (*Page, error) {
 	oid, ok := catalog.ParseID(id)
 	if !ok {
@@ -80,9 +81,22 @@ func (s *Service) run(ctx context.Context, raw *RawQuery) (*Page, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &Page{Items: make([]PartRead, len(page)), NextCursor: next}
+	var mps map[bson.ObjectID][]sourcing.ManufacturerPartSummary
+	if raw.IncludeManufacturerParts {
+		ids := make([]bson.ObjectID, len(page))
+		for i, c := range page {
+			ids[i] = c.Part.ID
+		}
+		if mps, err = sourcing.ActiveManufacturerParts(ctx, s.st, ids); err != nil {
+			return nil, err
+		}
+	}
+	out := &Page{Items: make([]PartListItem, len(page)), NextCursor: next}
 	for i, c := range page {
-		out.Items[i] = PartRead{PartView: c.Part.View(), EffectiveParameters: c.Eff, MissingParameters: c.Missing}
+		out.Items[i] = PartListItem{
+			PartRead:          PartRead{PartView: c.Part.View(), EffectiveParameters: c.Eff, MissingParameters: c.Missing},
+			ManufacturerParts: mps[c.Part.ID],
+		}
 	}
 	return out, nil
 }

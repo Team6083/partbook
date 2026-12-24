@@ -162,6 +162,9 @@ authoritative description of every endpoint, field and error. In short:
 - Companies, `/manufacturer-parts`, `/supplier-parts` (each with `deactivate`
   and `activate`; supplier and manufacturer parts of a part are also under
   `/parts/{id}/...`)
+- Lists can carry related data, so clients need no request per row:
+  `include=part` on `/manufacturer-parts` and `/supplier-parts`,
+  `include=manufacturerParts` on `/parts` and `/parts/{id}/variants`
 - `GET /audit-events`
 - `POST /imports`
 - [External sources](docs/external-sources.md): `/external-sources/{name}`,

@@ -30,6 +30,9 @@ const (
 	paramPrefix   = "param."
 )
 
+// includeManufacturerParts is the include value of the part lists.
+const includeManufacturerParts = "manufacturerParts"
+
 // RawQuery is the syntactically valid form of the GET /parts query string.
 // Template ids in the param filters and the sort are not yet checked against
 // the database; Resolve does that.
@@ -53,6 +56,10 @@ type RawQuery struct {
 
 	Cursor string
 	Limit  int
+
+	// IncludeManufacturerParts is include=manufacturerParts; it does not
+	// affect which parts are listed.
+	IncludeManufacturerParts bool
 }
 
 // RawParam holds the values of param.{id}, param.{id}.min and param.{id}.max.
@@ -185,6 +192,7 @@ func ParseListQuery(v url.Values) (*RawQuery, error) {
 			fieldErr(&f, "sort", domain.FieldInvalid, "must be name, -updatedAt or param.{templateId}")
 		}
 	}
+	q.IncludeManufacturerParts = domain.Include(&f, v.Get("include"), includeManufacturerParts)
 	q.Cursor = v.Get("cursor")
 	if err := f.Err(); err != nil {
 		return nil, err
@@ -198,11 +206,12 @@ func ParseListQuery(v url.Values) (*RawQuery, error) {
 }
 
 // ParseVariantsQuery parses the query string of GET /parts/{id}/variants:
-// status (default active), cursor and limit; the order is by name.
+// status (default active), include, cursor and limit; the order is by name.
 func ParseVariantsQuery(v url.Values, of bson.ObjectID) (*RawQuery, error) {
 	var f domain.FieldErrors
 	q := &RawQuery{IncludeSubcategories: true, Sort: SortName, VariantOf: &of, Cursor: v.Get("cursor")}
 	q.Status = parseStatus(&f, v)
+	q.IncludeManufacturerParts = domain.Include(&f, v.Get("include"), includeManufacturerParts)
 	if err := f.Err(); err != nil {
 		return nil, err
 	}

@@ -17,6 +17,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/team6083/partbook/internal/apierr"
+	"github.com/team6083/partbook/internal/sourcing"
 	"github.com/team6083/partbook/internal/store"
 )
 
@@ -169,8 +170,15 @@ type PartRead struct {
 
 // Page is one page of a part list.
 type Page struct {
-	Items      []PartRead `json:"items"`
-	NextCursor *string    `json:"nextCursor"`
+	Items      []PartListItem `json:"items"`
+	NextCursor *string        `json:"nextCursor"`
+}
+
+// PartListItem is an item of a part list.
+type PartListItem struct {
+	PartRead
+	// ManufacturerParts is nil, and left out, without include=manufacturerParts.
+	ManufacturerParts []sourcing.ManufacturerPartSummary `json:"manufacturerParts,omitzero"`
 }
 
 // isNotFound reports whether err is a 404 API error.
