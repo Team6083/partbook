@@ -32,6 +32,8 @@ const (
 // effective parameters, the sort and the keyset page. MongoDB sorts and pages
 // by name and updatedAt (see listSorted); a param sort happens in memory (see
 // listByParam). include=manufacturerParts adds those of the parts of the page.
+// groupVariants=true leaves variants without rows of their own (see
+// groupVariants) and adds variantCounts to the template parts.
 func (s *Service) List(ctx context.Context, vals url.Values) (*Page, error) {
 	raw, err := ParseListQuery(vals)
 	if err != nil {
@@ -71,6 +73,11 @@ func (s *Service) run(ctx context.Context, raw *RawQuery) (*Page, error) {
 	if err != nil {
 		return nil, err
 	}
+	if q.GroupVariants {
+		if filter, err = s.groupVariants(ctx, q, filter); err != nil {
+			return nil, err
+		}
+	}
 	var page []Candidate
 	var next *string
 	if q.Sorter.kind == sortParam {
@@ -91,11 +98,18 @@ func (s *Service) run(ctx context.Context, raw *RawQuery) (*Page, error) {
 			return nil, err
 		}
 	}
+	var counts map[bson.ObjectID]*VariantCounts
+	if q.GroupVariants {
+		if counts, err = s.variantCounts(ctx, q, page); err != nil {
+			return nil, err
+		}
+	}
 	out := &Page{Items: make([]PartListItem, len(page)), NextCursor: next}
 	for i, c := range page {
 		out.Items[i] = PartListItem{
 			PartRead:          PartRead{PartView: c.Part.View(), EffectiveParameters: c.Eff, MissingParameters: c.Missing},
 			ManufacturerParts: mps[c.Part.ID],
+			VariantCounts:     counts[c.Part.ID],
 		}
 	}
 	return out, nil
@@ -149,7 +163,7 @@ func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Ca
 			return nil, nil, err
 		}
 		for _, c := range cands {
-			if q.match(c) {
+			if q.matchRow(c) {
 				found = append(found, c.Part)
 			}
 		}
@@ -185,7 +199,7 @@ func nextParts(ctx context.Context, cur *mongo.Cursor, n int) ([]*Part, error) {
 // Query.Select) and then loads the parts of the page.
 func (s *Service) listByParam(ctx context.Context, q *Query, filter bson.D) ([]Candidate, *string, error) {
 	ps, err := s.findParts(ctx, filter, options.Find().
-		SetProjection(bson.D{{Key: "categoryId", Value: 1}, {Key: "variantOfId", Value: 1}, {Key: "parameters", Value: 1}}).
+		SetProjection(matchFields()).
 		SetLimit(int64(s.paramSortCap)+1))
 	if err != nil {
 		return nil, nil, err
@@ -224,6 +238,12 @@ func (s *Service) listByParam(ctx context.Context, q *Query, filter bson.D) ([]C
 	}
 	page, err := s.candidates(ctx, ordered)
 	return page, next, err
+}
+
+// matchFields projects what candidates and matching need of a part: the fields
+// Effective reads.
+func matchFields() bson.D {
+	return bson.D{{Key: "categoryId", Value: 1}, {Key: "isTemplate", Value: 1}, {Key: "variantOfId", Value: 1}, {Key: "parameters", Value: 1}}
 }
 
 func (s *Service) findParts(ctx context.Context, filter bson.D, opts *options.FindOptionsBuilder) ([]*Part, error) {

@@ -158,7 +158,8 @@ authoritative description of every endpoint, field and error. In short:
   `/parameter-templates`
 - Parts: `/parts` (search and filter), `/parts/{id}`, parameter values
   (`/parts/{id}/parameters/{templateId}`), `/parts/{id}/variants`,
-  `deactivate` and `activate`
+  `deactivate` and `activate`. `GET /parts?groupVariants=true` lists variants
+  under their template part instead of in rows of their own
 - Companies, `/manufacturer-parts`, `/supplier-parts` (each with `deactivate`
   and `activate`; supplier and manufacturer parts of a part are also under
   `/parts/{id}/...`)

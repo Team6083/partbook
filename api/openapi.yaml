@@ -432,6 +432,8 @@ paths:
         - A number filter value is at most 96 characters (number, optional single space, unit); longer, empty or malformed values are 400 `invalid_request`. A number needs the longest valid number prefix followed by a known unit, so `1e3 mm` is 400 `unknown_unit`.
         - A part with no effective value for a template never matches a filter on it. An empty filter value is 400 `invalid_request`.
 
+        **Grouping variants.** With `groupVariants=true` variants have no rows of their own: a row is a part that is no variant, or a template part standing for itself and its variants. Every filter still applies to each part; a row is listed when the part itself matches or, for a template part, when at least one of its variants does, so a template part can be listed although it does not match itself (for example an inactive one with an active variant, or with `isTemplate=false`). The sort and the cursor use the row's own values (with `sort=param.{templateId}` a row without an effective value of its own comes last), pages are filled after grouping, and the limit of a parameter sort counts the rows' parts. Template parts carry `variantCounts`, and `include` applies to the row's part only. The matching variants of a row are listed by `variantOf={id}` with the same filters and without `groupVariants`.
+
         **Sort.** `sort=name` (default) orders by name case-insensitively (the MongoDB collation `en` at strength 2: accents count, case does not), then id. `sort=-updatedAt` is newest first, then id. `sort=param.{templateId}` orders by the effective value (numbers by exact value converted to the base unit, others by string); parts without a value come last; ties are ordered by id. Paging is keyset based on the last item's sort key and id, so a cursor is only valid with the same `sort`. A parameter sort takes at most 20000 candidate parts (those the plain filters keep); above that it is 400 `invalid_request` with a field error on `sort`, code `out_of_range`: narrow the search, for example with `categoryId`.
       parameters:
         - name: q
@@ -457,6 +459,10 @@ paths:
           in: query
           description: Only variants of this template part.
           schema: {$ref: "#/components/schemas/Id"}
+        - name: groupVariants
+          in: query
+          description: "`true` lists variants under their template part (see above). Default false. Combined with `variantOf` it is 400 `invalid_request` with a field error on `groupVariants`."
+          schema: {type: boolean, default: false}
         - name: isVirtual
           in: query
           schema: {type: boolean}
@@ -1788,6 +1794,14 @@ components:
               type: array
               description: Only with `include=manufacturerParts`. The part's active manufacturer parts, ordered by mpn (case-insensitive) then id.
               items: {$ref: "#/components/schemas/PartListManufacturerPart"}
+            variantCounts:
+              type: object
+              description: Only with `groupVariants=true`, and then on every template part.
+              additionalProperties: false
+              required: [total, matching]
+              properties:
+                total: {type: integer, minimum: 0, description: The variants of the template part that the `status` filter keeps.}
+                matching: {type: integer, minimum: 0, description: The variants that satisfy all filters.}
       unevaluatedProperties: false
     PartFields:
       type: object

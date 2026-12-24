@@ -147,3 +147,42 @@ func TestListParamSortCap(t *testing.T) {
 		t.Errorf("name sort: %v", got)
 	}
 }
+
+// In a grouped list the variants are read in batches, and the param sort cap
+// counts the rows only.
+func TestListGroupVariantsLimits(t *testing.T) {
+	svc, category, template := seed(t, []string{"1", ""})
+	ctx := context.Background()
+	page, err := svc.List(ctx, url.Values{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	of, err := bson.ObjectIDFromHex(page.Items[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := parts.StoreOf(svc)
+	if _, err := st.DB.Collection(store.Parts).UpdateByID(ctx, of,
+		bson.D{{Key: "$set", Value: bson.D{{Key: "isTemplate", Value: true}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		p := &parts.Part{Name: fmt.Sprintf("v%d", i), CategoryID: category, Status: parts.StatusActive, VariantOfID: &of,
+			Parameters: []parts.Parameter{{TemplateID: template, Value: "2"}}}
+		p.ID = bson.NewObjectID()
+		if _, err := st.DB.Collection(store.Parts).InsertOne(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, sortBy := range []string{"name", "param." + template.Hex()} {
+		parts.SetListLimits(svc, 2, 2)
+		page, err := svc.List(ctx, url.Values{"groupVariants": {"true"}, "sort": {sortBy}, "param." + template.Hex(): {"2"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) != 1 || page.Items[0].Name != "p01" ||
+			*page.Items[0].VariantCounts != (parts.VariantCounts{Total: 5, Matching: 5}) {
+			t.Errorf("%s: %+v", sortBy, page.Items)
+		}
+	}
+}
