@@ -2,6 +2,7 @@ package external
 
 import (
 	"cmp"
+	"context"
 	"slices"
 
 	"github.com/team6083/partbook/internal/store"
@@ -21,8 +22,10 @@ import (
 // valid source name.
 func Check(source string, state State) []Item {
 	r := newRun(nil, store.Actor{}, source)
-	r.build(state)
-	r.checkState()
+	// Neither fails when the context cannot be done.
+	ctx := context.Background()
+	_ = r.build(ctx, state)
+	_ = r.checkState(ctx)
 	items := r.report(1, true).Items
 	slices.SortStableFunc(items, func(a, b Item) int {
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(kindRank[a.Kind], kindRank[b.Kind]), cmp.Compare(a.Key, b.Key))

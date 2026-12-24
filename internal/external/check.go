@@ -8,9 +8,10 @@ import (
 	"context"
 	"slices"
 	"strconv"
-	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/catalog"
@@ -22,12 +23,34 @@ import (
 
 var itoa = strconv.Itoa
 
-// fold approximates the case-insensitive collation of the unique indexes; a
-// pair the two disagree on still fails the write with 409 duplicate.
-func fold(s string) string { return strings.ToLower(strings.ToUpper(s)) }
+// indexCollation is store.CICollation, "en" at strength 2, for x/text.
+var indexCollation = language.MustParse("en-u-ks-level2")
+
+// folder makes comparison keys that are equal for the strings the unique
+// indexes take as equal: case, full and half width, composed and decomposed
+// characters, superscripts, kinds of spaces and zero-width characters do not
+// count; accents do. A Collator is not safe for concurrent use.
+//
+// x/text has the tables of an older Unicode version than MongoDB. They
+// disagree on some newer characters and on digits of other scripts than
+// Latin ("5" and Arabic-Indic five), which MongoDB takes as equal: such a
+// pair still fails the write with 409 duplicate. The other way round, x/text
+// reorders combining marks that are not in canonical order, and MongoDB does
+// not: the check refuses such a pair, although the index would take it.
+type folder struct {
+	collator *collate.Collator
+	buf      collate.Buffer
+}
+
+func newFolder() *folder { return &folder{collator: collate.New(indexCollation)} }
+
+func (f *folder) fold(s string) string {
+	f.buf.Reset()
+	return string(f.collator.KeyFromString(&f.buf, s))
+}
 
 // uniqueKey is a value of a unique index: the owner (parent, company) and the
-// case-folded string.
+// comparison key of the string (folder.fold).
 type uniqueKey struct {
 	owner bson.ObjectID
 	value string
@@ -41,71 +64,137 @@ func parentOf(c *catalog.Category) bson.ObjectID {
 }
 
 // claims records the holders of unique values and reports a second claim.
-type claims map[uniqueKey]bool
+type claims struct {
+	folder *folder
+	held   map[uniqueKey]bool
+}
+
+func (r *run) newClaims() claims { return claims{r.folder, map[uniqueKey]bool{}} }
 
 func (c claims) taken(owner bson.ObjectID, value string) bool {
-	k := uniqueKey{owner, fold(value)}
-	if value == "" || !c[k] {
-		c[k] = true
+	if value == "" {
+		return false
+	}
+	k := uniqueKey{owner, c.folder.fold(value)}
+	if !c.held[k] {
+		c.held[k] = true
 		return false
 	}
 	return true
 }
 
-// checkState validates what needs the other records of the state: the category
-// tree and uniqueness among them.
-func (r *run) checkState() {
-	names := claims{}
+// categoryDepths returns, for each category, the number of categories from the
+// root down to it, itself included: 0 for one on or below a parent cycle. It
+// also returns those on a cycle. Every category is walked once.
+func (r *run) categoryDepths(ctx context.Context) (depth map[*categoryObj]int, onCycle map[*categoryObj]bool, err error) {
+	depth, onCycle = map[*categoryObj]int{}, map[*categoryObj]bool{}
+	pos := map[*categoryObj]int{} // in path
+	var path []*categoryObj
 	for _, c := range r.categories {
-		var anc []bson.ObjectID
-		seen := map[*categoryObj]bool{c: true}
-		for p := c.parent; p != nil; p = p.parent {
-			if seen[p] {
-				if p == c {
-					c.fail(catalog.ErrParentCycle(), "parent")
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		path = path[:0]
+		p := c
+		for ; p != nil; p = p.parent {
+			if _, done := depth[p]; done {
+				break
+			}
+			if i, ok := pos[p]; ok {
+				for _, q := range path[i:] {
+					onCycle[q] = true
 				}
 				break
 			}
-			seen[p] = true
-			anc = append(anc, p.id)
+			pos[p] = len(path)
+			path = append(path, p)
 		}
-		slices.Reverse(anc)
-		c.doc.AncestorIDs = append([]bson.ObjectID{}, anc...)
+		cyclic := p != nil && depth[p] == 0
+		d := depth[p] // 0 above a root
+		for _, q := range slices.Backward(path) {
+			if !cyclic {
+				d++
+			}
+			depth[q] = d
+		}
+		clear(pos)
+	}
+	return depth, onCycle, nil
+}
+
+// checkState validates what needs the other records of the state: the category
+// tree and uniqueness among them. It stops with ctx.Err when ctx is done.
+func (r *run) checkState(ctx context.Context) error {
+	depth, onCycle, err := r.categoryDepths(ctx)
+	if err != nil {
+		return err
+	}
+	names := r.newClaims()
+	for _, c := range r.categories {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.doc.AncestorIDs = []bson.ObjectID{}
+		switch d := depth[c]; {
+		case onCycle[c]:
+			c.fail(catalog.ErrParentCycle(), "parent")
+		case d > MaxCategoryDepth:
+			c.invalid("parent", domain.FieldTooLong, "categories must be at most "+itoa(MaxCategoryDepth)+" deep")
+		default:
+			for p := c.parent; d > 0 && p != nil; p = p.parent {
+				c.doc.AncestorIDs = append(c.doc.AncestorIDs, p.id)
+			}
+			slices.Reverse(c.doc.AncestorIDs)
+		}
 		if names.taken(parentOf(c.doc), c.doc.Name) {
 			c.fail(store.DuplicateError(catalog.CategoryKind))
 		}
 	}
-	names = claims{}
+	names = r.newClaims()
 	for _, t := range r.templates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if names.taken(bson.ObjectID{}, t.doc.Name) {
 			t.fail(store.DuplicateError(catalog.TemplateKind))
 		}
 	}
 	owners := map[string]*companyObj{}
 	for _, c := range r.companies {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for i, key := range c.doc.NameKeys {
 			if key == "" {
 				continue
 			}
-			if o := owners[fold(key)]; o == nil {
-				owners[fold(key)] = c
+			folded := r.folder.fold(key)
+			if o := owners[folded]; o == nil {
+				owners[folded] = c
 			} else if o != c {
 				c.fail(sourcing.DuplicateCompanyName(nameField(i), key))
 				break
 			}
 		}
 	}
-	mpns, skus := claims{}, claims{}
+	mpns, skus := r.newClaims(), r.newClaims()
 	for _, m := range r.mps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if mpns.taken(m.doc.CompanyID, m.doc.MPN) {
 			m.fail(store.DuplicateError(sourcing.ManufacturerPartKind))
 		}
 	}
 	for _, s := range r.sps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if s.doc.SKU != nil && skus.taken(s.doc.CompanyID, *s.doc.SKU) {
 			s.fail(store.DuplicateError(sourcing.SupplierPartKind))
 		}
 	}
+	return nil
 }
 
 // nameField is the input field of a company's i-th nameKey.
@@ -427,7 +516,7 @@ func (r *run) checkCategoryNames(ctx context.Context) error {
 	var names []string
 	for _, c := range r.categories {
 		if c.old == nil || parentOf(c.old) != parentOf(c.doc) || c.old.Name != c.doc.Name {
-			claimed[uniqueKey{parentOf(c.doc), fold(c.doc.Name)}] = c
+			claimed[uniqueKey{parentOf(c.doc), r.folder.fold(c.doc.Name)}] = c
 			names = append(names, c.doc.Name)
 		}
 	}
@@ -439,7 +528,7 @@ func (r *run) checkCategoryNames(ctx context.Context) error {
 		if r.desired[d.ID] || r.removed[d.ID] {
 			continue
 		}
-		if c := claimed[uniqueKey{parentOf(&d), fold(d.Name)}]; c != nil {
+		if c := claimed[uniqueKey{parentOf(&d), r.folder.fold(d.Name)}]; c != nil {
 			c.fail(store.DuplicateError(catalog.CategoryKind))
 		}
 	}
@@ -451,7 +540,7 @@ func (r *run) checkTemplateNames(ctx context.Context) error {
 	var names []string
 	for _, t := range r.templates {
 		if t.old == nil || t.old.Name != t.doc.Name {
-			claimed[fold(t.doc.Name)] = t
+			claimed[r.folder.fold(t.doc.Name)] = t
 			names = append(names, t.doc.Name)
 		}
 	}
@@ -460,7 +549,7 @@ func (r *run) checkTemplateNames(ctx context.Context) error {
 		return err
 	}
 	for _, d := range found {
-		if c := claimed[fold(d.Name)]; c != nil && !r.desired[d.ID] && !r.removed[d.ID] {
+		if c := claimed[r.folder.fold(d.Name)]; c != nil && !r.desired[d.ID] && !r.removed[d.ID] {
 			c.fail(store.DuplicateError(catalog.TemplateKind))
 		}
 	}
@@ -480,7 +569,7 @@ func (r *run) checkCompanyNames(ctx context.Context) error {
 			continue
 		}
 		for i, k := range c.doc.NameKeys {
-			claimed[fold(k)] = claim{c, i, k}
+			claimed[r.folder.fold(k)] = claim{c, i, k}
 			keys = append(keys, k)
 		}
 	}
@@ -494,7 +583,7 @@ func (r *run) checkCompanyNames(ctx context.Context) error {
 			continue
 		}
 		for _, k := range d.NameKeys {
-			if cl, ok := claimed[fold(k)]; ok && !done[cl.c] {
+			if cl, ok := claimed[r.folder.fold(k)]; ok && !done[cl.c] {
 				done[cl.c] = true
 				cl.c.fail(sourcing.DuplicateCompanyName(nameField(cl.i), cl.key))
 			}
@@ -516,7 +605,7 @@ func (r *run) checkMPNs(ctx context.Context) error {
 			m.old.CompanyID == m.doc.CompanyID && m.old.MPN == m.doc.MPN {
 			continue
 		}
-		claimed[uniqueKey{m.doc.CompanyID, fold(m.doc.MPN)}] = m
+		claimed[uniqueKey{m.doc.CompanyID, r.folder.fold(m.doc.MPN)}] = m
 		mpns = append(mpns, m.doc.MPN)
 		companies = append(companies, m.doc.CompanyID)
 	}
@@ -528,7 +617,7 @@ func (r *run) checkMPNs(ctx context.Context) error {
 		return err
 	}
 	for _, d := range found {
-		if m := claimed[uniqueKey{d.CompanyID, fold(d.MPN)}]; m != nil && !r.desired[d.ID] && !r.removed[d.ID] {
+		if m := claimed[uniqueKey{d.CompanyID, r.folder.fold(d.MPN)}]; m != nil && !r.desired[d.ID] && !r.removed[d.ID] {
 			m.fail(store.DuplicateError(sourcing.ManufacturerPartKind))
 		}
 	}
@@ -545,7 +634,7 @@ func (r *run) checkSKUs(ctx context.Context) error {
 			s.old.Status == store.StatusActive && s.old.CompanyID == s.doc.CompanyID && equalPtr(s.old.SKU, s.doc.SKU) {
 			continue
 		}
-		claimed[uniqueKey{s.doc.CompanyID, fold(*s.doc.SKU)}] = s
+		claimed[uniqueKey{s.doc.CompanyID, r.folder.fold(*s.doc.SKU)}] = s
 		skus = append(skus, *s.doc.SKU)
 		companies = append(companies, s.doc.CompanyID)
 	}
@@ -560,7 +649,7 @@ func (r *run) checkSKUs(ctx context.Context) error {
 		if d.SKU == nil || r.desired[d.ID] || r.removed[d.ID] {
 			continue
 		}
-		if s := claimed[uniqueKey{d.CompanyID, fold(*d.SKU)}]; s != nil {
+		if s := claimed[uniqueKey{d.CompanyID, r.folder.fold(*d.SKU)}]; s != nil {
 			s.fail(store.DuplicateError(sourcing.SupplierPartKind))
 		}
 	}

@@ -234,6 +234,11 @@ func TestAdoptRefused(t *testing.T) {
 			t.ManufacturerParts, p.ManufacturerParts = p.ManufacturerParts, nil
 			p.SupplierParts[0].ManufacturerPart = nil
 		}, "r-10k-yageo", apierr.CodeInvalidRequest, "adopt.id", 1},
+		"supplier part of another part": {func(s *external.State) {
+			p, t := part(s, "r-10k"), part(s, "r-template")
+			t.SupplierParts, p.SupplierParts = p.SupplierParts, nil
+			t.SupplierParts[0].ManufacturerPart, t.SupplierParts[0].PackUnit = nil, nil
+		}, "r-10k-dk", apierr.CodeInvalidRequest, "adopt.id", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e.t = t

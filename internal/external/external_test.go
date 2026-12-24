@@ -632,16 +632,20 @@ func TestBindingsAreOneWrite(t *testing.T) {
 	}
 }
 
-// A collision that only the collation of the index sees fails the request.
+// A pair that the checks do not see as equal, though the unique index does
+// (see folder): the database still refuses it, without naming a record.
 func TestDuplicateKeyFailsTheRequest(t *testing.T) {
 	e := newEnv(t)
 	s := external.State{ParameterTemplates: []external.ParameterTemplate{
-		{Key: "a", Path: "a", Name: "\u00e9", Type: "text"}, {Key: "b", Path: "b", Name: "e\u0301", Type: "text"},
+		{Key: "a", Path: "a", Name: "5", Type: "text"}, {Key: "b", Path: "b", Name: "\u0665", Type: "text"},
 	}}
 	before := e.dump()
-	_, err := e.ext.Apply(e.ctx, actor, "repo", 1, noLimit, s)
-	if err == nil || apierr.From(err).Code != apierr.CodeDuplicate {
-		t.Errorf("error %v", err)
+	_, previewErr := e.ext.Preview(e.ctx, actor, "repo", noLimit, s)
+	_, applyErr := e.ext.Apply(e.ctx, actor, "repo", 1, noLimit, s)
+	for _, err := range []error{previewErr, applyErr} {
+		if err == nil || apierr.From(err).Code != apierr.CodeDuplicate {
+			t.Errorf("error %v", err)
+		}
 	}
 	e.same(before)
 }

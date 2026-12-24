@@ -152,6 +152,11 @@ this) should fail when
 `summary.errors` is not 0 (see `items[].errors`), or when `removals` is larger
 than `maxRemovals`. A created record has no `changes` in the report.
 
+In rare cases preview and apply answer 409 `duplicate` instead, without naming a
+record: two names (or MPNs, SKUs) are equal for the database although the checks
+did not see it, or a concurrent writer took one. Such pairs can involve digits
+of other scripts than Latin, or characters newer than Unicode 6.2.
+
 ## Apply
 
 ```
@@ -195,6 +200,11 @@ for good.
 - A state has at most `EXTERNAL_SOURCE_MAX_RECORDS` records (default 60000):
   categories, templates, companies, parts, manufacturer parts and supplier
   parts together.
+- Within one record: categories are at most 50 deep (a root is 1), a category
+  and a part have at most 500 `parameters`, a template at most 1000 `choices`,
+  a company at most 20 `aliases`. More is a `too_long` error of that record on
+  `parent`, `parameters`, `choices` or `aliases`; the entries beyond the limit
+  are not checked.
 - MongoDB ends a transaction after 60 seconds by default. A state that cannot
   be written in that time is 504 `upstream_timeout`; nothing is written. On a
   slow database this can happen below the record limit. A state cannot be sent
