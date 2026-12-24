@@ -13,9 +13,13 @@ import (
 // import service and encode its report.
 type importHandlers struct{ svc *imports.Service }
 
+// maxImportBytes is the body cap of POST /imports, above the default because
+// one request carries a whole batch.
+const maxImportBytes = 10 << 20
+
 func (h *importHandlers) routes() []Route {
 	return []Route{
-		{Method: http.MethodPost, Path: "/imports", Access: auth.Maintainer, Handler: h.run},
+		{Method: http.MethodPost, Path: "/imports", Access: auth.Maintainer, MaxBody: maxImportBytes, Handler: h.run},
 	}
 }
 

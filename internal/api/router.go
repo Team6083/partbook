@@ -21,9 +21,11 @@ const Prefix = "/api/v1"
 type Route struct {
 	Method string // GET, POST, ...
 	Path   string // relative to Prefix, using {name} wildcards, e.g. "/parts/{id}"
-	// Access is the minimum role. All routes also require a valid token and
-	// ALLOWED_ROLES (see auth.Authenticator.Protect).
-	Access  auth.Level
+	// Access is the minimum role. All routes require a valid token, and all
+	// but auth.Authenticated ones ALLOWED_ROLES (see auth.Authenticator.Protect).
+	Access auth.Level
+	// MaxBody is the request body cap in bytes; 0 means httpx.MaxBodyBytes.
+	MaxBody int64
 	Handler http.HandlerFunc
 }
 
@@ -32,29 +34,38 @@ type Route struct {
 func (r Route) Pattern() string { return r.Method + " " + Prefix + r.Path }
 
 // Mount registers routes on a new ServeMux. protect applies authentication
-// and the role requirement to a handler. Besides the routes themselves it
+// and the role requirement to a handler; the body cap of the route is applied
+// outside it, so a declared length over the cap is refused at once (nothing is
+// read before authentication either way). Besides the routes themselves it
 // installs, per path, a 405 method_not_allowed fallback (with Allow), and a
 // catch-all 404 not_found; both answer in the standard error format.
 func Mount(routes []Route, protect func(auth.Level, http.Handler) http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	methods := map[string][]string{} // path -> methods
 	for _, rt := range routes {
-		h := protect(rt.Access, rt.Handler)
+		limit := rt.MaxBody
+		if limit == 0 {
+			limit = httpx.MaxBodyBytes
+		}
+		h := httpx.MaxBody(limit)(protect(rt.Access, rt.Handler))
 		mux.Handle(rt.Pattern(), labelRoute(h))
 		methods[rt.Path] = append(methods[rt.Path], rt.Method)
 	}
 	for path, ms := range methods {
 		allow := allowHeader(ms)
-		mux.Handle(Prefix+path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle(Prefix+path, capped(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", allow)
 			apierr.Write(w, r, apierr.MethodNotAllowed())
 		}))
 	}
-	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/", capped(func(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, apierr.NotFound("no such route"))
 	}))
 	return mux
 }
+
+// capped applies the default body cap to a fallback handler.
+func capped(h http.HandlerFunc) http.Handler { return httpx.MaxBody(httpx.MaxBodyBytes)(h) }
 
 func labelRoute(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

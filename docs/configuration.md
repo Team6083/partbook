@@ -49,14 +49,15 @@ only uses `MONGO_URI`, but a missing `OIDC_ISSUER` still stops it).
 | `OIDC_ISSUER` | yes | none | absolute `http(s)` URL without query or fragment | Issuer URL. Must equal the token `iss` and the `issuer` in `<OIDC_ISSUER>/.well-known/openid-configuration` exactly. Contacted lazily on the first request, not at startup. |
 | `OIDC_AUDIENCE` | yes | none | non-empty string | The token `aud` must contain this value (`partbook-api`). |
 | `OIDC_CLOCK_SKEW` | no | `60s` | duration, 0 or greater | Leeway for the token `exp` and `nbf`. |
-| `ALLOWED_ROLES` | no | unset (no restriction) | role list | Who may use the service at all. Callers who match nothing get 403 `missing_role`. Maintainers and admins always pass. |
+| `ALLOWED_ROLES` | no | unset (no restriction) | role list | Who may use the service at all. Callers who match nothing get 403 `missing_role`, except from `GET /me`, which answers them with `allowed: false`. Maintainers and admins always pass. |
 | `MAINTAINER_ROLES` | yes | none | role list, at least one entry | May create, change and deactivate/activate data, run imports and read the audit log. Admins are always maintainers. |
 | `ADMIN_ROLES` | yes | none | role list, at least one entry | Everything a maintainer can, plus deletes. |
 | `MONGO_URI` | yes | none | MongoDB connection string that names the database in its path | Connection to MongoDB; the database is the URI path (`mongodb://host:27017/partbook`). MongoDB must be a replica set (transactions). **Secret: the password is masked.** |
-| `CORS_ALLOWED_ORIGINS` | no | unset (CORS off) | list of exact origins `scheme://host[:port]`; no path, query, fragment, userinfo or trailing slash | Origins allowed to call the API from a browser. Matching is exact; credentials are never allowed; preflight results are cached for 600 seconds. When it is set, `If-Match` and `If-None-Match` are allowed as request headers, and `X-App-Version`, `X-App-Commit`, `X-Request-ID` and `ETag` are exposed to the browser. |
+| `CORS_ALLOWED_ORIGINS` | no | unset (CORS off) | list of exact origins `scheme://host[:port]`; no path, query, fragment, userinfo or trailing slash | Origins allowed to call the API from a browser. Matching is exact; credentials are never allowed; preflight results are cached for 600 seconds. When it is set, `If-Match` and `If-None-Match` are allowed as request headers, and `X-App-Version`, `X-App-Commit`, `X-Request-ID`, `ETag` and `Location` are exposed to the browser. |
 | `IMPORT_MAX_ITEMS` | no | `1000` | integer greater than 0 | Maximum number of items, all kinds together, in one batch import. More is 413 `payload_too_large`. |
 
-Hard-coded values (not configurable): request body limit 10 MB,
+Hard-coded values (not configurable): request body limit 1 MiB (10 MiB for
+`POST /imports`),
 `ReadHeaderTimeout` 10 s, `IdleTimeout` 120 s, 5 s shutdown grace period.
 
 ## Secrets and masking

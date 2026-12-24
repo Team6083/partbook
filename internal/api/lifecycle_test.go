@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -36,11 +37,11 @@ func (e *env) delOK(prefix string, o obj) {
 	}
 }
 
-// delInUse expects 409 in_use and returns its details.
-func (e *env) delInUse(prefix string, o obj) obj {
+// delBlocked expects 409 blocked_by_dependency and returns its details.
+func (e *env) delBlocked(prefix string, o obj) obj {
 	e.t.Helper()
 	code, out := e.del(path(prefix, o), o["version"])
-	return errBody(e.t, code, 409, "in_use", out)
+	return errBody(e.t, code, 409, "blocked_by_dependency", out)
 }
 
 func (e *env) get(prefix string, o obj) obj {
@@ -57,8 +58,8 @@ func (e *env) gone(prefix string, o obj) {
 
 // deleteEvent returns the single delete event of an object and checks that
 // it holds the whole pre-delete view (taken from before, a GET of the
-// object) with after null everywhere. computed lists response fields that
-// are not part of the stored view.
+// object) with to null everywhere. computed lists response fields that are
+// not part of the stored view.
 func (e *env) deleteEvent(objType string, before obj, computed ...string) store.AuditEvent {
 	e.t.Helper()
 	var del []store.AuditEvent
@@ -74,28 +75,24 @@ func (e *env) deleteEvent(objType string, before obj, computed ...string) store.
 	if ev.Actor != (store.Actor{ID: "sub-carol", Name: "Carol"}) || ev.ImportID != nil {
 		e.t.Errorf("event actor/import: %+v", ev)
 	}
-	skip := map[string]bool{"id": true, "version": true, "createdAt": true, "updatedAt": true, "createdBy": true, "updatedBy": true}
-	for _, c := range computed {
-		skip[c] = true
-	}
+	view := map[string]any{}
 	for k, v := range before {
-		if skip[k] {
-			continue
-		}
-		c, ok := ev.Changes[k]
-		if !ok {
-			e.t.Errorf("%s event lacks field %q", objType, k)
-			continue
-		}
-		if !reflect.DeepEqual(c.Before, v) || c.After != nil {
-			e.t.Errorf("%s field %q: before %#v after %#v, want before %#v after nil", objType, k, c.Before, c.After, v)
+		if !slices.Contains(computed, k) {
+			view[k] = v
 		}
 	}
-	for k, c := range ev.Changes {
-		_, inView := before[k]
-		bindings := k == "parameters" && objType == store.TypeCategory // not part of the category view
-		if c.After != nil || (!inView && !bindings) {
-			e.t.Errorf("%s event has unexpected change %q: %+v", objType, k, c)
+	got := byField(ev.Changes)
+	for _, want := range store.DiffSnapshots(view, nil) {
+		if !reflect.DeepEqual(got[want.Field], want) {
+			e.t.Errorf("%s field %q: %#v, want %#v", objType, want.Field, got[want.Field], want)
+		}
+		delete(got, want.Field)
+	}
+	for field, c := range got {
+		// A category's bindings are not part of its view.
+		bindings := strings.HasPrefix(field, "parameters[") && objType == store.TypeCategory
+		if c.To != nil || !bindings {
+			e.t.Errorf("%s event has unexpected change %q: %+v", objType, field, c)
 		}
 	}
 	return ev
@@ -155,7 +152,7 @@ func TestPartDeactivateActivate(t *testing.T) {
 	if len(evs) != 3 || evs[1].Action != "deactivate" || evs[2].Action != "activate" {
 		t.Fatalf("events: %+v", evs)
 	}
-	want := map[string]store.Change{"status": {Before: "active", After: "inactive"}}
+	want := store.Changes{{Field: "status", From: "active", To: "inactive"}}
 	if !reflect.DeepEqual(evs[1].Changes, want) {
 		t.Errorf("deactivate changes: %v", evs[1].Changes)
 	}
@@ -229,8 +226,8 @@ func TestDeleteSupplierPartAndManufacturerPart(t *testing.T) {
 	// An inactive supplier part still blocks deleting its manufacturer part.
 	e.ok(200, "POST", path("/supplier-parts", sp)+"/deactivate", obj{"version": 1})
 	sp = e.get("/supplier-parts", sp)
-	d := e.delInUse("/manufacturer-parts", mp)
-	if d["supplierPartCount"] != float64(1) {
+	d := e.delBlocked("/manufacturer-parts", mp)
+	if blockerCounts(t, d)["supplier_part"] != 1 {
 		t.Errorf("details: %v", d)
 	}
 
@@ -243,7 +240,7 @@ func TestDeleteSupplierPartAndManufacturerPart(t *testing.T) {
 	e.delOK("/manufacturer-parts", mp)
 	e.gone("/manufacturer-parts", mp)
 	ev := e.deleteEvent("manufacturer_part", mp)
-	if ev.Changes["mpn"].Before != "M-1" || ev.Changes["status"].Before != "active" {
+	if byField(ev.Changes)["mpn"].From != "M-1" || byField(ev.Changes)["status"].From != "active" {
 		t.Errorf("mp event: %v", ev.Changes)
 	}
 	e.delOK("/supplier-parts", sp2)
@@ -257,16 +254,16 @@ func TestDeleteCompany(t *testing.T) {
 	empty := e.ok(201, "POST", "/companies", obj{"name": "Empty", "isSupplier": true, "website": "https://example.com"})
 
 	mp := e.mpart(part, co, "M-1", nil)
-	d := e.delInUse("/companies", co)
-	if d["manufacturerPartCount"] != float64(1) || d["supplierPartCount"] != float64(0) {
+	d := e.delBlocked("/companies", co)
+	if !reflect.DeepEqual(blockerCounts(t, d), map[string]int{"manufacturer_part": 1}) {
 		t.Errorf("details: %v", d)
 	}
 	// Inactive manufacturer and supplier parts block as well.
 	e.ok(200, "POST", path("/manufacturer-parts", mp)+"/deactivate", obj{"version": 1})
 	sp := e.spart(part, co, obj{"sku": "S-1"})
 	e.ok(200, "POST", path("/supplier-parts", sp)+"/deactivate", obj{"version": 1})
-	d = e.delInUse("/companies", co)
-	if d["manufacturerPartCount"] != float64(1) || d["supplierPartCount"] != float64(1) {
+	d = e.delBlocked("/companies", co)
+	if !reflect.DeepEqual(blockerCounts(t, d), map[string]int{"manufacturer_part": 1, "supplier_part": 1}) {
 		t.Errorf("details: %v", d)
 	}
 	e.get("/companies", co)
@@ -281,7 +278,7 @@ func TestDeleteCompany(t *testing.T) {
 	empty = e.get("/companies", empty)
 	e.delOK("/companies", empty)
 	ev := e.deleteEvent("company", empty)
-	if ev.Changes["website"].Before != "https://example.com" || ev.Changes["isSupplier"].Before != true {
+	if byField(ev.Changes)["website"].From != "https://example.com" || byField(ev.Changes)["isSupplier"].From != true {
 		t.Errorf("event: %v", ev.Changes)
 	}
 }
@@ -323,9 +320,9 @@ func TestDeletePartCascade(t *testing.T) {
 	}
 
 	ev := e.deleteEvent("part", part, "effectiveParameters", "missingParameters")
-	params := ev.Changes["parameters"]
-	if !reflect.DeepEqual(params.Before, []any{obj{"templateId": tpl["id"], "value": "hello", "unit": nil}}) || params.After != nil {
-		t.Errorf("part parameters change: %+v", params)
+	params := byField(ev.Changes)
+	if params["parameters[0].templateId"].From != tpl["id"] || params["parameters[0].value"].From != "hello" {
+		t.Errorf("part parameters change: %+v", ev.Changes)
 	}
 	e.deleteEvent("manufacturer_part", mp1)
 	e.deleteEvent("manufacturer_part", mp2)
@@ -338,15 +335,15 @@ func TestDeletePartCascade(t *testing.T) {
 	e.delOK("/parameter-templates", e.get("/parameter-templates", tpl))
 }
 
-func TestDeletePartWithVariantsInUse(t *testing.T) {
+func TestDeletePartWithVariantsBlocked(t *testing.T) {
 	e := newEnv(t)
 	cat := e.category("c", nil)
 	tmpl := e.newPart("tmpl", cat, obj{"isTemplate": true})
 	v := e.newPart("v1", cat, obj{"variantOfId": tmpl["id"]})
 	// An inactive variant still blocks.
 	e.ok(200, "POST", partPath(v)+"/deactivate", obj{"version": 1})
-	d := e.delInUse("/parts", tmpl)
-	if d["variantCount"] != float64(1) {
+	d := e.delBlocked("/parts", tmpl)
+	if blockerCounts(t, d)["part"] != 1 {
 		t.Errorf("details: %v", d)
 	}
 	e.get("/parts", tmpl)
@@ -364,14 +361,14 @@ func TestDeleteCategory(t *testing.T) {
 	e.ok(200, "PUT", path("/categories", root)+"/parameters", obj{"version": 1, "parameters": []obj{binding(tpl, true), binding(tpl2, false)}})
 	root = e.get("/categories", root)
 
-	d := e.delInUse("/categories", root)
-	if d["subcategoryCount"] != float64(1) || d["partCount"] != float64(0) {
+	d := e.delBlocked("/categories", root)
+	if !reflect.DeepEqual(blockerCounts(t, d), map[string]int{"category": 1}) {
 		t.Errorf("details: %v", d)
 	}
 	p := e.newPart("p", child, nil)
 	e.ok(200, "POST", partPath(p)+"/deactivate", obj{"version": 1}) // inactive parts block too
-	d = e.delInUse("/categories", child)
-	if d["subcategoryCount"] != float64(0) || d["partCount"] != float64(1) {
+	d = e.delBlocked("/categories", child)
+	if !reflect.DeepEqual(blockerCounts(t, d), map[string]int{"part": 1}) {
 		t.Errorf("details: %v", d)
 	}
 	if n := e.count(store.CategoryParameters); n != 2 {
@@ -399,8 +396,12 @@ func TestDeleteCategory(t *testing.T) {
 	sort.Slice(want, func(i, j int) bool {
 		return want[i].(obj)["templateId"].(string) < want[j].(obj)["templateId"].(string)
 	})
-	if c := rootEv.Changes["parameters"]; !reflect.DeepEqual(c.Before, want) || c.After != nil {
-		t.Errorf("parameters change: %+v, want before %v", c, want)
+	got := byField(rootEv.Changes)
+	for i, w := range want {
+		field := fmt.Sprintf("parameters[%d].", i)
+		if got[field+"templateId"].From != w.(obj)["templateId"] || got[field+"required"].From != w.(obj)["required"] {
+			t.Errorf("parameters change: %+v, want from %v", rootEv.Changes, want)
+		}
 	}
 	// The templates survive their bindings.
 	e.get("/parameter-templates", tpl)
@@ -414,8 +415,8 @@ func TestDeleteParameterTemplate(t *testing.T) {
 	free := e.template(obj{"name": "Free", "type": "choice", "choices": []string{"a", "b"}})
 
 	e.ok(200, "PUT", path("/categories", cat)+"/parameters", obj{"version": 1, "parameters": []obj{binding(bound, false)}})
-	d := e.delInUse("/parameter-templates", bound)
-	if d["categoryCount"] != float64(1) || d["partCount"] != float64(0) {
+	d := e.delBlocked("/parameter-templates", bound)
+	if !reflect.DeepEqual(blockerCounts(t, d), map[string]int{"category": 1}) {
 		t.Errorf("details: %v", d)
 	}
 	e.ok(200, "PUT", path("/categories", cat)+"/parameters", obj{"version": 2, "parameters": []obj{}})
@@ -426,8 +427,8 @@ func TestDeleteParameterTemplate(t *testing.T) {
 	p := e.newPart("p", cat, nil)
 	e.ok(200, "PUT", paramPath(p, held), obj{"version": 1, "value": "5", "unit": "mm"})
 	e.ok(200, "POST", partPath(p)+"/deactivate", obj{"version": 2})
-	d = e.delInUse("/parameter-templates", held)
-	if d["categoryCount"] != float64(0) || d["partCount"] != float64(1) {
+	d = e.delBlocked("/parameter-templates", held)
+	if !reflect.DeepEqual(blockerCounts(t, d), map[string]int{"part": 1}) {
 		t.Errorf("details: %v", d)
 	}
 	e.get("/parameter-templates", held) // refused: still there
@@ -436,11 +437,11 @@ func TestDeleteParameterTemplate(t *testing.T) {
 	e.delOK("/parameter-templates", e.get("/parameter-templates", free))
 
 	ev := e.deleteEvent("parameter_template", held, "usage")
-	if ev.Changes["unit"].Before != "mm" || ev.Changes["type"].Before != "number" {
+	if byField(ev.Changes)["unit"].From != "mm" || byField(ev.Changes)["type"].From != "number" {
 		t.Errorf("event: %v", ev.Changes)
 	}
 	fe := e.deleteEvent("parameter_template", free, "usage")
-	if !reflect.DeepEqual(fe.Changes["choices"].Before, []any{"a", "b"}) {
+	if byField(fe.Changes)["choices[0]"].From != "a" || byField(fe.Changes)["choices[1]"].From != "b" {
 		t.Errorf("event: %v", fe.Changes)
 	}
 }
@@ -511,7 +512,7 @@ func TestAuditEventsFiltersAndShape(t *testing.T) {
 	ctx := store.WithImport(context.Background(), "imp-1")
 	oid, _ := bson.ObjectIDFromHex(cat["id"].(string))
 	if err := e.st.RecordAudit(ctx, store.Actor{ID: "sub-bob", Name: "Bob"}, store.ActionCreate, store.TypeCategory, oid,
-		map[string]store.Change{"name": {After: "imported"}}); err != nil {
+		[]store.Change{{Field: "name", To: "imported"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -523,7 +524,7 @@ func TestAuditEventsFiltersAndShape(t *testing.T) {
 	if first["action"] != "import" || first["importId"] != "imp-1" || first["objectType"] != "category" ||
 		first["objectId"] != cat["id"] || !rfc3339ms.MatchString(first["at"].(string)) ||
 		!reflect.DeepEqual(first["actor"], obj{"id": "sub-bob", "name": "Bob"}) ||
-		!reflect.DeepEqual(first["changes"], obj{"name": obj{"before": nil, "after": "imported"}}) {
+		!reflect.DeepEqual(first["changes"], []any{obj{"field": "name", "from": nil, "to": "imported"}}) {
 		t.Errorf("first event: %v", first)
 	}
 	for _, it := range all["items"].([]any)[1:] {
@@ -545,14 +546,14 @@ func TestAuditEventsFiltersAndShape(t *testing.T) {
 		t.Errorf("part events: %v", actions(got))
 	}
 	ev := got["items"].([]any)[1].(obj)
-	if !reflect.DeepEqual(ev["changes"], obj{"name": obj{"before": "p", "after": "p2"}}) {
+	if !reflect.DeepEqual(ev["changes"], []any{obj{"field": "name", "from": "p", "to": "p2"}}) {
 		t.Errorf("update changes: %v", ev["changes"])
 	}
-	// A create event has before null for every field.
+	// A create event has from null for every field.
 	create := got["items"].([]any)[2].(obj)
-	for f, c := range create["changes"].(obj) {
-		if m := c.(obj); m["before"] != nil {
-			t.Errorf("create field %s: %v", f, m)
+	for _, c := range create["changes"].([]any) {
+		if m := c.(obj); m["from"] != nil {
+			t.Errorf("create change: %v", m)
 		}
 	}
 	// objectType alone.
@@ -580,16 +581,20 @@ func TestAuditEventsFiltersAndShape(t *testing.T) {
 	if got := e.events("?objectType=company&actor=sub-bob"); len(got["items"].([]any)) != 1 || got["items"].([]any)[0].(obj)["objectId"] != co["id"] {
 		t.Errorf("combined: %v", got)
 	}
-	// Delete events show after null.
+	// Delete events show to null.
 	e.delOK("/parts", e.get("/parts", p))
 	del := e.events("?objectType=part&objectId=" + idOf(p))["items"].([]any)[0].(obj)
 	if del["action"] != "delete" || del["actor"].(obj)["id"] != "sub-carol" {
 		t.Fatalf("delete event: %v", del)
 	}
-	if c := del["changes"].(obj)["name"].(obj); c["before"] != "p2" || c["after"] != nil {
+	changes := map[string]obj{}
+	for _, c := range del["changes"].([]any) {
+		changes[c.(obj)["field"].(string)] = c.(obj)
+	}
+	if c := changes["name"]; c["from"] != "p2" || c["to"] != nil {
 		t.Errorf("delete name change: %v", c)
 	}
-	if c, ok := del["changes"].(obj)["status"].(obj); !ok || c["before"] != "inactive" || c["after"] != nil {
+	if c := changes["status"]; c == nil || c["from"] != "inactive" || c["to"] != nil {
 		t.Errorf("delete status change: %v", del["changes"])
 	}
 }
@@ -656,7 +661,7 @@ func TestAuditEventsSameTimestamp(t *testing.T) {
 		id := bson.NewObjectID()
 		ev := store.AuditEvent{
 			ID: id, Actor: store.Actor{ID: "x", Name: "X"}, Action: "update", ObjectType: "part",
-			ObjectID: id.Hex(), At: at, Changes: map[string]store.Change{"name": {Before: "a", After: "b"}},
+			ObjectID: id.Hex(), At: at, Changes: store.Changes{{Field: "name", From: "a", To: "b"}},
 		}
 		if _, err := e.st.DB.Collection(store.AuditEvents).InsertOne(context.Background(), ev); err != nil {
 			t.Fatal(err)

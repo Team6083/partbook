@@ -63,7 +63,7 @@ func (h *catalogHandlers) createCategory(w http.ResponseWriter, r *http.Request)
 		apierr.Write(w, r, err)
 		return
 	}
-	writeVersioned(w, http.StatusCreated, c.Version, c.View())
+	writeCreated(w, "/categories", c.ID.Hex(), c.Version, c.View())
 }
 
 func (h *catalogHandlers) getCategory(w http.ResponseWriter, r *http.Request) {
@@ -77,12 +77,12 @@ func (h *catalogHandlers) getCategory(w http.ResponseWriter, r *http.Request) {
 
 func (h *catalogHandlers) patchCategory(w http.ResponseWriter, r *http.Request) {
 	var in catalog.CategoryPatch
-	if err := httpx.DecodeJSON(r, &in); err != nil {
+	version, err := httpx.IfMatch(r)
+	if err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.IfMatch(r)
-	if err != nil {
+	if err := httpx.DecodeJSON(r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
@@ -105,12 +105,12 @@ func (h *catalogHandlers) getBindings(w http.ResponseWriter, r *http.Request) {
 
 func (h *catalogHandlers) putBindings(w http.ResponseWriter, r *http.Request) {
 	var in catalog.BindingsPut
-	if err := httpx.DecodeJSON(r, &in); err != nil {
+	version, err := httpx.IfMatch(r)
+	if err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.IfMatch(r)
-	if err != nil {
+	if err := httpx.DecodeJSON(r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
@@ -155,7 +155,7 @@ func (h *catalogHandlers) createTemplate(w http.ResponseWriter, r *http.Request)
 		apierr.Write(w, r, err)
 		return
 	}
-	writeVersioned(w, http.StatusCreated, t.Version, t.View())
+	writeCreated(w, "/parameter-templates", t.ID.Hex(), t.Version, t.View())
 }
 
 func (h *catalogHandlers) getTemplate(w http.ResponseWriter, r *http.Request) {
@@ -174,12 +174,12 @@ func (h *catalogHandlers) getTemplate(w http.ResponseWriter, r *http.Request) {
 
 func (h *catalogHandlers) patchTemplate(w http.ResponseWriter, r *http.Request) {
 	var in catalog.TemplatePatch
-	if err := httpx.DecodeJSON(r, &in); err != nil {
+	version, err := httpx.IfMatch(r)
+	if err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.IfMatch(r)
-	if err != nil {
+	if err := httpx.DecodeJSON(r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}

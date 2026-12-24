@@ -172,13 +172,13 @@ func TestAuditEvents(t *testing.T) {
 	if ev.Action != "create" || ev.ObjectType != "category" || ev.Actor != (store.Actor{ID: "sub-bob", Name: "Bob"}) || ev.ImportID != nil || ev.At.IsZero() {
 		t.Errorf("create event %+v", ev)
 	}
-	wantCreate := map[string]store.Change{
-		"name":        {After: "child"},
-		"description": {After: "d"},
-		"parentId":    {After: root["id"]},
-		"ancestorIds": {After: []any{root["id"]}},
+	wantCreate := []store.Change{
+		{Field: "ancestorIds[0]", To: root["id"]},
+		{Field: "description", To: "d"},
+		{Field: "name", To: "child"},
+		{Field: "parentId", To: root["id"]},
 	}
-	if !reflect.DeepEqual(ev.Changes, wantCreate) {
+	if !reflect.DeepEqual(ev.Changes, store.Changes(wantCreate)) {
 		t.Errorf("create changes:\n got %v\nwant %v", ev.Changes, wantCreate)
 	}
 
@@ -191,28 +191,27 @@ func TestAuditEvents(t *testing.T) {
 	if len(evs) != 4 {
 		t.Fatalf("%d events, want 4", len(evs))
 	}
-	if evs[1].Action != "update" || !reflect.DeepEqual(evs[1].Changes, map[string]store.Change{"name": {Before: "child", After: "renamed"}}) {
+	if evs[1].Action != "update" || !reflect.DeepEqual(evs[1].Changes, store.Changes{{Field: "name", From: "child", To: "renamed"}}) {
 		t.Errorf("rename event %+v", evs[1])
 	}
 	tid := tpl["id"]
 	if evs[2].Action != "update" || evs[2].ObjectType != "category" ||
-		!reflect.DeepEqual(evs[2].Changes, map[string]store.Change{"parameters": {
-			Before: []any{}, After: []any{obj{"templateId": tid, "required": true}}}}) {
+		!reflect.DeepEqual(evs[2].Changes, store.Changes{
+			{Field: "parameters[0].required", To: true}, {Field: "parameters[0].templateId", To: tid}}) {
 		t.Errorf("bind event %+v", evs[2])
 	}
-	if !reflect.DeepEqual(evs[3].Changes, map[string]store.Change{"parameters": {
-		Before: []any{obj{"templateId": tid, "required": true}}, After: []any{obj{"templateId": tid, "required": false}}}}) {
+	if !reflect.DeepEqual(evs[3].Changes, store.Changes{{Field: "parameters[0].required", From: true, To: false}}) {
 		t.Errorf("flip event %+v", evs[3])
 	}
 
 	tevs := e.audit(bson.D{{Key: "objectId", Value: tid}})
-	if len(tevs) != 1 || tevs[0].ObjectType != "parameter_template" || tevs[0].Changes["unit"].After != "mm" || tevs[0].Changes["unit"].Before != nil {
+	if len(tevs) != 1 || tevs[0].ObjectType != "parameter_template" || byField(tevs[0].Changes)["unit"].To != "mm" || byField(tevs[0].Changes)["unit"].From != nil {
 		t.Errorf("template events %+v", tevs)
 	}
 	e.ok(200, "PATCH", "/parameter-templates/"+tid.(string), obj{"version": 1, "unit": "in", "description": "x"})
 	tevs = e.audit(bson.D{{Key: "objectId", Value: tid}})
-	if len(tevs) != 2 || !reflect.DeepEqual(tevs[1].Changes, map[string]store.Change{
-		"unit": {Before: "mm", After: "in"}, "description": {Before: "", After: "x"}}) {
+	if len(tevs) != 2 || !reflect.DeepEqual(tevs[1].Changes, store.Changes{
+		{Field: "description", From: "", To: "x"}, {Field: "unit", From: "mm", To: "in"}}) {
 		t.Errorf("template update events %+v", tevs)
 	}
 }

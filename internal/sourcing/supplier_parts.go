@@ -111,7 +111,7 @@ func checkPackQuantity(f *domain.FieldErrors, v string) {
 	case err != nil:
 		f.Add("packQuantity", domain.FieldInvalid, "must be a decimal, fraction or mixed number such as 12.5, 1/2 or 1 1/4")
 	case !units.IsPositive(r):
-		f.Add("packQuantity", domain.FieldInvalid, "must be greater than 0")
+		f.Add("packQuantity", domain.FieldOutOfRange, "must be greater than 0")
 	}
 }
 
@@ -309,7 +309,7 @@ func (s *Service) UpdateSupplierPart(ctx context.Context, actor store.Actor, id 
 		return nil, unitErr
 	}
 	return store.Update(ctx, s.st, supplierPartKind, actor, oid, version,
-		func(ctx context.Context, p *SupplierPart) (map[string]store.Change, error) {
+		func(ctx context.Context, p *SupplierPart) (store.Extra, error) {
 			old := *p
 			if in.SKU.Set {
 				p.SKU = nullable(in.SKU)
@@ -462,7 +462,7 @@ func (s *Service) ListSupplierParts(ctx context.Context, v url.Values) (*Supplie
 
 // DeleteSupplierPart deletes the supplier part id read at version (admin)
 // with store.Delete. Nothing references a supplier part, so there
-// are no in-use checks.
+// are no dependency checks.
 func (s *Service) DeleteSupplierPart(ctx context.Context, actor store.Actor, id string, version int) error {
 	oid, ok := ParseID(id)
 	if !ok {

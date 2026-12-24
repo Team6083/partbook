@@ -34,7 +34,7 @@ docker compose up --build
 ```
 
 This starts a single-node MongoDB replica set, runs `partbook migrate` once
-(creates the indexes), then starts the server:
+(creates the indexes and upgrades stored data), then starts the server:
 
 - API: <http://localhost:8080/api/v1>
 - Ops: <http://localhost:9090/readyz>
@@ -58,14 +58,18 @@ The image's entrypoint is `/partbook`; the default command is `serve`.
 | Command   | What it does |
 | --------- | ------------ |
 | `serve`   | Runs the API server and the ops server (default). |
-| `migrate` | Creates the MongoDB indexes, then exits. Idempotent. |
+| `migrate` | Creates the MongoDB indexes and converts stored data of earlier versions, then exits. Idempotent. |
 | `help`    | Prints usage. |
 
 `migrate` is a one-off job that uses the same image and the same configuration
 as `serve`. Run it once per release, before starting the new version (in
 Compose it is the `migrate` service; on an orchestrator, a one-shot job). The
 server never creates indexes, so a database that has not been migrated has no
-uniqueness guarantees.
+uniqueness guarantees. `migrate` also rewrites audit events written by earlier
+versions, whose `changes` was an object of `{before, after}` pairs, into the
+current list form. The server reads both, so nothing breaks before it has run,
+and running it again (for example after a rolling upgrade, during which the old
+version may still have written events) is safe.
 
 Any configuration error is printed to stderr, all at once, and the process
 exits with code 1. A server that cannot start (for example, the port is in
@@ -158,7 +162,10 @@ and exact numbers are decimal strings. Growing lists use `?cursor=&limit=` and
 return `{items, nextCursor}`. Errors always have the shape
 `{"error": {"code", "message", "details"}}`. Every response carries
 `X-App-Version`, `X-App-Commit`, `X-Request-ID` and `X-Content-Type-Options: nosniff`.
-Request bodies are limited to 10 MB.
+A create answers 201 with a `Location` header holding the path of the new
+object. Request bodies are limited to 1 MiB; only `POST /imports` accepts up to
+10 MiB. Unknown body fields are rejected, each listed in `details.fields` with
+the code `unknown_field` and its JSON path.
 
 ## Roles
 
@@ -166,7 +173,7 @@ Roles are read from the access token on every request; nothing is cached.
 
 | Role       | May |
 | ---------- | --- |
-| user       | Read everything (including inactive objects) and use `/me` and `/units`. |
+| user       | Read everything (including inactive objects) and use `/units`. |
 | maintainer | Everything a user can, plus create, change and deactivate/activate objects, run imports, and read the audit log. |
 | admin      | Everything a maintainer can, plus delete objects. |
 
@@ -183,6 +190,12 @@ match is enough):
 So admin implies maintainer, and maintainer implies user. The order of checks
 is 401 `unauthenticated`, then 403 `missing_role` (not in `ALLOWED_ROLES`),
 then 403 `forbidden` (the action needs maintainer or admin).
+
+`GET /me` needs only a valid token. It returns the caller's `sub`, `name`,
+`email` (null when the token has none), `roles` (partbook's roles in effect:
+`user`, `maintainer`, `admin`), `allowed` (whether they pass `ALLOWED_ROLES`),
+`isMaintainer` and `isAdmin`. A caller who is not allowed gets `allowed: false`
+and no roles there, and 403 `missing_role` everywhere else.
 
 ## Data rules worth knowing
 
@@ -202,10 +215,12 @@ then 403 `forbidden` (the action needs maintainer or admin).
   object returns it as a strong `ETag` (`"12"`), and so does every write that
   returns the object. PATCH, PUT, DELETE, deactivate and activate must send
   it as `If-Match`: absent is 428 `if_match_required`, a stale one is 412
-  `version_conflict` (`details.version` holds the current value), a header
-  that is not quoted entity-tags is 400. Weak tags never match and `*` is not
-  accepted. `version` in a body or list item is read-only and ignored on
-  input. Setting a part's parameter value uses the part's ETag; replacing a
+  `version_conflict` (`details.version` holds the current value). Exactly one
+  entity-tag is allowed: a list of several, or a header that is not a quoted
+  entity-tag, is 400. Weak tags never match and `*` is not accepted. The header
+  is checked before the body. A change that changes nothing answers 200 with
+  the same `ETag` and records no event. `version` in a body or list item is
+  read-only and ignored on input. Setting a part's parameter value uses the part's ETag; replacing a
   category's bindings uses the category's ETag (also returned by
   `GET /categories/{id}/parameters`). The batch import is the exception, see
   below.
@@ -214,8 +229,14 @@ then 403 `forbidden` (the action needs maintainer or admin).
   SKUs is case-insensitive.
 - **Deactivate, do not delete.** Parts, manufacturer parts and supplier parts
   are deactivated (they stay readable; lists show only active ones by
-  default). Deletes are admin-only and refused with 409 `in_use` while
-  something still refers to the object.
+  default). Deletes are admin-only.
+- **Blocked by dependencies.** A delete is refused with 409
+  `blocked_by_dependency` while something still refers to the object, and so is
+  a change that would break objects depending on it (removing a company's
+  manufacturer or supplier role while it has such parts, a parameter template
+  change that invalidates stored values, a part unit that no longer fits the
+  `packUnit` of its supplier parts). `details.blockers` lists per type
+  `{objectType, count, sample}`, the sample being up to five `{id, label}`.
 
 ## Batch import
 
@@ -249,19 +270,21 @@ hold at most `IMPORT_MAX_ITEMS` items (default 1000); more is 413
 Every write records an audit event in the same transaction as the change, so
 there is never a change without an event or the reverse. An event has `actor`
 (`{id, name}`, the token `sub` and display name), `action`, `objectType`,
-`objectId`, `at`, `changes`, and `importId`. `changes` maps each changed field
-to `{before, after}`.
+`objectId`, `at`, `changes`, and `importId`. `changes` is a list of
+`{field, from, to}`. `field` is a JSON path to a single value
+(`name`, `parameters[0].value`, `aliases[1]`): objects and arrays are expanded,
+so only the values that differ are listed.
 
-- `create`: every field, with `before` null.
-- `update`: only the fields that changed.
+- `create`: every field, with `from` null.
+- `update`: only what changed.
 - `deactivate` and `activate`: the `status` field.
-- `delete`: every field of the object as it was, with `after` null. Deleting a
+- `delete`: every field of the object as it was, with `to` null. Deleting a
   part also writes one `delete` event per manufacturer part and supplier part
   deleted with it.
 - Batch imports: the action is always `import` and all events of one batch share
-  an `importId`. **`changes.before` null means the object was created by the
-  import**; an object that already existed shows `before` values for the fields
-  the import changed.
+  an `importId`. An object created by the import has an event listing all its
+  fields with `from` null; an object that already existed lists only what the
+  import changed.
 
 Reading the audit log (`GET /audit-events`) needs the maintainer role. Filter by
 `objectType` (+ `objectId`), `actor` or `importId`; results are newest first.
@@ -281,7 +304,8 @@ Deliberate behaviours that may surprise you:
   `method_not_allowed` with an `Allow` header, in the standard error format;
   unknown paths answer 404 `not_found`.
 - **Strict JSON.** Unknown fields in a request body are rejected with 400
-  `invalid_request`. (In an import, an unknown field is an error of that item.)
+  `invalid_request` (field code `unknown_field`). (In an import, an unknown
+  field is an error of that item.)
 - **MongoDB must be a replica set.** Writes, the audit log and imports use
   transactions, which MongoDB only supports on a replica set (a single-node
   one is enough).

@@ -100,7 +100,7 @@ func TestConcurrentRoleRemovalAndSupplierPartCreate(t *testing.T) {
 			t.Fatalf("round %d: company lost isSupplier but has %d supplier parts", round, cnt)
 		}
 		if r.code == 409 {
-			if code, _ := r.body["error"].(obj)["code"].(string); code != "in_use" {
+			if code, _ := r.body["error"].(obj)["code"].(string); code != "blocked_by_dependency" {
 				t.Fatalf("round %d: role removal failed with %v", round, r.body)
 			}
 		}
@@ -114,7 +114,7 @@ func TestConcurrentRoleRemovalAndSupplierPartCreate(t *testing.T) {
 // reference to the same target at the same moment, many rounds. Each round
 // must end in one of two states and never in both: the delete wins (204) and
 // the write is refused because its target is gone (400 field error or 404),
-// or the write wins (writeOK) and the delete is refused with 409 in_use.
+// or the write wins (writeOK) and the delete is refused with 409 blocked_by_dependency.
 // Without store.LockReferenced in the referencing write both would commit on
 // their own snapshots and leave a dangling reference.
 func (e *env) raceDeleteVsReference(rounds int, setup func(round int) (deletePath string, write func() (int, obj)), writeOK int, check func(round int, deleted bool)) {
@@ -146,7 +146,7 @@ func (e *env) raceDeleteVsReference(rounds int, setup func(round int) (deletePat
 		case d.code == 204 && (w.code == 400 || w.code == 404):
 			check(round, true)
 		case d.code == 409 && w.code == writeOK:
-			if code, _ := d.body["error"].(obj)["code"].(string); code != "in_use" {
+			if code, _ := d.body["error"].(obj)["code"].(string); code != "blocked_by_dependency" {
 				e.t.Fatalf("round %d: delete refused with %v", round, d.body)
 			}
 			check(round, false)

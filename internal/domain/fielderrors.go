@@ -23,6 +23,10 @@ const (
 	FieldWhitespace = "surrounding_whitespace"
 	FieldNotFound   = "not_found"
 	FieldDuplicate  = "duplicate"
+	FieldTooShort   = "too_short"
+	FieldOutOfRange = "out_of_range"
+	// FieldUnknown is a body field that the endpoint does not have.
+	FieldUnknown = "unknown_field"
 )
 
 // Length limits. Every description uses the same limit (judgment call).

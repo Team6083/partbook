@@ -13,8 +13,12 @@ import (
 type Level int
 
 const (
-	// User: any authenticated caller who passes ALLOWED_ROLES.
-	User Level = iota
+	// Authenticated: any caller with a valid token, whether or not they pass
+	// ALLOWED_ROLES (for telling callers what they may do).
+	Authenticated Level = iota - 1
+	// User: any authenticated caller who passes ALLOWED_ROLES. It is the zero
+	// value.
+	User
 	// Maintainer: MAINTAINER_ROLES or ADMIN_ROLES.
 	Maintainer
 	// Admin: ADMIN_ROLES.
@@ -23,6 +27,8 @@ const (
 
 func (l Level) String() string {
 	switch l {
+	case Authenticated:
+		return "authenticated"
 	case Maintainer:
 		return "maintainer"
 	case Admin:
@@ -55,6 +61,9 @@ func New(v TokenVerifier, rc RoleConfig) *Authenticator {
 
 // Protect wraps h with the full chain for the given level.
 func (a *Authenticator) Protect(level Level, h http.Handler) http.Handler {
+	if level == Authenticated {
+		return a.Authenticate(h)
+	}
 	h = a.requireLevel(level, h)
 	h = a.RequireAllowed(h)
 	return a.Authenticate(h)
@@ -80,6 +89,7 @@ func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 		}
 		p.IsAdmin = a.roles.Admin.Matches(p.Roles)
 		p.IsMaintainer = p.IsAdmin || a.roles.Maintainer.Matches(p.Roles)
+		p.Allowed = len(a.roles.Allowed) == 0 || p.IsMaintainer || a.roles.Allowed.Matches(p.Roles)
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 	})
 }
@@ -94,7 +104,7 @@ func (a *Authenticator) RequireAllowed(next http.Handler) http.Handler {
 			unauthenticated(w, r, "authentication required")
 			return
 		}
-		if len(a.roles.Allowed) > 0 && !p.IsMaintainer && !a.roles.Allowed.Matches(p.Roles) {
+		if !p.Allowed {
 			apierr.Write(w, r, apierr.MissingRole())
 			return
 		}
@@ -115,7 +125,7 @@ func (a *Authenticator) RequireAdmin(next http.Handler) http.Handler {
 }
 
 func (a *Authenticator) requireLevel(level Level, next http.Handler) http.Handler {
-	if level == User {
+	if level <= User {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

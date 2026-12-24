@@ -121,7 +121,7 @@ func TestCompanyCreateGetPatchAndAudit(t *testing.T) {
 		t.Errorf("audit actions: %v", got)
 	}
 	evs := e.audit(bson.D{{Key: "objectType", Value: "company"}, {Key: "action", Value: "update"}})
-	if ch := evs[0].Changes; ch["name"].After != "Acme Inc" || ch["name"].Before != "Acme" || ch["isManufacturer"].After != true {
+	if ch := byField(evs[0].Changes); ch["name"].To != "Acme Inc" || ch["name"].From != "Acme" || ch["isManufacturer"].To != true {
 		t.Errorf("changes: %v", ch)
 	}
 }
@@ -253,7 +253,7 @@ func TestCompanyListFiltersAndPagination(t *testing.T) {
 	}
 }
 
-func TestCompanyRoleRemovalInUse(t *testing.T) {
+func TestCompanyRoleRemovalBlocked(t *testing.T) {
 	e := newEnv(t)
 	cat := e.category("c", nil)
 	part := e.newPart("p", cat, nil)
@@ -265,13 +265,13 @@ func TestCompanyRoleRemovalInUse(t *testing.T) {
 	e.ok(200, "PATCH", path("/companies", free), obj{"version": 2, "isSupplier": true, "isManufacturer": false})
 
 	mp := e.mpart(part, c, "MPN-1", nil)
-	d := e.expectErr("PATCH", path("/companies", c), obj{"version": 1, "isManufacturer": false}, 409, "in_use")
-	if d["affectedManufacturerParts"] != float64(1) || d["affectedSupplierParts"] != nil {
+	d := e.expectErr("PATCH", path("/companies", c), obj{"version": 1, "isManufacturer": false}, 409, "blocked_by_dependency")
+	if !reflect.DeepEqual(blockerCounts(t, d), map[string]int{"manufacturer_part": 1}) {
 		t.Errorf("details: %v", d)
 	}
 	// Inactive manufacturer parts still count.
 	e.ok(200, "POST", path("/manufacturer-parts", mp)+"/deactivate", obj{"version": 1})
-	e.expectErr("PATCH", path("/companies", c), obj{"version": 1, "isManufacturer": false}, 409, "in_use")
+	e.expectErr("PATCH", path("/companies", c), obj{"version": 1, "isManufacturer": false}, 409, "blocked_by_dependency")
 	// The other role is free.
 	c = e.ok(200, "PATCH", path("/companies", c), obj{"version": 1, "isSupplier": false})
 
@@ -279,8 +279,8 @@ func TestCompanyRoleRemovalInUse(t *testing.T) {
 	s2 := e.company("Shop", true, true)
 	sp := e.spart(part, s2, obj{"sku": "S-1"})
 	e.ok(200, "POST", path("/supplier-parts", sp)+"/deactivate", obj{"version": 1})
-	d = e.expectErr("PATCH", path("/companies", s2), obj{"version": 1, "isSupplier": false}, 409, "in_use")
-	if d["affectedSupplierParts"] != float64(1) {
+	d = e.expectErr("PATCH", path("/companies", s2), obj{"version": 1, "isSupplier": false}, 409, "blocked_by_dependency")
+	if blockerCounts(t, d)["supplier_part"] != 1 {
 		t.Errorf("details: %v", d)
 	}
 	// Keeping the role (or setting it to true) and other edits are fine.
@@ -527,8 +527,8 @@ func TestManufacturerPartDeactivateActivate(t *testing.T) {
 		t.Errorf("audit actions: %v", got)
 	}
 	evs := e.audit(bson.D{{Key: "objectType", Value: "manufacturer_part"}, {Key: "objectId", Value: old["id"]}, {Key: "action", Value: "deactivate"}})
-	ch := evs[0].Changes
-	if len(ch) != 1 || ch["status"].Before != "active" || ch["status"].After != "inactive" || evs[0].Actor.ID != "sub-bob" {
+	ch := byField(evs[0].Changes)
+	if len(ch) != 1 || ch["status"].From != "active" || ch["status"].To != "inactive" || evs[0].Actor.ID != "sub-bob" {
 		t.Errorf("deactivate event: %+v", evs[0])
 	}
 }
@@ -623,9 +623,9 @@ func TestSupplierPartValidation(t *testing.T) {
 		{"sku whitespace", base(obj{"sku": " A"}), "sku", "surrounding_whitespace"},
 		{"sku too long", base(obj{"sku": strings.Repeat("s", 101)}), "sku", "too_long"},
 		{"bad url", base(obj{"url": "shop.example"}), "url", "invalid"},
-		{"pack zero", base(obj{"packQuantity": "0"}), "packQuantity", "invalid"},
-		{"pack zero fraction", base(obj{"packQuantity": "0/5"}), "packQuantity", "invalid"},
-		{"pack negative", base(obj{"packQuantity": "-1"}), "packQuantity", "invalid"},
+		{"pack zero", base(obj{"packQuantity": "0"}), "packQuantity", "out_of_range"},
+		{"pack zero fraction", base(obj{"packQuantity": "0/5"}), "packQuantity", "out_of_range"},
+		{"pack negative", base(obj{"packQuantity": "-1"}), "packQuantity", "out_of_range"},
 		{"pack exponent", base(obj{"packQuantity": "1e3"}), "packQuantity", "invalid"},
 		{"pack leading dot", base(obj{"packQuantity": ".5"}), "packQuantity", "invalid"},
 		{"pack zero denominator", base(obj{"packQuantity": "1/0"}), "packQuantity", "invalid"},
@@ -713,7 +713,7 @@ func TestSupplierPartPatchRules(t *testing.T) {
 		{"url null leaves nothing", path("/supplier-parts", urlOnly), obj{"version": 1, "url": nil}, "url", "required"},
 		{"sku whitespace", pp, obj{"version": 1, "sku": "x "}, "sku", "surrounding_whitespace"},
 		{"pack null", pp, obj{"version": 1, "packQuantity": nil}, "packQuantity", "required"},
-		{"pack zero", pp, obj{"version": 1, "packQuantity": "0"}, "packQuantity", "invalid"},
+		{"pack zero", pp, obj{"version": 1, "packQuantity": "0"}, "packQuantity", "out_of_range"},
 	} {
 		d := e.expectErr("PATCH", tc.path, tc.body, 400, "invalid_request")
 		if got := fieldCodes(d)[tc.field]; got != tc.code {
@@ -836,7 +836,7 @@ func TestSupplierPartDeactivateActivate(t *testing.T) {
 		t.Errorf("audit actions: %v", got)
 	}
 	evs := e.audit(bson.D{{Key: "objectType", Value: "supplier_part"}, {Key: "objectId", Value: old["id"]}, {Key: "action", Value: "activate"}})
-	if ch := evs[0].Changes; len(ch) != 1 || ch["status"].Before != "inactive" || ch["status"].After != "active" {
+	if ch := byField(evs[0].Changes); len(ch) != 1 || ch["status"].From != "inactive" || ch["status"].To != "active" {
 		t.Errorf("activate event: %+v", evs[0])
 	}
 }
@@ -850,14 +850,14 @@ func TestSupplierPartBlocksIncompatiblePartUnitChange(t *testing.T) {
 	shop := e.company("Shop", false, true)
 	sp := e.spart(part, shop, obj{"sku": "C-1", "packUnit": "m"})
 
-	d := e.expectErr("PATCH", partPath(part), obj{"version": 1, "unit": "kg"}, 409, "in_use")
-	if d["affectedSupplierParts"] != float64(1) {
+	d := e.expectErr("PATCH", partPath(part), obj{"version": 1, "unit": "kg"}, 409, "blocked_by_dependency")
+	if blockerCounts(t, d)["supplier_part"] != 1 {
 		t.Errorf("details: %v", d)
 	}
-	e.expectErr("PATCH", partPath(part), obj{"version": 1, "unit": nil}, 409, "in_use")
+	e.expectErr("PATCH", partPath(part), obj{"version": 1, "unit": nil}, 409, "blocked_by_dependency")
 	// An inactive supplier part still counts.
 	e.ok(200, "POST", path("/supplier-parts", sp)+"/deactivate", obj{"version": 1})
-	e.expectErr("PATCH", partPath(part), obj{"version": 1, "unit": "kg"}, 409, "in_use")
+	e.expectErr("PATCH", partPath(part), obj{"version": 1, "unit": "kg"}, 409, "blocked_by_dependency")
 	// A compatible unit is fine; the pack unit stays valid.
 	p := e.ok(200, "PATCH", partPath(part), obj{"version": 1, "unit": "cm"})
 	if p["unit"] != "cm" {
@@ -925,8 +925,8 @@ func TestSourcingAuditEventsCarryActorAndObject(t *testing.T) {
 			t.Errorf("%s events: %+v", objType, evs)
 			return
 		}
-		ch := evs[0].Changes
-		if ch["status"].After != nil && ch["status"].After != "active" {
+		ch := byField(evs[0].Changes)
+		if ch["status"].To != nil && ch["status"].To != "active" {
 			t.Errorf("%s status change: %v", objType, ch["status"])
 		}
 		if _, ok := ch["version"]; ok {
@@ -937,7 +937,7 @@ func TestSourcingAuditEventsCarryActorAndObject(t *testing.T) {
 	check("manufacturer_part", mp)
 	check("supplier_part", sp)
 	evs := e.audit(bson.D{{Key: "objectType", Value: "supplier_part"}})
-	if ch := evs[0].Changes; ch["sku"].After != "S-1" || ch["sku"].Before != nil || ch["packQuantity"].After != "1" || ch["partId"].After != part["id"] {
+	if ch := byField(evs[0].Changes); ch["sku"].To != "S-1" || ch["sku"].From != nil || ch["packQuantity"].To != "1" || ch["partId"].To != part["id"] {
 		t.Errorf("create changes: %v", ch)
 	}
 }

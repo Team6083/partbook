@@ -311,10 +311,9 @@ func validatePatch(in PartPatch) (patchInput, error) {
 // final state whenever categoryId, variantOfId or isTemplate changes: a
 // variant keeps its template's category; a template that still has variants
 // cannot set isTemplate to false or change category. Changing unit is refused
-// with 409 in_use (details.affectedSupplierParts) when it would make the
-// packUnit of an existing supplier part incompatible. Newly
-// referenced categories and template parts are locked
-// (store.LockReferenced).
+// with 409 blocked_by_dependency (the blockers are the supplier parts) when it
+// would make the packUnit of an existing supplier part incompatible. Newly
+// referenced categories and template parts are locked (store.LockReferenced).
 func (s *Service) Update(ctx context.Context, actor store.Actor, id string, version int, in PartPatch) (*PartRead, error) {
 	oid, ok := catalog.ParseID(id)
 	if !ok {
@@ -325,7 +324,7 @@ func (s *Service) Update(ctx context.Context, actor store.Actor, id string, vers
 		return nil, err
 	}
 	updated, err := store.Update(ctx, s.st, partKind, actor, oid, version,
-		func(ctx context.Context, p *Part) (map[string]store.Change, error) {
+		func(ctx context.Context, p *Part) (store.Extra, error) {
 			return nil, s.applyPatch(ctx, p, in, pi)
 		})
 	if err != nil {
@@ -429,41 +428,39 @@ func (s *Service) applyPatch(ctx context.Context, p *Part, in PartPatch, pi patc
 	return nil
 }
 
-// checkPackUnits checks that the part's new unit must stay
-// compatible with the packUnit of its supplier parts (a part without unit
-// allows none). It reads the stored shape supplierParts{partId, packUnit}.
+// checkPackUnits checks that the part's new unit stays compatible with the
+// packUnit of its supplier parts (a part without unit allows none). It reads
+// the stored shape supplierParts{partId, packUnit}.
 func (s *Service) checkPackUnits(ctx context.Context, id bson.ObjectID, unit *string) error {
 	cur, err := s.st.DB.Collection(store.SupplierParts).Find(ctx,
 		bson.D{{Key: "partId", Value: id}, {Key: "packUnit", Value: bson.D{{Key: "$ne", Value: nil}}}},
-		options.Find().SetProjection(bson.D{{Key: "packUnit", Value: 1}}))
+		options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).
+			SetProjection(bson.D{{Key: "packUnit", Value: 1}, {Key: "sku", Value: 1}, {Key: "url", Value: 1}}))
 	if err != nil {
 		return err
 	}
 	var sps []struct {
-		PackUnit *string `bson:"packUnit"`
+		store.BlockerDoc `bson:",inline"`
+		PackUnit         *string `bson:"packUnit"`
 	}
 	if err := cur.All(ctx, &sps); err != nil {
 		return err
 	}
-	affected := 0
+	affected := store.NewBlocker(store.TypeSupplierPart)
 	for _, sp := range sps {
 		if sp.PackUnit != nil && (unit == nil || !units.Compatible(*unit, *sp.PackUnit)) {
-			affected++
+			affected.Add(sp.BlockerDoc)
 		}
 	}
-	if affected > 0 {
-		return apierr.InUse("the new unit is not compatible with the pack unit of existing supplier parts").
-			WithDetails("affectedSupplierParts", affected)
-	}
-	return nil
+	return affected.Err("the new unit is not compatible with the pack unit of existing supplier parts")
 }
 
 // SetParameter sets the part's own value for a template (PUT
 // /parts/{id}/parameters/{templateId}), read at version, and returns the read
 // model. The template must exist (400 field error templateId); the value is
 // checked with domain.CheckValue and the canonical unit stored. The audit
-// event is an update with changes.parameters {before, after} (arrays sorted
-// by templateId); setting the same value again writes nothing.
+// event is an update with the changes of parameters (a list sorted by
+// templateId); setting the same value again writes nothing.
 func (s *Service) SetParameter(ctx context.Context, actor store.Actor, id, templateID string, version int, in ParameterPut) (*PartRead, error) {
 	oid, ok := catalog.ParseID(id)
 	if !ok {
@@ -478,7 +475,7 @@ func (s *Service) SetParameter(ctx context.Context, actor store.Actor, id, templ
 		return nil, err
 	}
 	updated, err := store.Update(ctx, s.st, partKind, actor, oid, version,
-		func(ctx context.Context, p *Part) (map[string]store.Change, error) {
+		func(ctx context.Context, p *Part) (store.Extra, error) {
 			t, found, err := loadRef[*catalog.ParameterTemplate](ctx, s, templateKind, tid)
 			if err != nil {
 				return nil, err
@@ -515,7 +512,7 @@ func (s *Service) DeleteParameter(ctx context.Context, actor store.Actor, id, te
 		return nil, apierr.NotFound("parameter value not found")
 	}
 	updated, err := store.Update(ctx, s.st, partKind, actor, oid, version,
-		func(ctx context.Context, p *Part) (map[string]store.Change, error) {
+		func(ctx context.Context, p *Part) (store.Extra, error) {
 			i := slices.IndexFunc(p.Parameters, func(q Parameter) bool { return q.TemplateID == tid })
 			if i < 0 {
 				return nil, apierr.NotFound("the part has no own value for this parameter template")

@@ -182,8 +182,9 @@ func TestToItemErrors(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v", got)
 	}
-	got = toItemErrors(apierr.InUse("used").WithDetails("partCount", 2), nil)
-	if len(got) != 1 || got[0].Code != "in_use" || got[0].Details["partCount"] != 2 {
+	blockers := []apierr.Blocker{{ObjectType: "part", Count: 2, Sample: []apierr.BlockerSample{}}}
+	got = toItemErrors(apierr.BlockedByDependency("used", blockers), nil)
+	if len(got) != 1 || got[0].Code != "blocked_by_dependency" || !reflect.DeepEqual(got[0].Details["blockers"], blockers) {
 		t.Errorf("got %+v", got)
 	}
 }

@@ -164,7 +164,7 @@ func (s *Service) UpdateManufacturerPart(ctx context.Context, actor store.Actor,
 		return nil, err
 	}
 	return store.Update(ctx, s.st, manufacturerPartKind, actor, oid, version,
-		func(ctx context.Context, m *ManufacturerPart) (map[string]store.Change, error) {
+		func(ctx context.Context, m *ManufacturerPart) (store.Extra, error) {
 			if in.MPN.HasValue() {
 				m.MPN = in.MPN.Value
 			}
@@ -276,23 +276,16 @@ func nullable(o optional.Optional[string]) *string {
 
 // DeleteManufacturerPart deletes the manufacturer part id read at version
 // (admin) with store.Delete. A manufacturer part that any supplier
-// part (active or inactive) points at is 409 in_use with
-// details.supplierPartCount.
+// part (active or inactive) points at is 409 blocked_by_dependency.
 func (s *Service) DeleteManufacturerPart(ctx context.Context, actor store.Actor, id string, version int) error {
 	oid, ok := ParseID(id)
 	if !ok {
 		return apierr.NotFound("manufacturer part not found")
 	}
 	return store.Delete(ctx, s.st, manufacturerPartKind, actor, oid, version, store.DeleteHooks[*ManufacturerPart]{
-		InUse: func(ctx context.Context, m *ManufacturerPart) error {
-			n, err := s.st.DB.Collection(store.SupplierParts).CountDocuments(ctx, bson.D{{Key: "manufacturerPartId", Value: m.ID}})
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return nil
-			}
-			return apierr.InUse("supplier parts still point at the manufacturer part").WithDetails("supplierPartCount", n)
+		Blocked: func(ctx context.Context, m *ManufacturerPart) error {
+			return s.st.CheckDependencies(ctx, "supplier parts still point at the manufacturer part",
+				store.Dependency{ObjectType: store.TypeSupplierPart, Filter: bson.D{{Key: "manufacturerPartId", Value: m.ID}}})
 		},
 	})
 }

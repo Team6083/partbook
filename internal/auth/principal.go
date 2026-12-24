@@ -12,6 +12,8 @@ import (
 type Principal struct {
 	Sub  string
 	Name string // token "name", else "preferred_username", else sub
+	// Email is the token "email", empty when it has none. Never log it.
+	Email string
 	// Roles are the roles carried by the token (realm + client roles).
 	Roles roles.Held
 
@@ -19,6 +21,9 @@ type Principal struct {
 	IsMaintainer bool
 	// IsAdmin is true for ADMIN_ROLES holders.
 	IsAdmin bool
+	// Allowed is true for callers who pass ALLOWED_ROLES: everyone when it is
+	// unset, and always maintainers and admins.
+	Allowed bool
 }
 
 type ctxKey struct{}

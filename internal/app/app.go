@@ -19,7 +19,7 @@ const usage = `usage: partbook [command]
 
 commands:
   serve     run the API server (default)
-  migrate   create the MongoDB indexes (idempotent), then exit
+  migrate   create the MongoDB indexes and upgrade stored data (idempotent), then exit
   help      show this help
 
 Configuration is read from environment variables; see docs/configuration.md.

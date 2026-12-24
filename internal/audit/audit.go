@@ -32,17 +32,17 @@ type Service struct{ st *store.Store }
 // New returns a Service on st.
 func New(st *store.Store) *Service { return &Service{st: st} }
 
-// EventView is the API representation of an audit event. Changes holds the
-// changed fields as {before, after}; values are free-form JSON.
+// EventView is the API representation of an audit event. Changes lists the
+// changed fields as {field, from, to}; values are free-form JSON.
 type EventView struct {
-	ID         string                  `json:"id"`
-	Actor      store.Actor             `json:"actor"`
-	Action     string                  `json:"action"`
-	ObjectType string                  `json:"objectType"`
-	ObjectID   string                  `json:"objectId"`
-	At         string                  `json:"at"`
-	Changes    map[string]store.Change `json:"changes"`
-	ImportID   *string                 `json:"importId"`
+	ID         string         `json:"id"`
+	Actor      store.Actor    `json:"actor"`
+	Action     string         `json:"action"`
+	ObjectType string         `json:"objectType"`
+	ObjectID   string         `json:"objectId"`
+	At         string         `json:"at"`
+	Changes    []store.Change `json:"changes"`
+	ImportID   *string        `json:"importId"`
 }
 
 // Page is one page of audit events, newest first.
@@ -155,33 +155,12 @@ func (s *Service) List(ctx context.Context, v url.Values) (*Page, error) {
 }
 
 func view(ev store.AuditEvent) EventView {
-	changes := make(map[string]store.Change, len(ev.Changes))
-	for k, c := range ev.Changes {
-		changes[k] = store.Change{Before: jsonValue(c.Before), After: jsonValue(c.After)}
+	changes := make([]store.Change, len(ev.Changes))
+	for i, c := range ev.Changes {
+		changes[i] = store.Change{Field: c.Field, From: store.JSONValue(c.From), To: store.JSONValue(c.To)}
 	}
 	return EventView{
 		ID: ev.ID.Hex(), Actor: ev.Actor, Action: ev.Action, ObjectType: ev.ObjectType, ObjectID: ev.ObjectID,
 		At: store.FormatTime(ev.At), Changes: changes, ImportID: ev.ImportID,
 	}
-}
-
-// jsonValue turns a value decoded from BSON into one that marshals as the
-// JSON it was stored from: documents (bson.D) become maps, arrays (bson.A)
-// slices.
-func jsonValue(v any) any {
-	switch x := v.(type) {
-	case bson.D:
-		m := make(map[string]any, len(x))
-		for _, e := range x {
-			m[e.Key] = jsonValue(e.Value)
-		}
-		return m
-	case bson.A:
-		out := make([]any, len(x))
-		for i, e := range x {
-			out[i] = jsonValue(e)
-		}
-		return out
-	}
-	return v
 }

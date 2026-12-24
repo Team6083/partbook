@@ -31,7 +31,7 @@ const (
 	CodeIncompatibleUnit   = "incompatible_unit"
 	CodeInvalidValue       = "invalid_value"
 	CodeDuplicate          = "duplicate"
-	CodeInUse              = "in_use"
+	CodeBlocked            = "blocked_by_dependency"
 	CodeInvalidParent      = "invalid_parent"
 	CodeInvalidVariant     = "invalid_variant"
 	internalPublicMessage  = "internal server error"
@@ -168,12 +168,34 @@ func InvalidValue(message string) *Error {
 	return New(http.StatusBadRequest, CodeInvalidValue, message)
 }
 func Duplicate(message string) *Error { return New(http.StatusConflict, CodeDuplicate, message) }
-func InUse(message string) *Error     { return New(http.StatusConflict, CodeInUse, message) }
 func InvalidParent(message string) *Error {
 	return New(http.StatusConflict, CodeInvalidParent, message)
 }
 func InvalidVariant(message string) *Error {
 	return New(http.StatusConflict, CodeInvalidVariant, message)
+}
+
+// Blocker is one type of object that keeps a delete or modification from
+// happening, as listed in details.blockers of 409 blocked_by_dependency.
+type Blocker struct {
+	// ObjectType uses the audit log's object types.
+	ObjectType string `json:"objectType"`
+	// Count is the total number of blocking objects of this type.
+	Count int `json:"count"`
+	// Sample holds the first few of them, ordered by id; never null.
+	Sample []BlockerSample `json:"sample"`
+}
+
+// BlockerSample identifies one blocking object for a person to recognize.
+type BlockerSample struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// BlockedByDependency is a 409: other objects depend on the object in a way
+// that the delete or modification would break.
+func BlockedByDependency(message string, blockers []Blocker) *Error {
+	return New(http.StatusConflict, CodeBlocked, message).WithDetails("blockers", blockers)
 }
 
 type body struct {

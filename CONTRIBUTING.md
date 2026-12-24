@@ -59,7 +59,7 @@ A new or changed environment variable needs: validation in
   deactivate`); explain the why in the body when it is not obvious.
 - Branch from `main` and open a pull request; CI must be green.
 - Describe what changed and how you tested it; call out behaviour changes and
-  anything that needs `partbook migrate` (new indexes).
+  anything that needs `partbook migrate` (new indexes, data conversions).
 - Do not commit secrets, `.env` files or build output.
 
 ## Releases

@@ -130,7 +130,7 @@ func (s *Service) bindingsView(ctx context.Context, c *Category) (*BindingsView,
 
 // SetBindings replaces the own bindings of category id (read at version),
 // bumps the category's version and writes one audit event: objectType
-// category, action update, changes.parameters {before, after} (arrays of
+// category, action update, with the changes of parameters (a list of
 // {templateId, required} sorted by templateId). It returns the effective
 // parameters after the change. Binding rows carry the common fields but have
 // no audit events of their own. Replacing with the same bindings changes
@@ -168,7 +168,7 @@ func (s *Service) SetBindings(ctx context.Context, actor store.Actor, id string,
 		return nil, err
 	}
 	updated, err := store.Update(ctx, s.st, categoryKind, actor, oid, version,
-		func(ctx context.Context, c *Category) (map[string]store.Change, error) {
+		func(ctx context.Context, c *Category) (store.Extra, error) {
 			return s.replaceRows(ctx, actor, c.ID, *in.Parameters, wants)
 		})
 	if err != nil {
@@ -183,11 +183,11 @@ type rowSpec struct {
 }
 
 // replaceRows makes the own rows of category cat equal to want and returns
-// the audit change for "parameters" (nil when nothing differs). Rows that are
+// the audited field "parameters" (nil when nothing differs). Rows that are
 // unchanged are left alone; changed ones get their version bumped. Every
 // template that gets a new or changed row is locked (store.LockReferenced) so
 // a concurrent delete of the template conflicts with this write.
-func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.ObjectID, input []BindingInput, want []rowSpec) (map[string]store.Change, error) {
+func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.ObjectID, input []BindingInput, want []rowSpec) (store.Extra, error) {
 	// Templates must exist (field errors by input position).
 	ids := make([]bson.ObjectID, len(want))
 	for i, w := range want {
@@ -277,7 +277,7 @@ func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.O
 			return nil, err
 		}
 	}
-	return map[string]store.Change{"parameters": {Before: before, After: after}}, nil
+	return store.Extra{"parameters": {Before: before, After: after}}, nil
 }
 
 // bindingList renders bindings as audit values sorted by templateId.

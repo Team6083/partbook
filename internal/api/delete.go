@@ -32,3 +32,10 @@ func writeVersioned(w http.ResponseWriter, status, version int, v any) {
 	httpx.SetETag(w, version)
 	apierr.WriteJSON(w, status, v)
 }
+
+// writeCreated is writeVersioned with 201 and the Location of the new object:
+// the id under its collection path (relative to Prefix).
+func writeCreated(w http.ResponseWriter, collection, id string, version int, v any) {
+	w.Header().Set("Location", Prefix+collection+"/"+id)
+	writeVersioned(w, http.StatusCreated, version, v)
+}

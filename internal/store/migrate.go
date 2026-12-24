@@ -45,7 +45,7 @@ func indexes() map[string][]mongo.IndexModel {
 		CategoryParameters: {
 			{Keys: bson.D{{Key: "categoryId", Value: 1}, {Key: "templateId", Value: 1}},
 				Options: options.Index().SetName("categoryId_templateId_unique").SetUnique(true)},
-			// Finds the categories using a template (in-use checks).
+			// Finds the categories using a template (dependency checks).
 			idx("templateId", bson.D{{Key: "templateId", Value: 1}}),
 		},
 		Parts: {
@@ -97,9 +97,10 @@ func indexes() map[string][]mongo.IndexModel {
 	}
 }
 
-// Migrate creates every index. It is idempotent: re-running with unchanged
-// definitions is a no-op. Only `partbook migrate` calls it; the server never
-// creates indexes. Collections are created implicitly by the first index.
+// Migrate creates every index and rewrites data stored in an older shape. It
+// is idempotent: re-running it on a migrated database changes nothing. Only
+// `partbook migrate` calls it; the server never creates indexes. Collections
+// are created implicitly by the first index.
 func Migrate(ctx context.Context, db *mongo.Database) error {
 	all := indexes()
 	for _, coll := range Collections {
@@ -116,7 +117,51 @@ func Migrate(ctx context.Context, db *mongo.Database) error {
 			return fmt.Errorf("create indexes on %s: %w", coll, err)
 		}
 	}
-	return nil
+	return convertAuditChanges(ctx, db)
+}
+
+// auditBatchSize is how many audit events convertAuditChanges loads at once.
+const auditBatchSize = 500
+
+// convertAuditChanges rewrites the changes of audit events that hold the
+// document {field: {before, after}} into the array of {field, from, to} (see
+// Changes). Nothing else of an event is touched.
+func convertAuditChanges(ctx context.Context, db *mongo.Database) error {
+	// $type "object" alone also matches an array that contains documents.
+	legacy := bson.E{Key: "changes", Value: bson.D{
+		{Key: "$type", Value: "object"},
+		{Key: "$not", Value: bson.D{{Key: "$type", Value: "array"}}},
+	}}
+	coll := db.Collection(AuditEvents)
+	var last bson.ObjectID
+	for {
+		cur, err := coll.Find(ctx, bson.D{legacy, {Key: "_id", Value: bson.D{{Key: "$gt", Value: last}}}},
+			options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).SetLimit(auditBatchSize).
+				SetProjection(bson.D{{Key: "changes", Value: 1}}))
+		if err != nil {
+			return fmt.Errorf("find old audit events: %w", err)
+		}
+		var events []struct {
+			ID      bson.ObjectID `bson:"_id"`
+			Changes Changes       `bson:"changes"`
+		}
+		if err := cur.All(ctx, &events); err != nil {
+			return fmt.Errorf("read old audit events: %w", err)
+		}
+		if len(events) == 0 {
+			return nil
+		}
+		models := make([]mongo.WriteModel, len(events))
+		for i, ev := range events {
+			models[i] = mongo.NewUpdateOneModel().
+				SetFilter(bson.D{{Key: "_id", Value: ev.ID}, legacy}).
+				SetUpdate(bson.D{{Key: "$set", Value: bson.D{{Key: "changes", Value: ev.Changes}}}})
+		}
+		if _, err := coll.BulkWrite(ctx, models); err != nil {
+			return fmt.Errorf("convert old audit events: %w", err)
+		}
+		last = events[len(events)-1].ID
+	}
 }
 
 // backfillCompanies gives companies written before aliases existed the new

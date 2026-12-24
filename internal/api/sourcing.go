@@ -65,7 +65,7 @@ func (h *sourcingHandlers) createCompany(w http.ResponseWriter, r *http.Request)
 		apierr.Write(w, r, err)
 		return
 	}
-	writeVersioned(w, http.StatusCreated, c.Version, c.View())
+	writeCreated(w, "/companies", c.ID.Hex(), c.Version, c.View())
 }
 
 func (h *sourcingHandlers) getCompany(w http.ResponseWriter, r *http.Request) {
@@ -79,12 +79,12 @@ func (h *sourcingHandlers) getCompany(w http.ResponseWriter, r *http.Request) {
 
 func (h *sourcingHandlers) patchCompany(w http.ResponseWriter, r *http.Request) {
 	var in sourcing.CompanyPatch
-	if err := httpx.DecodeJSON(r, &in); err != nil {
+	version, err := httpx.IfMatch(r)
+	if err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.IfMatch(r)
-	if err != nil {
+	if err := httpx.DecodeJSON(r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
@@ -126,7 +126,7 @@ func (h *sourcingHandlers) createMP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	writeVersioned(w, http.StatusCreated, m.Version, m.View())
+	writeCreated(w, "/manufacturer-parts", m.ID.Hex(), m.Version, m.View())
 }
 
 func (h *sourcingHandlers) listMPs(w http.ResponseWriter, r *http.Request) {
@@ -149,12 +149,12 @@ func (h *sourcingHandlers) getMP(w http.ResponseWriter, r *http.Request) {
 
 func (h *sourcingHandlers) patchMP(w http.ResponseWriter, r *http.Request) {
 	var in sourcing.ManufacturerPartPatch
-	if err := httpx.DecodeJSON(r, &in); err != nil {
+	version, err := httpx.IfMatch(r)
+	if err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.IfMatch(r)
-	if err != nil {
+	if err := httpx.DecodeJSON(r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
@@ -213,7 +213,7 @@ func (h *sourcingHandlers) createSP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	writeVersioned(w, http.StatusCreated, p.Version, p.View())
+	writeCreated(w, "/supplier-parts", p.ID.Hex(), p.Version, p.View())
 }
 
 func (h *sourcingHandlers) listSPs(w http.ResponseWriter, r *http.Request) {
@@ -236,12 +236,12 @@ func (h *sourcingHandlers) getSP(w http.ResponseWriter, r *http.Request) {
 
 func (h *sourcingHandlers) patchSP(w http.ResponseWriter, r *http.Request) {
 	var in sourcing.SupplierPartPatch
-	if err := httpx.DecodeJSON(r, &in); err != nil {
+	version, err := httpx.IfMatch(r)
+	if err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.IfMatch(r)
-	if err != nil {
+	if err := httpx.DecodeJSON(r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}

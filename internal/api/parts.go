@@ -57,7 +57,7 @@ func (h *partHandlers) create(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, r, err)
 		return
 	}
-	writeVersioned(w, http.StatusCreated, p.Version, p)
+	writeCreated(w, "/parts", p.ID, p.Version, p)
 }
 
 func (h *partHandlers) get(w http.ResponseWriter, r *http.Request) {
@@ -71,12 +71,12 @@ func (h *partHandlers) get(w http.ResponseWriter, r *http.Request) {
 
 func (h *partHandlers) patch(w http.ResponseWriter, r *http.Request) {
 	var in parts.PartPatch
-	if err := httpx.DecodeJSON(r, &in); err != nil {
+	version, err := httpx.IfMatch(r)
+	if err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.IfMatch(r)
-	if err != nil {
+	if err := httpx.DecodeJSON(r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
@@ -90,12 +90,12 @@ func (h *partHandlers) patch(w http.ResponseWriter, r *http.Request) {
 
 func (h *partHandlers) putParameter(w http.ResponseWriter, r *http.Request) {
 	var in parts.ParameterPut
-	if err := httpx.DecodeJSON(r, &in); err != nil {
+	version, err := httpx.IfMatch(r)
+	if err != nil {
 		apierr.Write(w, r, err)
 		return
 	}
-	version, err := httpx.IfMatch(r)
-	if err != nil {
+	if err := httpx.DecodeJSON(r, &in); err != nil {
 		apierr.Write(w, r, err)
 		return
 	}

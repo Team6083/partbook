@@ -33,7 +33,7 @@ func TestConstructorsStatusAndCode(t *testing.T) {
 		{apierr.IncompatibleUnit("x"), 400, "incompatible_unit"},
 		{apierr.InvalidValue("x"), 400, "invalid_value"},
 		{apierr.Duplicate("x"), 409, "duplicate"},
-		{apierr.InUse("x"), 409, "in_use"},
+		{apierr.BlockedByDependency("x", nil), 409, "blocked_by_dependency"},
 		{apierr.InvalidParent("x"), 409, "invalid_parent"},
 		{apierr.InvalidVariant("x"), 409, "invalid_variant"},
 	}
@@ -84,7 +84,7 @@ func TestVersionConflictDetailsAndWithDetailsCopies(t *testing.T) {
 	if decode(t, rec)["details"].(map[string]any)["version"] != float64(7) {
 		t.Errorf("%s", rec.Body)
 	}
-	base := apierr.InUse("x")
+	base := apierr.Duplicate("x")
 	derived := base.WithDetails("parts", 3)
 	if base.Details != nil || derived.Details["parts"] != 3 {
 		t.Errorf("WithDetails mutated the original: %v / %v", base.Details, derived.Details)

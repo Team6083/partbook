@@ -168,26 +168,26 @@ func WithImport(ctx context.Context, importID string) context.Context {
 
 // AuditEvent is a document of the auditEvents collection.
 type AuditEvent struct {
-	ID         bson.ObjectID     `bson:"_id"`
-	Actor      Actor             `bson:"actor"`
-	Action     string            `bson:"action"`
-	ObjectType string            `bson:"objectType"`
-	ObjectID   string            `bson:"objectId"`
-	At         time.Time         `bson:"at"`
-	Changes    map[string]Change `bson:"changes"`
-	ImportID   *string           `bson:"importId"`
+	ID         bson.ObjectID `bson:"_id"`
+	Actor      Actor         `bson:"actor"`
+	Action     string        `bson:"action"`
+	ObjectType string        `bson:"objectType"`
+	ObjectID   string        `bson:"objectId"`
+	At         time.Time     `bson:"at"`
+	Changes    Changes       `bson:"changes"`
+	ImportID   *string       `bson:"importId"`
 }
 
 // RecordAudit inserts an audit event using ctx (so inside the current
 // transaction). action is the natural action; a WithAudit/WithImport override
 // in ctx replaces it. changes may be empty.
-func (s *Store) RecordAudit(ctx context.Context, actor Actor, action, objectType string, objectID bson.ObjectID, changes map[string]Change) error {
+func (s *Store) RecordAudit(ctx context.Context, actor Actor, action, objectType string, objectID bson.ObjectID, changes []Change) error {
 	ev := AuditEvent{
 		ID: bson.NewObjectID(), Actor: actor, Action: action, ObjectType: objectType,
 		ObjectID: objectID.Hex(), At: Now(), Changes: changes,
 	}
 	if ev.Changes == nil {
-		ev.Changes = map[string]Change{}
+		ev.Changes = Changes{}
 	}
 	if o, ok := ctx.Value(auditKey{}).(AuditOptions); ok {
 		if o.Action != "" {
@@ -262,13 +262,13 @@ func Load[T any](ctx context.Context, s *Store, k Kind, id bson.ObjectID) (T, er
 // version, sets updatedAt/updatedBy, replaces the document with filter
 // {_id, version} and writes the audit event. mutate runs with the
 // transaction's ctx and may do related writes (subtree rewrites, binding rows)
-// that then commit or roll back with the document; it can return extra audit
-// changes that are not part of the document's view (such as the bindings).
+// that then commit or roll back with the document; it can return extra audited
+// fields that are not part of the document's view (such as the bindings).
 //
-// When nothing changed (empty diff and no extra changes) nothing is written:
+// When nothing changed (neither the view nor an extra field) nothing is written:
 // no version bump, no audit event, and the current document is returned.
 func Update[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.ObjectID, version int,
-	mutate func(ctx context.Context, doc T) (extra map[string]Change, err error)) (T, error) {
+	mutate func(ctx context.Context, doc T) (extra Extra, err error)) (T, error) {
 	var result T
 	err := s.WithTransaction(ctx, func(ctx context.Context) error {
 		doc, err := Load[T](ctx, s, k, id)
@@ -291,10 +291,10 @@ func Update[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.O
 		if err != nil {
 			return err
 		}
-		changes := DiffSnapshots(before, after)
-		for f, c := range extra {
-			changes[f] = c
+		for f, t := range extra {
+			before[f], after[f] = t.Before, t.After
 		}
+		changes := DiffSnapshots(before, after)
 		if len(changes) == 0 {
 			result = doc
 			return nil
@@ -357,7 +357,7 @@ type StatusDoc interface {
 // sets the status, bumps version and updatedAt/updatedBy, replaces the
 // document with filter {_id, version} and writes the audit event with action
 // "deactivate" or "activate" (the batch import's WithImport override still
-// applies) and changes.status {before, after}.
+// applies) and the change of "status".
 //
 // Activating can make a partial unique index see the document again (for
 // example (companyId, mpn) among active manufacturer parts); a collision is
@@ -387,7 +387,7 @@ func SetStatus[T StatusDoc](ctx context.Context, s *Store, k Kind, actor Actor, 
 		if to == StatusActive {
 			action = ActionActivate
 		}
-		changes := map[string]Change{"status": {Before: from, After: to}}
+		changes := []Change{{Field: "status", From: from, To: to}}
 		if err := s.RecordAudit(ctx, actor, action, k.ObjectType, id, changes); err != nil {
 			return err
 		}

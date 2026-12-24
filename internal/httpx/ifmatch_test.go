@@ -24,9 +24,11 @@ func TestIfMatch(t *testing.T) {
 		{"blank", []string{"  "}, 0, 428, "if_match_required"},
 		{"star", []string{"*"}, 0, 428, "if_match_required"},
 		{"weak never matches", []string{`W/"12"`}, httpx.NoMatchVersion, 0, ""},
-		{"weak and strong: the strong one counts", []string{`W/"3", "12"`}, 12, 0, ""},
-		{"two strong tags", []string{`"1", "2"`}, httpx.NoMatchVersion, 0, ""},
-		{"two header lines", []string{`"1"`, `"2"`}, httpx.NoMatchVersion, 0, ""},
+		{"weak and strong", []string{`W/"3", "12"`}, 0, 400, "invalid_request"},
+		{"two strong tags", []string{`"1", "2"`}, 0, 400, "invalid_request"},
+		{"two weak tags", []string{`W/"1", W/"2"`}, 0, 400, "invalid_request"},
+		{"comma inside a tag", []string{`"1,2"`}, httpx.NoMatchVersion, 0, ""},
+		{"two header lines", []string{`"1"`, `"2"`}, 0, 400, "invalid_request"},
 		{"not an integer", []string{`"abc"`}, httpx.NoMatchVersion, 0, ""},
 		{"zero", []string{`"0"`}, httpx.NoMatchVersion, 0, ""},
 		{"negative", []string{`"-1"`}, httpx.NoMatchVersion, 0, ""},
@@ -57,7 +59,7 @@ func TestIfMatch(t *testing.T) {
 			}
 			if tt.status == 400 {
 				fields, _ := ae.Details["fields"].([]apierr.FieldError)
-				if len(fields) != 1 || fields[0].Field != "If-Match" {
+				if len(fields) != 1 || fields[0].Field != "If-Match" || fields[0].Code != "invalid" {
 					t.Errorf("details: %v", ae.Details)
 				}
 			}

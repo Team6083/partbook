@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/team6083/partbook/internal/store"
 )
 
 func strs(v any) []string {
@@ -54,8 +56,9 @@ func TestCompanyAliasesAndDefaultCurrency(t *testing.T) {
 		t.Errorf("patched: %v", p)
 	}
 	evs := e.audit(bson.D{{Key: "objectType", Value: "company"}, {Key: "action", Value: "update"}})
-	ch := evs[len(evs)-1].Changes
-	if _, ok := ch["aliases"]; !ok {
+	ch := byField(evs[len(evs)-1].Changes)
+	if ch["aliases[0]"] != (store.Change{Field: "aliases[0]", From: "ACME", To: "Acme Co"}) ||
+		ch["aliases[1]"] != (store.Change{Field: "aliases[1]", From: "Acme Corp"}) {
 		t.Errorf("audit lacks aliases: %v", ch)
 	}
 	if _, ok := ch["defaultCurrency"]; !ok {

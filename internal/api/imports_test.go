@@ -235,26 +235,31 @@ func TestImportSpecExampleDryRunThenReal(t *testing.T) {
 	}
 
 	// Audit: every event of the import has action import, the importId, and
-	// before null for the fields of created objects.
+	// from null for the fields of created objects.
 	evs := e.audit(bson.D{{Key: "importId", Value: importID}})
 	if len(evs) != 7 { // template, category, bindings, company, 2 parts, supplier part
 		t.Fatalf("%d import events, want 7", len(evs))
 	}
-	creates := 0
+	creates, filled := 0, 0
 	for _, ev := range evs {
 		if ev.Action != "import" || ev.ImportID == nil || *ev.ImportID != importID || ev.Actor.ID != "sub-bob" {
 			t.Fatalf("event %+v", ev)
 		}
 		allNil := len(ev.Changes) > 0
+		onlyBindings := true
 		for _, c := range ev.Changes {
-			allNil = allNil && c.Before == nil
+			allNil = allNil && c.From == nil
+			onlyBindings = onlyBindings && strings.HasPrefix(c.Field, "parameters[")
 		}
-		if allNil {
-			creates++ // created object: before null for every field
+		switch {
+		case allNil && onlyBindings:
+			filled++ // the first bindings of a category: elements added to a list
+		case allNil:
+			creates++ // created object: from null for every field
 		}
 	}
-	if creates != 6 {
-		t.Fatalf("%d create events (before null), want 6", creates)
+	if creates != 6 || filled != 1 {
+		t.Fatalf("%d create events and %d first bindings, want 6 and 1", creates, filled)
 	}
 	if all := e.audit(bson.D{{Key: "action", Value: "import"}}); len(all) != 7 {
 		t.Fatalf("%d import events in total", len(all))
@@ -349,7 +354,7 @@ func TestImportUpdateItems(t *testing.T) {
 	}
 	// A part update with a field and a parameter value is two writes.
 	evs := e.audit(bson.D{{Key: "objectType", Value: "part"}, {Key: "objectId", Value: part["id"]}, {Key: "action", Value: "import"}})
-	if len(evs) != 2 || evs[0].Changes["description"].Before != "old" {
+	if len(evs) != 2 || byField(evs[0].Changes)["description"].From != "old" {
 		t.Fatalf("part import events: %+v", evs)
 	}
 	// Repeating the same batch now fails on every stale version.
@@ -950,7 +955,7 @@ func TestImportAuditOnlyForCommittedRuns(t *testing.T) {
 	}
 	e.impOK("false", good)
 	evs := e.audit(bson.D{})
-	if len(evs) != 1 || evs[0].Action != "import" || evs[0].ObjectType != "company" || evs[0].Changes["name"].Before != nil || evs[0].Changes["name"].After != "Acme" {
+	if len(evs) != 1 || evs[0].Action != "import" || evs[0].ObjectType != "company" || byField(evs[0].Changes)["name"].From != nil || byField(evs[0].Changes)["name"].To != "Acme" {
 		t.Fatalf("events: %+v", evs)
 	}
 }
