@@ -1,6 +1,7 @@
 package syncrepo_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -306,5 +307,21 @@ func TestSample(t *testing.T) {
 	}
 	if r.State.Count() == 0 {
 		t.Error("no records")
+	}
+}
+
+// A server that does not know gtin rejects it, even as null, so a state
+// without barcodes must not mention it.
+func TestStateWithoutGTIN(t *testing.T) {
+	r, err := syncrepo.Load("../../examples/sync-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(r.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"sku"`) || strings.Contains(string(data), "gtin") {
+		t.Errorf("state: %s", data)
 	}
 }

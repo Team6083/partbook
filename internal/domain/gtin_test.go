@@ -17,7 +17,7 @@ func TestGTINValidator(t *testing.T) {
 		"empty": "", "wrong check digit": "012345678906", "wrong EAN-8 check digit": "96385075",
 		"7 digits": "1234565", "9 digits": "000000000", "11 digits": "12345678905", "15 digits": "000012345678905",
 		"space": "012345 678905", "surrounding space": " 012345678905", "hyphen": "0-12345-67890-5",
-		"letter": "01234567890X", "full-width digits": "９６３８５０７４", "arabic-indic digits": "٩٦٣٨",
+		"letter": "01234567890X", "zeros": "00000000", "14 zeros": "00000000000000", "full-width digits": "９６３８５０７４", "arabic-indic digits": "٩٦٣٨",
 	} {
 		var f FieldErrors
 		GTIN(&f, "gtin", v)

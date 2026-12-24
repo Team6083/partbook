@@ -10,8 +10,8 @@ import (
 var gtinLengths = []int{8, 12, 13, 14}
 
 // GTIN validates a product barcode number: 8, 12, 13 or 14 ASCII digits of
-// which the last is the GS1 mod-10 check digit. It is never trimmed or
-// reformatted.
+// which the last is the GS1 mod-10 check digit, not all zeros. It is never
+// trimmed or reformatted.
 func GTIN(f *FieldErrors, field, v string) {
 	if msg := gtinProblem(v); msg != "" {
 		f.Add(field, FieldInvalid, msg)
@@ -43,6 +43,9 @@ func gtinProblem(v string) string {
 	}
 	if !slices.Contains(gtinLengths, len(v)) || strings.Trim(v, "0123456789") != "" {
 		return shape
+	}
+	if strings.Trim(v, "0") == "" {
+		return "must not be all zeros"
 	}
 	// From the right, the digits weigh 1 (the check digit), 3, 1, 3, ...
 	sum := 0
