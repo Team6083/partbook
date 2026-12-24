@@ -92,7 +92,7 @@ func (n keyNames) record(doc store.Doc, bindings []catalog.CategoryParameter) an
 	case *sourcing.SupplierPart:
 		return supplierRecord{Path: by.Path, SupplierPart: SupplierPart{
 			Key: by.Key, Company: n.name(d.CompanyID), ManufacturerPart: n.optional(d.ManufacturerPartID),
-			SKU: d.SKU, URL: d.URL, PackQuantity: &d.PackQuantity, PackUnit: d.PackUnit, Description: d.Description,
+			SKU: d.SKU, URL: d.URL, GTIN: d.GTIN, PackQuantity: &d.PackQuantity, PackUnit: d.PackUnit, Description: d.Description,
 		}}
 	}
 	return nil

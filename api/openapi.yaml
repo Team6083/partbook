@@ -436,7 +436,7 @@ paths:
       parameters:
         - name: q
           in: query
-          description: Case-insensitive substring of the name, of the `mpn` of one of the part's manufacturer parts or of the `sku` of one of its supplier parts (active or inactive ones; the part's own status is filtered by `status`). An empty `q` is ignored.
+          description: Case-insensitive substring of the name, of the `mpn` of one of the part's manufacturer parts or of the `sku` of one of its supplier parts (active or inactive ones; the part's own status is filtered by `status`). A `q` that as a whole is a valid GTIN also finds the parts with a supplier part (active or inactive) whose `gtin` is the same number in any of the lengths 8, 12, 13 and 14; part of a `gtin` never matches. An empty `q` is ignored.
           schema: {type: string}
         - name: categoryId
           in: query
@@ -1010,7 +1010,7 @@ paths:
       operationId: createSupplierPart
       summary: Create a supplier part
       description: |
-        Maintainer only. The part comes from the path (404 when it does not exist) and cannot be changed later. `companyId` must name an existing company with `isSupplier` true and `manufacturerPartId`, when given, an existing manufacturer part (active or inactive) of the same part (400 field errors). `sku` and `url` may each be null but at least one is required (400); `sku` is 1 to 100 characters without leading or trailing whitespace, `url` an absolute http or https URL. `packQuantity` is a number in the number grammar (decimal, fraction or mixed number) greater than 0, default `"1"`, stored as given (400 field error otherwise). `packUnit` is null (the part's unit) or a unit of the unit table, stored as its canonical symbol (400 `unknown_unit`), compatible with the part's unit; a part without a unit allows only null (400 `incompatible_unit`). The status of a new supplier part is `active`. An active supplier part of the same company with the same sku (case-insensitive) gives 409 `duplicate`; supplier parts without a sku never collide.
+        Maintainer only. The part comes from the path (404 when it does not exist) and cannot be changed later. `companyId` must name an existing company with `isSupplier` true and `manufacturerPartId`, when given, an existing manufacturer part (active or inactive) of the same part (400 field errors). `sku` and `url` may each be null but at least one is required (400); `sku` is 1 to 100 characters without leading or trailing whitespace, `url` an absolute http or https URL. `gtin` is null or the product barcode (UPC or EAN): 8, 12, 13 or 14 digits with a correct GS1 check digit, stored as given (400 field error otherwise); it need not be unique and does not replace `sku` or `url`. `packQuantity` is a number in the number grammar (decimal, fraction or mixed number) greater than 0, default `"1"`, stored as given (400 field error otherwise). `packUnit` is null (the part's unit) or a unit of the unit table, stored as its canonical symbol (400 `unknown_unit`), compatible with the part's unit; a part without a unit allows only null (400 `incompatible_unit`). The status of a new supplier part is `active`. An active supplier part of the same company with the same sku (case-insensitive) gives 409 `duplicate`; supplier parts without a sku never collide.
       parameters:
         - {$ref: "#/components/parameters/Id"}
       requestBody:
@@ -1034,7 +1034,7 @@ paths:
       operationId: listSupplierParts
       summary: Search supplier parts
       description: |
-        Any authenticated user. Filters: `companyId`, `sku` (case-insensitive exact match) and `status` (`active` by default, `inactive`, `all`). Sorted by sku (case-insensitive) with supplier parts that have no sku last, then id, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page). A malformed id or unknown status is 400.
+        Any authenticated user. Filters: `companyId`, `sku` (case-insensitive exact match), `gtin` (the complete barcode number; leading zeros do not matter, so the lengths 8, 12, 13 and 14 of one number match each other; an empty value is ignored, a value that is not a valid GTIN is 400) and `status` (`active` by default, `inactive`, `all`). Sorted by sku (case-insensitive) with supplier parts that have no sku last, then id, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page). A malformed id or unknown status is 400.
       parameters:
         - name: companyId
           in: query
@@ -1042,6 +1042,10 @@ paths:
         - name: sku
           in: query
           description: Case-insensitive exact match.
+          schema: {type: string}
+        - name: gtin
+          in: query
+          description: The complete barcode number (8, 12, 13 or 14 digits with a correct check digit), matched in any of the lengths.
           schema: {type: string}
         - name: status
           in: query
@@ -1081,7 +1085,7 @@ paths:
       operationId: updateSupplierPart
       summary: Update a supplier part
       description: |
-        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `manufacturerPartId`, `sku`, `url`, `packUnit` and `description` can be set to null, null is 400 for `companyId` and `packQuantity`. The rules of creation apply to the result (at least one of sku and url, supplier company, manufacturer part of the same part, packQuantity, packUnit compatible with the part's unit). `partId` and `status` cannot be sent (400). A resulting (companyId, sku) that equals another active supplier part's (case-insensitive) is 409 `duplicate`. A patch that changes nothing writes nothing and returns the current object.
+        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `manufacturerPartId`, `sku`, `url`, `gtin`, `packUnit` and `description` can be set to null, null is 400 for `companyId` and `packQuantity`. The rules of creation apply to the result (at least one of sku and url, supplier company, manufacturer part of the same part, packQuantity, gtin, packUnit compatible with the part's unit). `partId` and `status` cannot be sent (400). A resulting (companyId, sku) that equals another active supplier part's (case-insensitive) is 409 `duplicate`. A patch that changes nothing writes nothing and returns the current object.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -2047,6 +2051,7 @@ components:
       properties:
         sku: {type: [string, "null"], minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null for none."}
         packQuantity: {type: [string, "null"], maxLength: 64, default: "1", description: "Number grammar (decimal, fraction or mixed number), greater than 0."}
         packUnit: {type: [string, "null"], description: Symbol or alias from the unit table; null follows the part's unit.}
         description: {type: string, maxLength: 2000}
@@ -2071,7 +2076,7 @@ components:
       unevaluatedProperties: false
     SupplierPartFields:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, partId, companyId, manufacturerPartId, sku, url, packQuantity, packUnit, status, description]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, partId, companyId, manufacturerPartId, sku, url, gtin, packQuantity, packUnit, status, description]
       properties:
         id: {$ref: "#/components/schemas/Id"}
         version: {type: integer, minimum: 1, readOnly: true}
@@ -2090,6 +2095,7 @@ components:
           description: A manufacturer part of the same part (it may be inactive).
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) as entered; null for none. Not unique."}
         packQuantity: {type: string, maxLength: 64, description: "Number grammar (decimal, fraction or mixed number), greater than 0, as given."}
         packUnit: {type: [string, "null"], description: Canonical unit symbol compatible with the part's unit; null follows the part's unit.}
         status: {$ref: "#/components/schemas/PartStatus"}
@@ -2124,6 +2130,7 @@ components:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         sku: {type: [string, "null"], minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null for none."}
         packQuantity: {type: string, maxLength: 64, default: "1", description: "Number grammar (decimal, fraction or mixed number), greater than 0."}
         packUnit: {type: [string, "null"], description: Symbol or alias from the unit table; null follows the part's unit.}
         description: {type: string, maxLength: 2000}
@@ -2137,6 +2144,7 @@ components:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null clears it."}
         packQuantity: {type: string, maxLength: 64, description: Number string, greater than 0.}
         packUnit: {type: [string, "null"]}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
@@ -2448,6 +2456,7 @@ components:
         manufacturerPartRef: {$ref: "#/components/schemas/ImportRef"}
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null for none."}
         packQuantity: {type: string, maxLength: 64, description: Number string, greater than 0.}
         packUnit: {type: [string, "null"]}
         description: {type: string, maxLength: 2000}
@@ -2466,6 +2475,7 @@ components:
         manufacturerPartRef: {$ref: "#/components/schemas/ImportRef"}
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null clears it."}
         packQuantity: {type: string, maxLength: 64, description: Number string, greater than 0.}
         packUnit: {type: [string, "null"]}
         description: {type: [string, "null"], maxLength: 2000}
@@ -2736,6 +2746,7 @@ components:
         manufacturerPart: {type: [string, "null"], description: Key of a manufacturer part of the same part.}
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null for none."}
         packQuantity: {type: [string, "null"], maxLength: 64}
         packUnit: {type: [string, "null"]}
         description: {type: string, maxLength: 2000}

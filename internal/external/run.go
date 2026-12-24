@@ -524,7 +524,7 @@ func (r *run) build(state State) {
 			}
 			doc, err := sourcing.BuildSupplierPart(part.id, sourcing.SupplierPartCreate{
 				CompanyID: company, ManufacturerPartID: mpid, SKU: s.SKU, URL: s.URL,
-				PackQuantity: s.PackQuantity, PackUnit: s.PackUnit, Description: s.Description,
+				GTIN: s.GTIN, PackQuantity: s.PackQuantity, PackUnit: s.PackUnit, Description: s.Description,
 			})
 			o.fail(err)
 			if found {

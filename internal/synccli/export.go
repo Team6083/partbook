@@ -544,7 +544,7 @@ func (s *selection) records(bindings map[string][]catalog.EffectiveParameterView
 		v := s.cat.sps[id]
 		r := external.SupplierPart{
 			Key: keys[id], Adopt: adopt(v.MetaView), Company: keys[v.CompanyID], ManufacturerPart: ref(v.ManufacturerPartID),
-			SKU: v.SKU, URL: v.URL, PackUnit: v.PackUnit, Description: v.Description,
+			SKU: v.SKU, URL: v.URL, GTIN: v.GTIN, PackUnit: v.PackUnit, Description: v.Description,
 		}
 		if v.PackQuantity != sourcing.DefaultPackQuantity {
 			r.PackQuantity = &v.PackQuantity

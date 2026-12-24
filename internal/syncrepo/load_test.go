@@ -239,7 +239,7 @@ parameters:
 manufacturerParts:
   - {key: m, company: c, mpn: 0805}
 supplierParts:
-  - {key: s, company: c, sku: 2026-01-02, packQuantity: 1.50}
+  - {key: s, company: c, sku: 2026-01-02, packQuantity: 1.50, gtin: 012345678905}
 `})
 	r, err := syncrepo.Load(dir)
 	if err != nil {
@@ -254,8 +254,8 @@ supplierParts:
 		values = append(values, v.Value)
 	}
 	got := append(values, p.Name, p.Description, p.Category, *p.Unit, p.ManufacturerParts[0].MPN,
-		*p.SupplierParts[0].SKU, *p.SupplierParts[0].PackQuantity)
-	want := []string{"0805", "10.0", "1e3", "0x1F", "True", "no", "1_000", "2026-01-02", "on", "0805", "2026-01-02", "1.50"}
+		*p.SupplierParts[0].SKU, *p.SupplierParts[0].PackQuantity, *p.SupplierParts[0].GTIN)
+	want := []string{"0805", "10.0", "1e3", "0x1F", "True", "no", "1_000", "2026-01-02", "on", "0805", "2026-01-02", "1.50", "012345678905"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
@@ -277,6 +277,21 @@ func TestMarshalRoundTrips(t *testing.T) {
 			if !strings.Contains(string(data), `name: "`+s+`"`) {
 				t.Errorf("%q is not quoted:\n%s", s, data)
 			}
+		}
+	}
+}
+
+// Barcodes are digits with leading zeros, which other YAML tools would drop
+// from an unquoted value.
+func TestMarshalQuotesGTIN(t *testing.T) {
+	for _, gtin := range []string{"012345678905", "00012345678905", "96385074"} {
+		in := external.Part{Key: "k", SupplierParts: []external.SupplierPart{{Key: "s", Company: "c", GTIN: &gtin}}}
+		data, err := syncrepo.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), `gtin: "`+gtin+`"`) {
+			t.Errorf("%s is not quoted:\n%s", gtin, data)
 		}
 	}
 }

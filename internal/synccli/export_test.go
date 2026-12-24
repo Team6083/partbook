@@ -137,7 +137,7 @@ func fill(s *server) data {
 		"description": "first"})
 	s.create("/parts/"+variant+"/manufacturer-parts", obj{"companyId": maker, "mpn": "0805"})
 	s.create("/parts/"+d.chinese+"/manufacturer-parts", obj{"companyId": acme, "mpn": "型號"})
-	s.create("/parts/"+variant+"/supplier-parts", obj{"companyId": d.shop, "manufacturerPartId": mp, "sku": "2026-01-02",
+	s.create("/parts/"+variant+"/supplier-parts", obj{"companyId": d.shop, "manufacturerPartId": mp, "sku": "2026-01-02", "gtin": "012345678905",
 		"packQuantity": "10.0", "packUnit": "mm", "description": "reel"})
 	s.create("/parts/"+variant+"/supplier-parts", obj{"companyId": d.shop, "url": "https://shop.example.com/x"})
 
@@ -212,7 +212,7 @@ func TestExportRoundTrip(t *testing.T) {
 			t.Errorf("a default is written: %s", unwanted)
 		}
 	}
-	for _, want := range []string{`mpn: "0805"`, `sku: "2026-01-02"`, `- "no"`, `value: "1e3"`, "key: widget-0805\n",
+	for _, want := range []string{`mpn: "0805"`, `sku: "2026-01-02"`, `gtin: "012345678905"`, `- "no"`, `value: "1e3"`, "key: widget-0805\n",
 		"key: widget-0805-2\n", "key: widget-2026-01-02\n", "key: manufacturer-part-", "key: supplier-part-"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no %q in the files", want)

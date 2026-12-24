@@ -30,6 +30,7 @@ type SupplierPart struct {
 	ManufacturerPartID *bson.ObjectID `bson:"manufacturerPartId"`
 	SKU                *string        `bson:"sku"`
 	URL                *string        `bson:"url"`
+	GTIN               *string        `bson:"gtin"`         // as given; nil in documents written before it existed
 	PackQuantity       string         `bson:"packQuantity"` // as given, number grammar, > 0
 	PackUnit           *string        `bson:"packUnit"`     // canonical symbol; nil follows the part's unit
 	Status             string         `bson:"status"`       // changed only by SetSupplierPartStatus
@@ -44,6 +45,7 @@ type SupplierPartView struct {
 	ManufacturerPartID *string `json:"manufacturerPartId"`
 	SKU                *string `json:"sku"`
 	URL                *string `json:"url"`
+	GTIN               *string `json:"gtin"`
 	PackQuantity       string  `json:"packQuantity"`
 	PackUnit           *string `json:"packUnit"`
 	Status             string  `json:"status"`
@@ -54,7 +56,7 @@ type SupplierPartView struct {
 func (p *SupplierPart) View() SupplierPartView {
 	v := SupplierPartView{
 		MetaView: p.Meta.View(), PartID: p.PartID.Hex(), CompanyID: p.CompanyID.Hex(), SKU: p.SKU, URL: p.URL,
-		PackQuantity: p.PackQuantity, PackUnit: p.PackUnit, Status: p.Status, Description: p.Description,
+		GTIN: p.GTIN, PackQuantity: p.PackQuantity, PackUnit: p.PackUnit, Status: p.Status, Description: p.Description,
 	}
 	if p.ManufacturerPartID != nil {
 		s := p.ManufacturerPartID.Hex()
@@ -78,13 +80,14 @@ type SupplierPartCreate struct {
 	ManufacturerPartID *string `json:"manufacturerPartId"`
 	SKU                *string `json:"sku"`
 	URL                *string `json:"url"`
+	GTIN               *string `json:"gtin"`
 	PackQuantity       *string `json:"packQuantity"`
 	PackUnit           *string `json:"packUnit"`
 	Description        string  `json:"description"`
 }
 
 // SupplierPartPatch is the input of UpdateSupplierPart. partId and status
-// cannot be sent. null clears manufacturerPartId, sku, url, packUnit and
+// cannot be sent. null clears manufacturerPartId, sku, url, gtin, packUnit and
 // description and is a 400 for companyId and packQuantity.
 type SupplierPartPatch struct {
 	Version            *int                      `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
@@ -92,6 +95,7 @@ type SupplierPartPatch struct {
 	ManufacturerPartID optional.Optional[string] `json:"manufacturerPartId"`
 	SKU                optional.Optional[string] `json:"sku"`
 	URL                optional.Optional[string] `json:"url"`
+	GTIN               optional.Optional[string] `json:"gtin"`
 	PackQuantity       optional.Optional[string] `json:"packQuantity"`
 	PackUnit           optional.Optional[string] `json:"packUnit"`
 	Description        optional.Optional[string] `json:"description"`
@@ -197,6 +201,9 @@ func BuildSupplierPart(pid bson.ObjectID, in SupplierPartCreate) (*SupplierPart,
 	if in.URL != nil {
 		domain.URL(&f, "url", *in.URL, true)
 	}
+	if in.GTIN != nil {
+		domain.GTIN(&f, "gtin", *in.GTIN)
+	}
 	checkSKUOrURL(&f, in.SKU, in.URL)
 	pack := DefaultPackQuantity
 	if in.PackQuantity != nil {
@@ -211,7 +218,7 @@ func BuildSupplierPart(pid bson.ObjectID, in SupplierPartCreate) (*SupplierPart,
 	domain.Description(&f, "description", in.Description, domain.MaxDescriptionLen)
 	p := &SupplierPart{
 		PartID: pid, CompanyID: cid, ManufacturerPartID: mpid, SKU: in.SKU, URL: in.URL,
-		PackQuantity: pack, PackUnit: packUnit, Status: store.StatusActive, Description: in.Description,
+		GTIN: in.GTIN, PackQuantity: pack, PackUnit: packUnit, Status: store.StatusActive, Description: in.Description,
 	}
 	if err := f.Err(); err != nil {
 		return p, err
@@ -307,6 +314,9 @@ func (s *Service) UpdateSupplierPart(ctx context.Context, actor store.Actor, id 
 	if in.URL.HasValue() {
 		domain.URL(&f, "url", in.URL.Value, true)
 	}
+	if in.GTIN.HasValue() {
+		domain.GTIN(&f, "gtin", in.GTIN.Value)
+	}
 	if in.PackQuantity.Set && in.PackQuantity.Null {
 		f.Add("packQuantity", domain.FieldRequired, "must not be null")
 	}
@@ -335,6 +345,9 @@ func (s *Service) UpdateSupplierPart(ctx context.Context, actor store.Actor, id 
 			}
 			if in.URL.Set {
 				p.URL = nullable(in.URL)
+			}
+			if in.GTIN.Set {
+				p.GTIN = nullable(in.GTIN)
 			}
 			if in.PackQuantity.HasValue() {
 				p.PackQuantity = in.PackQuantity.Value
@@ -443,14 +456,19 @@ func supplierPartKey(p *SupplierPart) pageKey {
 }
 
 // ListSupplierParts implements GET /supplier-parts: filters companyId, sku
-// (case-insensitive exact) and status (default active), sorted by sku
-// (case-insensitive, supplier parts without sku last) then id, in cursor pages
-// (limit default 50, maximum 200). include=part adds the part of each item.
+// (case-insensitive exact), gtin (the whole number, in any of its lengths) and
+// status (default active), sorted by sku (case-insensitive, supplier parts
+// without sku last) then id, in cursor pages (limit default 50, maximum 200).
+// include=part adds the part of each item.
 func (s *Service) ListSupplierParts(ctx context.Context, v url.Values) (*SupplierPartPage, error) {
 	var f domain.FieldErrors
 	company := parseIDParam(&f, v, "companyId")
 	status := parseStatus(&f, v)
 	withPart := domain.Include(&f, v.Get("include"), "part")
+	gtin := v.Get("gtin")
+	if gtin != "" {
+		domain.GTIN(&f, "gtin", gtin)
+	}
 	if err := f.Err(); err != nil {
 		return nil, err
 	}
@@ -464,6 +482,9 @@ func (s *Service) ListSupplierParts(ctx context.Context, v url.Values) (*Supplie
 	}
 	if sku := v.Get("sku"); sku != "" {
 		filter = append(filter, bson.E{Key: "sku", Value: sku})
+	}
+	if gtin != "" {
+		filter = append(filter, bson.E{Key: "gtin", Value: bson.D{{Key: "$in", Value: domain.GTINSpellings(gtin)}}})
 	}
 	found, err := s.findSupplierParts(ctx, filter)
 	if err != nil {
