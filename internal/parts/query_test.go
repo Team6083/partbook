@@ -80,8 +80,19 @@ func names(cs []Candidate) []string {
 	return out
 }
 
+// sel returns what q keeps of cs: sorted for a param sort, else (MongoDB does
+// that sort) in the given order.
 func sel(t *testing.T, q *Query, cs []Candidate) []string {
 	t.Helper()
+	if q.Sorter.kind != sortParam {
+		out := []string{}
+		for _, c := range cs {
+			if q.match(c) {
+				out = append(out, c.Part.Name)
+			}
+		}
+		return out
+	}
 	page, next, err := q.Select(cs, 100, "")
 	if err != nil || next != nil {
 		t.Fatalf("select: %v next=%v", err, next)
@@ -205,20 +216,6 @@ func TestSortParamMixedUnitsMissingLastAndTies(t *testing.T) {
 	}
 }
 
-func TestSortNameAndUpdatedAt(t *testing.T) {
-	a, b, c, d := cand("banana", "", ""), cand("Apple", "", ""), cand("apple", "", ""), cand("Cherry", "", "")
-	cs := []Candidate{a, b, c, d}
-	// Case-insensitive; equal fold ties by id (b was created before c).
-	if got := sel(t, resolve(t, "sort=name"), cs); !reflect.DeepEqual(got, []string{"Apple", "apple", "banana", "Cherry"}) {
-		t.Errorf("name: %v", got)
-	}
-	base := time.Now()
-	a.Part.UpdatedAt, b.Part.UpdatedAt, c.Part.UpdatedAt, d.Part.UpdatedAt = base, base.Add(time.Second), base.Add(time.Second), base.Add(-time.Second)
-	if got := sel(t, resolve(t, "sort=-updatedAt"), []Candidate{a, b, c, d}); !reflect.DeepEqual(got, []string{"Apple", "apple", "banana", "Cherry"}) {
-		t.Errorf("-updatedAt (newest first, ties by id): %v", got)
-	}
-}
-
 func TestSelectKeysetPagination(t *testing.T) {
 	var cs []Candidate
 	for i := 0; i < 7; i++ {
@@ -228,43 +225,44 @@ func TestSelectKeysetPagination(t *testing.T) {
 			cs[i].Eff = nil
 		}
 	}
-	for _, qs := range []string{"sort=name", "sort=-updatedAt", "sort=param.{len}"} {
-		q := resolve(t, qs)
-		full, _, err := q.Select(cs, 100, "")
+	q := resolve(t, "sort=param.{len}")
+	full, _, err := q.Select(cs, 100, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var walked []string
+	cur := ""
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatal("too many pages")
+		}
+		page, next, err := q.Select(cs, 2, cur)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var walked []string
-		cur := ""
-		for pages := 0; ; pages++ {
-			if pages > 10 {
-				t.Fatal("too many pages")
-			}
-			page, next, err := q.Select(cs, 2, cur)
-			if err != nil {
-				t.Fatal(err)
-			}
-			walked = append(walked, names(page)...)
-			if next == nil {
-				break
-			}
-			cur = *next
+		walked = append(walked, names(page)...)
+		if next == nil {
+			break
 		}
-		if !reflect.DeepEqual(walked, names(full)) || len(walked) != 7 {
-			t.Errorf("%s: walked %v, full %v", qs, walked, names(full))
-		}
+		cur = *next
+	}
+	if !reflect.DeepEqual(walked, names(full)) || len(walked) != 7 {
+		t.Errorf("walked %v, full %v", walked, names(full))
 	}
 	// A cursor survives an insertion before it (keyset, not offset).
-	q := resolve(t, "sort=name")
 	_, next, _ := q.Select(cs, 3, "")
-	extra := cand("0-first", "", "")
+	want := names(full)[3:6]
+	extra := cand("0-first", "0.5", "mm")
 	page, _, err := q.Select(append([]Candidate{extra}, cs...), 3, *next)
-	if err != nil || !reflect.DeepEqual(names(page), []string{"d", "e", "f"}) {
-		t.Errorf("after insert: %v %v", names(page), err)
+	if err != nil || !reflect.DeepEqual(names(page), want) {
+		t.Errorf("after insert: %v %v, want %v", names(page), err, want)
 	}
 	// A cursor of another sort, or garbage, is a 400.
-	_, c1, _ := resolve(t, "sort=-updatedAt").Select(cs, 2, "")
-	for _, cur := range []string{*c1, "!!!", "e30"} {
+	other, err := resolve(t, "sort=-updatedAt").Sorter.cursorAt(cs[0].Part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cur := range []string{other, "!!!", "e30"} {
 		if _, _, err := q.Select(cs, 2, cur); errCode(err) != "invalid_request" {
 			t.Errorf("cursor %q: %v", cur, err)
 		}

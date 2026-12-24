@@ -423,7 +423,7 @@ paths:
       description: |
         Any authenticated user. Returns full part representations (including `effectiveParameters` and `missingParameters`), sorted as requested, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page).
 
-        Plain filters (`q`, `categoryId`, `status`, `isTemplate`, `variantOf`, `isVirtual`, `isPurchaseable`, `trackingMode`) are applied in the database; the parameter filters, `missingParameters` and the parameter sort are applied afterwards on the effective values (own or inherited from the template part). A part without an effective value never matches a parameter filter. Booleans are `true` or `false` only. A malformed id, a boolean other than `true`/`false` or an unknown enum value is 400 `invalid_request` with field errors. Unknown query parameters are ignored.
+        Plain filters (`q`, `categoryId`, `status`, `isTemplate`, `variantOf`, `isVirtual`, `isPurchaseable`, `trackingMode`) are applied in the database; the parameter filters, `missingParameters` and the parameter sort are applied afterwards on the effective values (own or inherited from the template part). All filters combine with every sort. A part without an effective value never matches a parameter filter. Booleans are `true` or `false` only. A malformed id, a boolean other than `true`/`false` or an unknown enum value is 400 `invalid_request` with field errors. Unknown query parameters are ignored.
 
         **Parameter filters (dynamic names).** OpenAPI cannot express wildcard parameter names, so the family is described here:
         - `param.{templateId}=value` equality; `param.{templateId}.min=value` and `param.{templateId}.max=value` an inclusive range (number templates only). `{templateId}` is a 24-character hex id; an unknown template is 400 `invalid_request`.
@@ -432,11 +432,11 @@ paths:
         - A number filter value is at most 96 characters (number, optional single space, unit); longer, empty or malformed values are 400 `invalid_request`. A number needs the longest valid number prefix followed by a known unit, so `1e3 mm` is 400 `unknown_unit`.
         - A part with no effective value for a template never matches a filter on it. An empty filter value is 400 `invalid_request`.
 
-        **Sort.** `sort=name` (default) orders by name case-insensitively, then id. `sort=-updatedAt` is newest first, then id. `sort=param.{templateId}` orders by the effective value (numbers by exact value converted to the base unit, others by string); parts without a value come last; ties are ordered by id. Paging is keyset based on the last item's sort key and id, so a cursor is only valid with the same `sort`.
+        **Sort.** `sort=name` (default) orders by name case-insensitively (the MongoDB collation `en` at strength 2: accents count, case does not), then id. `sort=-updatedAt` is newest first, then id. `sort=param.{templateId}` orders by the effective value (numbers by exact value converted to the base unit, others by string); parts without a value come last; ties are ordered by id. Paging is keyset based on the last item's sort key and id, so a cursor is only valid with the same `sort`. A parameter sort takes at most 20000 candidate parts (those the plain filters keep); above that it is 400 `invalid_request` with a field error on `sort`, code `out_of_range`: narrow the search, for example with `categoryId`.
       parameters:
         - name: q
           in: query
-          description: Case-insensitive substring of the name. An empty `q` is ignored.
+          description: Case-insensitive substring of the name, of the `mpn` of one of the part's manufacturer parts or of the `sku` of one of its supplier parts (active or inactive ones; the part's own status is filtered by `status`). An empty `q` is ignored.
           schema: {type: string}
         - name: categoryId
           in: query
@@ -472,7 +472,7 @@ paths:
           schema: {type: boolean}
         - name: sort
           in: query
-          description: "`name` (default), `-updatedAt` or `param.{templateId}`. Any other value, or an unknown template, is 400 `invalid_request`."
+          description: "`name` (default), `-updatedAt` or `param.{templateId}`. Any other value, or an unknown template, is 400 `invalid_request`, as is a parameter sort over more than 20000 candidate parts."
           schema: {type: string, default: name}
         - {$ref: "#/components/parameters/Cursor"}
         - name: limit
