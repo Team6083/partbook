@@ -155,7 +155,8 @@ const (
 	SourceTemplate = "template"
 )
 
-// MissingParameter names a required template without an effective value.
+// MissingParameter names a required template without an effective value (see
+// Effective).
 type MissingParameter struct {
 	TemplateID string `json:"templateId"`
 }

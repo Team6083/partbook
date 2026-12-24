@@ -235,7 +235,8 @@ and no roles there, and 403 `missing_role` everywhere else.
   part's values for parameters it does not set, each marked with its source
   (`own` or `template`). Nothing inherited is written to the database.
 - **Missing required parameters do not block writes.** A part response lists
-  `missingParameters`, and `GET /parts` can filter on them.
+  `missingParameters`, and `GET /parts` can filter on them. A template part
+  never lists any, because it may leave required values to its variants.
 - **Optimistic concurrency.** Every object has a `version`. `GET` of one
   object returns it as a strong `ETag` (`"12"`), and so does every write that
   returns the object. PATCH, PUT, DELETE, deactivate and activate must send

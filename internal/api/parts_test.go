@@ -617,11 +617,12 @@ func TestPartSearchPlainFilters(t *testing.T) {
 	if got := q("?variantOf=" + pSub["id"].(string)); !reflect.DeepEqual(got, []string{"sub variant"}) {
 		t.Errorf("variantOf: %v", got)
 	}
-	// missingParameters: root requires Length; subcategories inherit it.
-	if got := q("?missingParameters=true"); !reflect.DeepEqual(got, []string{"sub (a.b) part", "sub variant"}) {
+	// missingParameters: root requires Length; subcategories inherit it. The
+	// template part leaves it to its variant, which has no value either.
+	if got := q("?missingParameters=true"); !reflect.DeepEqual(got, []string{"sub variant"}) {
 		t.Errorf("missing true: %v", got)
 	}
-	if got := q("?missingParameters=false"); !reflect.DeepEqual(got, []string{"other part", "Root Part"}) {
+	if got := q("?missingParameters=false"); !reflect.DeepEqual(got, []string{"other part", "Root Part", "sub (a.b) part"}) {
 		t.Errorf("missing false: %v", got)
 	}
 	// Full representation on list items.

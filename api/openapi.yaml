@@ -468,7 +468,7 @@ paths:
           schema: {$ref: "#/components/schemas/TrackingMode"}
         - name: missingParameters
           in: query
-          description: "`true` only parts with at least one missing required parameter, `false` only parts with none."
+          description: "`true` only parts with an entry in `missingParameters`, `false` only parts without one. Template parts never have one."
           schema: {type: boolean}
         - name: sort
           in: query
@@ -1830,7 +1830,7 @@ components:
           items: {$ref: "#/components/schemas/PartEffectiveParameter"}
         missingParameters:
           type: array
-          description: Required category templates without an effective value. They never block writes.
+          description: Required category templates without an effective value. Always empty for a template part (`isTemplate` true), which may leave required values to its variants; a variant that neither sets nor inherits one lists it. Missing values never block writes.
           items: {$ref: "#/components/schemas/MissingParameter"}
     PartListManufacturerPart:
       type: object
