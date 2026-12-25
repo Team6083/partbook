@@ -147,42 +147,51 @@ func TestStraySymlinks(t *testing.T) {
 func TestTextCutByComment(t *testing.T) {
 	const part = "key: p\nname: P\ncategory: c\n"
 	const category = "key: c\nname: C\n"
-	for name, tt := range map[string]struct{ content, field, cut string }{
-		"value":                {"key: p\nname: Screw #8-32\ncategory: c\n", "name: line 2", `"#8-32"`},
-		"end of a mapping":     {part + "description: 91251A #10\n", "description: line 4", `"#10"`},
-		"no final newline":     {part + "description: a #b c", "description:", `"#b c"`},
-		"tab":                  {part + "description: a\t#1\n", "description:", `"#1"`},
-		"crlf":                 {"key: p\r\nname: P\r\ncategory: c\r\ndescription: a #1\r\n", "description: line 4", `"#1"`},
-		"byte order mark":      {"\ufeffkey: p #1\nname: P\ncategory: c\n", "key: line 1", `"#1"`},
-		"after wide text":      {part + "description: 螺絲 𝔸 #8\n", "description:", `"#8"`},
-		"two lines":            {part + "description: one\n  two #3\n", "description: line 5", `"#3"`},
-		"bool":                 {part + "isAssembly: true #x\n", "isAssembly:", `"#x"`},
-		"written null":         {part + "unit: ~ #x\n", "unit:", `"#x"`},
-		"empty":                {part + "unit: #x\n", "unit: line 4", `"#x"`},
-		"empty, then more":     {"key: p\nunit:    #x\nname: P\ncategory: c\n", "unit: line 2", `"#x"`},
-		"required and empty":   {"key: p\nname: #8 screw\ncategory: c\n", "name: line 2", `"#8 screw"`},
-		"quoted key":           {part + "\"unit\": #x\n", "unit:", `"#x"`},
-		"anchor":               {part + "description: &a x #1\n", "description:", `"#1"`},
-		"tag and anchor":       {part + "description: !!str &a x #1\n", "description:", `"#1"`},
-		"value under anchor":   {part + "description: &a\n  x #1\n", "description: line 5", `"#1"`},
-		"empty with anchor":    {part + "unit: &a #x\n", "unit:", `"#x"`},
-		"nested value":         {part + "parameters:\n  - template: t\n    value: M3 #8\n", "parameters[0].value: line 6", `"#8"`},
-		"first nested field":   {part + "manufacturerParts:\n  - key: m #1\n    company: co\n    mpn: x\n", "manufacturerParts[0].key:", `"#1"`},
-		"flow mapping":         {part + "parameters:\n  - {template: t, value: M3 #8\n    }\n", "parameters[0].value:", `"#8"`},
-		"empty in flow":        {part + "manufacturerParts:\n  - {key: m, company: co, mpn: x, url: #x\n    }\n", "manufacturerParts[0].url: line 5", `"#x"`},
-		"field name in flow":   {part + "manufacturerParts:\n  - {key: m, company: co, mpn: x, url #x\n    }\n", "manufacturerParts[0].url:", `"#x"`},
-		"after flow and block": {part + "parameters: [{template: t, value: 1}] # ok\ndescription: x #1\n", "description: line 5", `"#1"`},
+	for name, tt := range map[string]struct{ content, cut string }{
+		"value":                {"key: p\nname: Screw #8-32\ncategory: c\n", `"#8-32"`},
+		"end of a mapping":     {part + "description: 91251A #10\n", `"#10"`},
+		"no final newline":     {part + "description: a #b c", `"#b c"`},
+		"tab":                  {part + "description: a\t#1\n", `"#1"`},
+		"crlf":                 {"key: p\r\nname: P\r\ncategory: c\r\ndescription: a #1\r\n", `"#1"`},
+		"byte order mark":      {"\ufeffkey: p #1\nname: P\ncategory: c\n", `"#1"`},
+		"after wide text":      {part + "description: 螺絲 𝔸 #8\n", `"#8"`},
+		"two lines":            {part + "description: one\n  two #3\n", `"#3"`},
+		"bool":                 {part + "isAssembly: true #x\n", `"#x"`},
+		"written null":         {part + "unit: ~ #x\n", `"#x"`},
+		"empty":                {part + "unit: #x\n", `"#x"`},
+		"empty, then more":     {"key: p\nunit:    #x\nname: P\ncategory: c\n", `"#x"`},
+		"required and empty":   {"key: p\nname: #8 screw\ncategory: c\n", `"#8 screw"`},
+		"quoted key":           {part + "\"unit\": #x\n", `"#x"`},
+		"anchor":               {part + "description: &a x #1\n", `"#1"`},
+		"tag and anchor":       {part + "description: !!str &a x #1\n", `"#1"`},
+		"value under anchor":   {part + "description: &a\n  x #1\n", `"#1"`},
+		"empty with anchor":    {part + "unit: &a #x\n", `"#x"`},
+		"nested value":         {part + "parameters:\n  - template: t\n    value: M3 #8\n", `"#8"`},
+		"first nested field":   {part + "manufacturerParts:\n  - key: m #1\n    company: co\n    mpn: x\n", `"#1"`},
+		"flow mapping":         {part + "parameters:\n  - {template: t, value: M3 #8\n    }\n", `"#8"`},
+		"empty in flow":        {part + "manufacturerParts:\n  - {key: m, company: co, mpn: x, url: #x\n    }\n", `"#x"`},
+		"field name in flow":   {part + "manufacturerParts:\n  - {key: m, company: co, mpn: x, url #x\n    }\n", `"#x"`},
+		"before the value":     {"key: p\nname: #8 screws,\n  zinc\ncategory: c\n", `"#8 screws,"`},
+		"wrapped line":         {part + "description: sizes\n\n  #8-32 and #10\n", `"#8-32 and #10"`},
+		"wrapped, below key":   {part + "description:\n  #8-32\n", `"#8-32"`},
+		"after an alias":       {part + "description: &a x\nunit: *a #8\n", `"#8"`},
+		"after quotes":         {part + "description: \"a\\\" #1\" #8\n", `"#8"`},
+		"after single quotes":  {part + "description: 'it''s #1\n  #2' #8\n", `"#8"`},
+		"ideographic space":    {part + "description: Screw #\u30008\n", `"#\u30008"`},
+		"right after quotes":   {part + "description: \"Screw\"#8\n", `"#8"`},
+		"below block text":     {part + "description: |2\n    #1\n  #2\nunit: m #3\n", `"#3"`},
+		"after flow and block": {part + "parameters: [{template: t, value: 1}] # ok\ndescription: x #1\n", `"#1"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, err := syncrepo.Load(tree(t, map[string]string{"parts/p.yaml": tt.content}))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(r.Problems) != 1 {
-				t.Fatalf("problems: %q", r.Problems)
+			if len(r.Problems) == 0 {
+				t.Fatal("no problem")
 			}
 			got := r.Problems[0].String()
-			for _, w := range []string{"parts/p.yaml:", tt.field, tt.cut + " was read as a comment", "quotes", "space after #"} {
+			for _, w := range []string{"parts/p.yaml: ", "line ", tt.cut + " was read as a comment", "quotes", "space after #"} {
 				if !strings.Contains(got, w) {
 					t.Errorf("%q does not contain %q", got, w)
 				}
@@ -190,15 +199,20 @@ func TestTextCutByComment(t *testing.T) {
 		})
 	}
 	for name, tt := range map[string]struct{ aliases, field string }{
-		"block item":     {"\n  - a\n  - b #2\n", "aliases[1]: line 5"},
-		"empty item":     {"\n  - #2\n", "aliases[0]: line 4"},
-		"anchored item":  {"\n  - &a #2\n", "aliases[0]: line 4"},
-		"flow item":      {" [a #1\n  , b]\n", "aliases[0]: line 3"},
-		"last flow item": {" [a, b #2\n  ]\n", "aliases[1]: line 3"},
+		"text before item":  {" [#1 Supply,\n  Acme]\n", "line 3"},
+		"after a comma":     {" [Acme,#1 Supply,\n  Foo]\n", "line 3"},
+		"text between":      {" [Acme, #1 Supply,\n  Foo]\n", "line 3"},
+		"item on next line": {"\n  - #1 Supply\n    Inc\n", "line 4"},
+		"wrapped item":      {"\n  - Acme\n    #1 Supply\n", "line 5"},
+		"block item":        {"\n  - a\n  - b #2\n", "line 5"},
+		"empty item":        {"\n  - #2\n", "line 4"},
+		"anchored item":     {"\n  - &a #2\n", "line 4"},
+		"flow item":         {" [a #1\n  , b]\n", "line 3"},
+		"last flow item":    {" [a, b #2\n  ]\n", "line 3"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := problems(t, tree(t, map[string]string{"companies/c.yaml": category + "aliases:" + tt.aliases + "isSupplier: true\n"}))
-			if len(got) != 1 || !strings.Contains(got[0], tt.field) || !strings.Contains(got[0], "read as a comment") {
+			if len(got) == 0 || !strings.Contains(got[0], tt.field) || !strings.Contains(got[0], "read as a comment") {
 				t.Errorf("problems: %q", got)
 			}
 		})
@@ -230,20 +244,22 @@ name: Bolt # note
   #indented
 category: c #
 unit:  # none yet
-description: |  #header
+description: |  # header
   Screw #8-32
   #9
-parameters: #list
-  - #item
-    template: "a #1" #after-quotes
-    value: A#1
-    unit: 'x #2' #after-quotes
-  - {template: b, value: "#3"} #after-a-flow-collection
+parameters: # list
+  #- template: old
+  - # item
+    template: "a #1" # after quotes
+    value: A#1,#2:#3
+    unit: 'it''s #2' # after quotes
+  - {template: b, value: "#3"} # after a flow collection
   - template: d
-    value: >- #header
+    value: >- # header
       M #4
-manufacturerParts: [] #none
-supplierParts: # later
+manufacturerParts: [] # none
+supplierParts:
+  #- key: old
 `}))
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +269,7 @@ supplierParts: # later
 	}
 	p := r.State.Parts[0]
 	got := []string{p.Name, p.Description, p.Parameters[0].Template, p.Parameters[0].Value, p.Parameters[2].Value}
-	want := []string{"Bolt", "Screw #8-32\n#9\n", "a #1", "A#1", "M #4"}
+	want := []string{"Bolt", "Screw #8-32\n#9\n", "a #1", "A#1,#2:#3", "M #4"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}

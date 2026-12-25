@@ -65,8 +65,9 @@ jobs:
           fi
           partbook-sync preview --markdown "$RUNNER_TEMP/preview.md" "${args[@]}"
       - name: Comment on the pull request
-        # Also when the preview failed.
-        if: ${{ !cancelled() }}
+        # Also when the preview failed. Not on a closed or merged pull request,
+        # which can be edited too: its comment is what was reviewed.
+        if: ${{ !cancelled() && github.event.pull_request.state == 'open' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,7 +78,7 @@ jobs:
           body="$RUNNER_TEMP/comment.md"
           {
             echo '<!-- partbook-preview -->'
-            printf 'Preview for commit %s.\n\n' "$HEAD_SHA"
+            printf 'Preview of merging commit %s.\n\n' "$HEAD_SHA"
             if [ -f "$report" ]; then
               cat "$report"
             else

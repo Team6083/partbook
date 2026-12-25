@@ -60,8 +60,11 @@ parts/            one part per file, with its manufacturer and supplier parts
 - Text is taken as written: `mpn: 0805`, `value: 10.0`, `value: 1e3` and
   `name: no` need no quotes. `true` and `false` are the only booleans.
 - A `#` after a space starts a comment, so `name: Screw #8-32` would be read as
-  `Screw`. When no space follows that `#` and the value has no quotes, it is an
-  error: write `name: "Screw #8-32"`, or `name: Screw # a comment`.
+  `Screw`. A comment that follows something on its line therefore needs a space
+  after the `#`; without one it is an error. Write `name: "Screw #8-32"`, or
+  `name: Screw # a comment`. The same holds for a line of its own that starts
+  with `#` where the text of an unquoted value could go on. Other lines of their
+  own may start with `#x`.
 
 The fields are those of the [state](external-sources.md#the-state); a field
 that is left out is empty or has its default. A working directory is in

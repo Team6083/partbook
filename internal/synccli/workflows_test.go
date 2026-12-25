@@ -497,7 +497,7 @@ func TestCommentScript(t *testing.T) {
 		nasty  = "## partbook preview\n\n`a` \"b\" 'c' $(touch injected) ${HOME} `touch injected` %s \\n\n@"
 		marker = "<!-- partbook-preview -->\n"
 		head   = "0123456789abcdef0123456789abcdef01234567"
-		commit = "Preview for commit " + head + ".\n\n"
+		commit = "Preview of merging commit " + head + ".\n\n"
 		bot    = "github-actions[bot]"
 		list   = "GET repos/o/r/issues/7/comments"
 		post   = "POST repos/o/r/issues/7/comments"
