@@ -96,7 +96,12 @@ func Load(dir string) (*Repo, error) {
 		}
 	}
 	for _, f := range folders {
-		r.walk(dir, f)
+		// git keeps no empty folders: a missing one is an empty list.
+		// Only a folder with exactly this name: where case does not count, as on
+		// macOS, "parts" would open the "Parts" that is reported already.
+		if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == f }) {
+			r.walk(dir, f)
+		}
 	}
 	for _, e := range entries {
 		// A folder such as "Parts" is reported already.
@@ -164,10 +169,6 @@ func (r *Repo) walk(dir, folder string) {
 		rel = filepath.ToSlash(rel)
 		switch {
 		case err != nil:
-			// git keeps no empty folders: a missing one is an empty list.
-			if name == root && errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
 			var pe *fs.PathError
 			if errors.As(err, &pe) {
 				err = pe.Err
