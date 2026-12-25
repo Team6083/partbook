@@ -63,8 +63,8 @@ delete an **inactive** part, manufacturer part or supplier part.
 - A field that is left out is empty or has its default. It does not mean
   "leave unchanged".
 - The `gtin` (product barcode) of a supplier part is a string of 8, 12, 13 or
-  14 digits with a correct check digit, such as `"012345678905"`, never a
-  number. It is optional and stored as given.
+  14 digits with a correct check digit and not all zeros, such as
+  `"012345678905"`, never a number. It is optional and stored as given.
 - References (`parent`, `category`, `variantOf`, `template`, `company`,
   `manufacturerPart`) are keys of records in the same state, never ids. You
   cannot refer to an object that the source does not own.
@@ -87,6 +87,11 @@ A key is how partbook recognises a record from one apply to the next.
   used for another kind of record.
 - A manufacturer part or supplier part cannot move to another part; use a new
   key.
+- The key of a category, template or company that an apply deletes is free only
+  after that apply. A record of another kind that uses it in the same apply has
+  an error on `key` ("the key belongs to a record of another type"), and nothing
+  is written. Give the new record another key, or apply twice: first without
+  both records, then with the new one.
 
 ### Removing records
 

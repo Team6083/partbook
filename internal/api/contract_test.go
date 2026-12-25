@@ -121,6 +121,42 @@ func TestNoChangeModification(t *testing.T) {
 	})
 }
 
+// A value of the wrong JSON type is named like any other invalid field, and
+// no Go type name reaches the client.
+func TestWrongType(t *testing.T) {
+	e := newEnv(t)
+	cat := e.category("c", nil)
+	part := e.newPart("p", cat, nil)
+	for _, tc := range []struct {
+		method, path   string
+		body           obj
+		field, message string
+	}{
+		{"POST", "/parts", obj{"name": 1, "categoryId": cat["id"]}, "name", "must be a string"},
+		{"POST", "/parts", obj{"name": "n", "categoryId": cat["id"], "parameters": []any{obj{"templateId": "x", "value": 5}}},
+			"parameters.value", "must be a string"},
+		{"PATCH", partPath(part), obj{"isVirtual": "yes"}, "isVirtual", "must be true or false"},
+		{"POST", "/companies", obj{"name": "n", "isSupplier": true, "aliases": "a"}, "aliases", "must be a list"},
+		{"POST", "/imports", obj{"parts": obj{}}, "parts", "must be a list"},
+		{"POST", "/external-sources/repo/preview", obj{"parts": []any{obj{"supplierParts": []any{obj{"packQuantity": 2}}}}},
+			"parts.supplierParts.packQuantity", "must be a string"},
+	} {
+		token, headers := "carol", map[string]string{}
+		if strings.HasPrefix(tc.path, "/external-sources/") {
+			token = "pat" // may run external sources
+		}
+		if tc.method == "PATCH" {
+			headers["If-Match"] = `"1"`
+		}
+		code, out := e.callH(tc.method, tc.path, token, tc.body, headers)
+		d := errBody(t, code, 400, "invalid_request", out)
+		want := []any{obj{"field": tc.field, "code": "invalid", "message": tc.message}}
+		if !reflect.DeepEqual(d["fields"], want) {
+			t.Errorf("%s %s: %v, want %v", tc.method, tc.path, out, want)
+		}
+	}
+}
+
 func TestUnknownFields(t *testing.T) {
 	e := newEnv(t)
 	cat := e.category("c", nil)

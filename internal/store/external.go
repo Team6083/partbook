@@ -118,7 +118,13 @@ func (s *Store) WriteManaged(ctx context.Context, actor Actor, source string, wr
 				after[f] = t.After
 			}
 		}
-		audits = append(audits, audit{w.Action, w.Kind.ObjectType, id, DiffSnapshots(before, after)})
+		var changes []Change
+		if w.After == nil {
+			changes = DiffDelete(before)
+		} else {
+			changes = DiffSnapshots(before, after)
+		}
+		audits = append(audits, audit{w.Action, w.Kind.ObjectType, id, changes})
 	}
 	for _, b := range []*batches{&deletes, &deactivations, &parks, &replaces, &inserts} {
 		for i, k := range b.kinds {

@@ -1,9 +1,13 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/team6083/partbook/internal/store"
@@ -341,6 +345,181 @@ func TestMigrateManagedByUnique(t *testing.T) {
 			if got := mongo.IsDuplicateKeyError(err); got != c.dup || (!c.dup && err != nil) {
 				t.Errorf("%s case %d: %v", coll, i, err)
 			}
+		}
+	}
+}
+
+// indexDocs returns the index documents of every collection by
+// "collection/name".
+func indexDocs(t *testing.T, db *mongo.Database) map[string]bson.M {
+	t.Helper()
+	ctx := context.Background()
+	out := map[string]bson.M{}
+	for _, coll := range store.Collections {
+		cur, err := db.Collection(coll).Indexes().List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var docs []bson.M
+		if err := cur.All(ctx, &docs); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range docs {
+			out[coll+"/"+d["name"].(string)] = d
+		}
+	}
+	return out
+}
+
+func replaceIndex(t *testing.T, db *mongo.Database, coll, name string, keys bson.D, opts *options.IndexOptionsBuilder) {
+	t.Helper()
+	ctx := context.Background()
+	indexes := db.Collection(coll).Indexes()
+	if err := indexes.DropOne(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := indexes.CreateOne(ctx, mongo.IndexModel{Keys: keys, Options: opts.SetName(name)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// logs captures what is logged while the test runs.
+func logs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+func TestMigrateRebuildsChangedIndex(t *testing.T) {
+	ctx := context.Background()
+	st := testutil.NewStore(t)
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatal(err)
+	}
+	wanted := indexDocs(t, st.DB)
+	buf := logs(t)
+
+	// One change of each compared part, on indexes that are not unique.
+	replaceIndex(t, st.DB, store.Parts, "categoryId", bson.D{{Key: "categoryId", Value: -1}}, options.Index())
+	replaceIndex(t, st.DB, store.Parts, "name_id_ci", bson.D{{Key: "name", Value: 1}, {Key: "_id", Value: 1}},
+		options.Index().SetCollation(&options.Collation{Locale: "en", Strength: 2, NumericOrdering: true}))
+	replaceIndex(t, st.DB, store.AuditEvents, "importId_at_id",
+		bson.D{{Key: "importId", Value: 1}, {Key: "at", Value: 1}, {Key: "_id", Value: 1}}, options.Index())
+	replaceIndex(t, st.DB, store.Parts, "status", bson.D{{Key: "status", Value: 1}},
+		options.Index().SetExpireAfterSeconds(3600))
+	// Unique where it must not be.
+	replaceIndex(t, st.DB, store.SupplierParts, "partId", bson.D{{Key: "partId", Value: 1}}, options.Index().SetUnique(true))
+	// An index partbook does not know.
+	if _, err := st.DB.Collection(store.Parts).Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "description", Value: 1}}, Options: options.Index().SetName("operators_own")}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatal(err)
+	}
+	got := indexDocs(t, st.DB)
+	if got["parts/operators_own"] == nil {
+		t.Error("an unknown index was dropped")
+	}
+	delete(got, "parts/operators_own")
+	if !reflect.DeepEqual(got, wanted) {
+		t.Errorf("indexes:\n got %v\nwant %v", got, wanted)
+	}
+	for _, name := range []string{"categoryId", "name_id_ci", "importId_at_id", "status", "partId"} {
+		if !strings.Contains(buf.String(), "index="+name+"\n") {
+			t.Errorf("no log line for %s: %s", name, buf)
+		}
+	}
+	if n := strings.Count(buf.String(), "rebuilding"); n != 5 {
+		t.Errorf("%d rebuilds, want 5: %s", n, buf)
+	}
+
+	// Nothing differs any more, whatever defaults the server filled in.
+	buf.Reset()
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("second run: %s", buf)
+	}
+}
+
+func TestMigrateRefusesChangedUniqueIndex(t *testing.T) {
+	ctx := context.Background()
+	st := testutil.NewStore(t)
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatal(err)
+	}
+	// Case-sensitive instead of case-insensitive, and another filter.
+	replaceIndex(t, st.DB, store.Companies, "name_ci_unique", bson.D{{Key: "name", Value: 1}}, options.Index().SetUnique(true))
+	replaceIndex(t, st.DB, store.ManufacturerParts, "companyId_mpn_ci_active_unique",
+		bson.D{{Key: "companyId", Value: 1}, {Key: "mpn", Value: 1}},
+		options.Index().SetUnique(true).SetCollation(store.CICollation()))
+	// A change that could be made waits for the refused ones.
+	replaceIndex(t, st.DB, store.Parts, "categoryId", bson.D{{Key: "categoryId", Value: -1}}, options.Index())
+	before := indexDocs(t, st.DB)
+
+	err := store.Migrate(ctx, st.DB)
+	if err == nil {
+		t.Fatal("migrate succeeded")
+	}
+	for _, want := range []string{
+		`unique index "name_ci_unique" on companies`, "(collation differs)", `db.getCollection("companies").dropIndex("name_ci_unique")`,
+		`unique index "companyId_mpn_ci_active_unique" on manufacturerParts`, "(partial filter differs)",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
+	}
+	if !reflect.DeepEqual(indexDocs(t, st.DB), before) {
+		t.Error("indexes were changed")
+	}
+
+	// What the message says to do works.
+	for coll, name := range map[string]string{store.Companies: "name_ci_unique", store.ManufacturerParts: "companyId_mpn_ci_active_unique"} {
+		if err := st.DB.Collection(coll).Indexes().DropOne(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrateDropsRetiredIndexes(t *testing.T) {
+	ctx := context.Background()
+	st := testutil.NewStore(t)
+	// As the first versions created them.
+	for coll, models := range map[string][]mongo.IndexModel{
+		store.ManufacturerParts: {{Keys: bson.D{{Key: "companyId", Value: 1}, {Key: "mpn", Value: 1}},
+			Options: options.Index().SetName("companyId_mpn_ci_unique").SetUnique(true).SetCollation(store.CICollation())}},
+		store.SupplierParts: {{Keys: bson.D{{Key: "companyId", Value: 1}, {Key: "sku", Value: 1}},
+			Options: options.Index().SetName("companyId_sku_ci_unique").SetUnique(true).SetCollation(store.CICollation()).
+				SetPartialFilterExpression(bson.D{{Key: "sku", Value: bson.D{{Key: "$type", Value: "string"}}}})}},
+		store.AuditEvents: {
+			{Keys: bson.D{{Key: "at", Value: -1}}, Options: options.Index().SetName("at_desc")},
+			{Keys: bson.D{{Key: "importId", Value: 1}, {Key: "at", Value: 1}}, Options: options.Index().SetName("importId_at")},
+			{Keys: bson.D{{Key: "actor.id", Value: 1}, {Key: "at", Value: -1}}, Options: options.Index().SetName("actor.id_at")},
+		},
+	} {
+		if _, err := st.DB.Collection(coll).Indexes().CreateMany(ctx, models); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatal(err)
+	}
+	got := indexDocs(t, st.DB)
+	for _, gone := range []string{
+		"manufacturerParts/companyId_mpn_ci_unique", "supplierParts/companyId_sku_ci_unique",
+		"auditEvents/at_desc", "auditEvents/importId_at", "auditEvents/actor.id_at",
+	} {
+		if got[gone] != nil {
+			t.Errorf("%s was not dropped", gone)
 		}
 	}
 }

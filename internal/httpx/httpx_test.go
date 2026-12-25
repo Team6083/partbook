@@ -3,6 +3,7 @@ package httpx_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -313,6 +314,62 @@ func TestDecodeJSONUnknownFieldPaths(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s: fields %v, want %v", tt.body, got, tt.want)
+		}
+	}
+}
+
+// A value of the wrong JSON type is a field error in the terms of the API.
+func TestDecodeJSONWrongType(t *testing.T) {
+	type Base struct {
+		Flag bool `json:"flag"`
+	}
+	type item struct {
+		Value string  `json:"value"`
+		Ratio float64 `json:"ratio"`
+	}
+	type body struct {
+		Base
+		Name  string                  `json:"name"`
+		Count *int                    `json:"count"`
+		Items []item                  `json:"items"`
+		One   *item                   `json:"one"`
+		Opt   optional.Optional[int]  `json:"opt"`
+		Deep  optional.Optional[item] `json:"deep"`
+		Map   map[string]string       `json:"map"`
+	}
+	for _, tc := range []struct{ body, field, message string }{
+		{`{"name":1}`, "name", "must be a string"},
+		{`{"count":"1"}`, "count", "must be a number"},
+		{`{"count":1.5}`, "count", "must be a whole number"},
+		{`{"flag":"yes"}`, "flag", "must be true or false"},
+		{`{"items":{}}`, "items", "must be a list"},
+		{`{"items":[1]}`, "items", "must be an object"},
+		{`{"items":[{},{"value":2}]}`, "items.value", "must be a string"},
+		{`{"one":{"ratio":"x"}}`, "one.ratio", "must be a number"},
+		{`{"one":[]}`, "one", "must be an object"},
+		{`{"opt":true}`, "opt", "must be a number"},
+		{`{"deep":{"value":false}}`, "deep.value", "must be a string"},
+		{`{"deep":""}`, "deep", "must be an object"},
+		{`{"map":1}`, "map", "must be an object"},
+		{`[]`, "", "the request body must be an object"},
+		{`"x"`, "", "the request body must be an object"},
+	} {
+		var v body
+		err := httpx.DecodeJSON(httptest.NewRequest("POST", "/", strings.NewReader(tc.body)), &v)
+		var ae *apierr.Error
+		if !errors.As(err, &ae) || ae.Status != 400 || ae.Code != "invalid_request" {
+			t.Errorf("%s: %v", tc.body, err)
+			continue
+		}
+		if tc.field == "" {
+			if ae.Message != tc.message || ae.Details["fields"] != nil {
+				t.Errorf("%s: %q %v", tc.body, ae.Message, ae.Details)
+			}
+			continue
+		}
+		want := []apierr.FieldError{{Field: tc.field, Code: "invalid", Message: tc.message}}
+		if !reflect.DeepEqual(ae.Details["fields"], want) || strings.Contains(ae.Message, "Go ") {
+			t.Errorf("%s: %q %#v, want %#v", tc.body, ae.Message, ae.Details["fields"], want)
 		}
 	}
 }

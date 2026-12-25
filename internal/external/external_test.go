@@ -366,7 +366,17 @@ func TestRemovalAndReactivation(t *testing.T) {
 	}
 	del := e.events(bson.D{{Key: "objectId", Value: tmpID.Hex()}, {Key: "action", Value: "delete"}})
 	if len(del) != 1 || !slices.Contains(changeFields(del[0].Changes), "parameters[0].templateId") {
-		t.Errorf("delete events %+v", del)
+		t.Fatalf("delete events %+v", del)
+	}
+	// The event also says who made the object and what its last version was,
+	// which the report, comparing content only, does not list.
+	for _, f := range []string{"createdAt", "createdBy.id", "updatedAt", "updatedBy.id", "version"} {
+		if !slices.Contains(changeFields(del[0].Changes), f) {
+			t.Errorf("delete event lacks %s: %+v", f, del[0].Changes)
+		}
+		if slices.Contains(changeFields(item(t, rep, "tmp").Changes), f) {
+			t.Errorf("report lists %s", f)
+		}
 	}
 	if d := e.doc("r-10k"); d["status"] != "inactive" || d["version"] != int32(2) {
 		t.Errorf("part %v", d)
@@ -949,5 +959,179 @@ func TestAuditInsertOrder(t *testing.T) {
 		return cmp.Or(cmp.Compare(a.ObjectType, b.ObjectType), cmp.Compare(a.ObjectID, b.ObjectID))
 	}) {
 		t.Errorf("events %s", dumpJSON(events))
+	}
+}
+
+// The key of a deleted record is free only after the apply that deletes it,
+// as docs/external-sources.md says.
+func TestKeyOfADeletedRecordAndAnotherType(t *testing.T) {
+	e := newEnv(t)
+	s := base()
+	s.Categories = append(s.Categories, external.Category{Key: "spare", Path: "c/spare.yaml", Name: "Spare"})
+	e.apply(s)
+
+	next := base()
+	next.Companies = append(next.Companies, external.Company{Key: "spare", Path: "co/spare.yaml", Name: "Spare", IsSupplier: true})
+	// Two items have the key: the category that would go and the new company.
+	rep := e.refused(next)
+	i := slices.IndexFunc(rep.Items, func(it external.Item) bool { return it.Key == "spare" && it.Kind == imports.KindCompanies })
+	if i < 0 || len(rep.Items[i].Errors) != 1 || rep.Items[i].Errors[0].Field != "key" ||
+		rep.Items[i].Errors[0].Details["fieldCode"] != "duplicate" {
+		t.Fatalf("report %s", dumpJSON(rep))
+	}
+
+	// The workaround: apply without both, then with the new record.
+	e.apply(base())
+	e.apply(next)
+	if d := e.doc("spare"); d == nil || d["isSupplier"] != true {
+		t.Errorf("company %v", d)
+	}
+}
+
+// Two categories change places in the tree, keeping names that are only unique
+// because of their parents: in between, two siblings would have one name.
+func TestCategoriesSwapParents(t *testing.T) {
+	for name, names := range map[string]struct{ before, after [2]string }{
+		"parents only":     {[2]string{"Same", "Same"}, [2]string{"Same", "Same"}},
+		"parents and name": {[2]string{"One", "Two"}, [2]string{"Two", "One"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			s := base()
+			n := len(s.Categories)
+			s.Categories = append(s.Categories,
+				external.Category{Key: "left", Path: "c/l", Name: "Left"},
+				external.Category{Key: "right", Path: "c/r", Name: "Right"},
+				external.Category{Key: "a", Path: "c/a", Name: names.before[0], Parent: ptr("left")},
+				external.Category{Key: "b", Path: "c/b", Name: names.before[1], Parent: ptr("right")},
+				external.Category{Key: "below", Path: "c/below", Name: "Below", Parent: ptr("a")})
+			e.apply(s)
+
+			a, b := &s.Categories[n+2], &s.Categories[n+3]
+			a.Parent, b.Parent = ptr("right"), ptr("left")
+			a.Name, b.Name = names.after[0], names.after[1]
+			if rep := e.apply(s); rep.Summary.Update != 2 {
+				t.Fatalf("report %s", dumpJSON(rep))
+			}
+			for i, c := range []struct{ key, parent string }{{"a", "right"}, {"b", "left"}} {
+				d := e.doc(c.key)
+				if d["parentId"] != e.id(c.parent) || d["name"] != names.after[i] || d["version"] != int32(2) {
+					t.Errorf("%s: %v", c.key, d)
+				}
+			}
+			if got := e.doc("below")["ancestorIds"].(bson.A); !reflect.DeepEqual(got, bson.A{e.id("right"), e.id("a")}) {
+				t.Errorf("ancestors %v", got)
+			}
+		})
+	}
+}
+
+// Of two first applies of a new source at the same time, one writes its state
+// and the other is told to start over.
+func TestConcurrentFirstApplies(t *testing.T) {
+	e := newEnv(t)
+	// Several sources, as one race does not take every path.
+	for round := range 20 {
+		source := fmt.Sprintf("new%d", round)
+		states := [2]external.State{}
+		for i := range states {
+			// Nothing in common, so that a mix of the two would be stored.
+			id := fmt.Sprintf("%d-%d", round, i)
+			states[i] = external.State{
+				Categories: []external.Category{{Key: "cat-" + id, Path: "c", Name: "Cat " + id}},
+				Companies:  []external.Company{{Key: "co-" + id, Path: "co", Name: "Co " + id, IsSupplier: true}},
+			}
+		}
+		var wg sync.WaitGroup
+		var errs [2]error
+		var reps [2]*external.Report
+		start := make(chan struct{})
+		for i := range states {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				reps[i], errs[i] = e.ext.Apply(e.ctx, actor, source, 1, noLimit, states[i])
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		winner := slices.Index(errs[:], nil)
+		if winner < 0 || errs[1-winner] == nil {
+			t.Fatalf("%s: errors %v", source, errs)
+		}
+		var ae *apierr.Error
+		if !errors.As(errs[1-winner], &ae) || ae.Code != apierr.CodeVersionConflict || ae.Details["version"] != 2 {
+			t.Fatalf("%s: loser got %v", source, errs[1-winner])
+		}
+		if reps[winner].Failed() || e.version(source) != 2 {
+			t.Fatalf("%s: report %s", source, dumpJSON(reps[winner]))
+		}
+		var keys []string
+		for _, coll := range []string{store.Categories, store.Companies} {
+			cur, err := e.st.DB.Collection(coll).Find(e.ctx, bson.D{{Key: "managedBy.source", Value: source}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var docs []struct {
+				ManagedBy store.ManagedBy `bson:"managedBy"`
+			}
+			if err := cur.All(e.ctx, &docs); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range docs {
+				keys = append(keys, d.ManagedBy.Key)
+			}
+		}
+		id := fmt.Sprintf("%d-%d", round, winner)
+		if !slices.Equal(keys, []string{"cat-" + id, "co-" + id}) {
+			t.Fatalf("%s: stored %v, winner %d", source, keys, winner)
+		}
+	}
+}
+
+// A document that changed between the read and the write of an apply is not
+// overwritten or deleted.
+func TestWriteManagedVersionCondition(t *testing.T) {
+	e := newEnv(t)
+	e.apply(base())
+	id := e.id("yageo")
+	coll := e.st.DB.Collection(store.Companies)
+	var read sourcing.Company
+	if err := coll.FindOne(e.ctx, bson.D{{Key: "_id", Value: id}}).Decode(&read); err != nil {
+		t.Fatal(err)
+	}
+	// Someone else writes.
+	if _, err := coll.UpdateOne(e.ctx, bson.D{{Key: "_id", Value: id}}, bson.D{
+		{Key: "$set", Value: bson.D{{Key: "description", Value: "newer"}}},
+		{Key: "$inc", Value: bson.D{{Key: "version", Value: 1}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := e.dump()
+	for name, w := range map[string]struct {
+		action string
+		after  bool
+		park   bson.D
+	}{
+		"replace":            {action: store.ActionUpdate, after: true},
+		"park and replace":   {action: store.ActionUpdate, after: true, park: bson.D{{Key: "name", Value: "parked"}}},
+		"deactivation write": {action: store.ActionDeactivate, after: true},
+		"delete":             {action: store.ActionDelete},
+	} {
+		old, next := read, read
+		next.Description = "older"
+		write := store.ManagedWrite{Kind: sourcing.CompanyKind, Action: w.action, Before: &old, Park: w.park}
+		if w.after {
+			write.After = &next
+		}
+		err := e.st.WithTransaction(e.ctx, func(ctx context.Context) error {
+			return e.st.WriteManaged(ctx, actor, "repo", []store.ManagedWrite{write})
+		})
+		if err == nil || !strings.Contains(err.Error(), "applied to 0 of 1") {
+			t.Errorf("%s: %v", name, err)
+		}
+		e.same(before)
 	}
 }
