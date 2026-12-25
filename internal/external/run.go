@@ -27,6 +27,9 @@ type object struct {
 	// adopting marks a record that takes over an object partbook manages,
 	// successfully or not; adopted that it has that object's id.
 	adopting, adopted bool
+	// truncated marks a record with a list over its limit. Its document is not
+	// what was sent, so the report has no changes for it.
+	truncated bool
 }
 
 // rewrites reports whether the run changes a stored document in place.
@@ -370,6 +373,7 @@ func limit[T any](o *object, field string, list []T, max int) []T {
 	if len(list) <= max {
 		return list
 	}
+	o.truncated = true
 	o.invalid(field, domain.FieldTooLong, "must have at most "+itoa(max)+" entries")
 	return list[:max]
 }
@@ -470,6 +474,7 @@ func (r *run) build(ctx context.Context, state State) error {
 		})
 		c.fail(err)
 		if len(in.Aliases) > sourcing.MaxAliases { // reported by BuildCompany
+			c.truncated = true
 			doc.Aliases, doc.NameKeys = doc.Aliases[:sourcing.MaxAliases], doc.NameKeys[:sourcing.MaxAliases+1]
 		}
 		c.old = lookup(r.stored.companies, c.id)

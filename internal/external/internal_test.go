@@ -78,6 +78,56 @@ func TestFoldAgreesWithMongoDB(t *testing.T) {
 	}
 }
 
+// countdown is a context that is done after left calls of Err.
+type countdown struct {
+	context.Context
+	left int
+}
+
+func (c *countdown) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// Every check of the context ends the work, wherever it happens.
+func TestStopsAtEveryCheckOfTheContext(t *testing.T) {
+	co := "co"
+	s := State{
+		Categories:         []Category{{Key: "c", Path: "c", Name: "c"}},
+		ParameterTemplates: []ParameterTemplate{{Key: "t", Path: "t", Name: "t", Type: "text"}},
+		Companies:          []Company{{Key: co, Path: co, Name: co, IsSupplier: true, IsManufacturer: true}},
+		Parts: []Part{{Key: "p", Path: "p", Name: "p", Category: "c",
+			ManufacturerParts: []ManufacturerPart{{Key: "m", Company: co, MPN: "m"}},
+			SupplierParts:     []SupplierPart{{Key: "s", Company: co, SKU: &co}}}},
+	}
+	for name, c := range map[string]struct {
+		run    func(context.Context) error
+		checks int
+	}{
+		// categories, templates, companies and four loops over the parts
+		"build": {func(ctx context.Context) error { return newRun(nil, store.Actor{}, "repo").build(ctx, s) }, 7},
+		// category depths, and each type of record but parts
+		"checkState": {func(ctx context.Context) error {
+			r := newRun(nil, store.Actor{}, "repo")
+			if err := r.build(context.Background(), s); err != nil {
+				return err
+			}
+			return r.checkState(ctx)
+		}, 6},
+	} {
+		for n := range c.checks {
+			if err := c.run(&countdown{context.Background(), n}); !errors.Is(err, context.Canceled) {
+				t.Errorf("%s, done at check %d: %v", name, n+1, err)
+			}
+		}
+		if err := c.run(&countdown{context.Background(), c.checks}); err != nil {
+			t.Errorf("%s has more than %d checks: %v", name, c.checks, err)
+		}
+	}
+}
+
 func TestStopsWhenTheContextIsDone(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -75,6 +75,12 @@ func TestNestedListLimits(t *testing.T) {
 			t.Errorf("%s: %+v", w.key, got)
 		}
 	}
+	// The records are cut to the limits, which is not a change anybody asked for.
+	for _, it := range rep.Items {
+		if it.Key != last && len(it.Changes) > 0 {
+			t.Errorf("%s: changes %+v", it.Key, it.Changes)
+		}
+	}
 	if rep.Summary.Errors != 5 {
 		t.Errorf("%d errors, want 5: %s", rep.Summary.Errors, dumpJSON(rep))
 	}

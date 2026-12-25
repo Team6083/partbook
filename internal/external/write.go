@@ -134,6 +134,9 @@ func (r *run) settle(o *object, old, next store.Doc, oldRows, rows []catalog.Cat
 			return nil
 		}
 	}
+	if o.truncated {
+		return nil
+	}
 	var before, after any
 	if old != nil {
 		before = r.names.record(old, oldRows)
