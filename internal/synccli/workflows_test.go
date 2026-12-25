@@ -539,7 +539,7 @@ func TestCommentScript(t *testing.T) {
 			env := []string{"PATH=" + stub + ":" + os.Getenv("PATH"), "STUB=" + stub, "RUNNER_TEMP=" + temp, "HEAD_SHA=" + head,
 				"GITHUB_STEP_SUMMARY=" + summary, "GITHUB_REPOSITORY=o/r", "PR_NUMBER=7", "GH_TOKEN=gh-token"}
 			expect(t, execute(t, temp, env, argv...), 0)
-			if got, want := read(t, filepath.Join(stub, "calls")), pull+"\n"+list+"\n"+tt.want+"\n"; got != want {
+			if got, want := read(t, filepath.Join(stub, "calls")), list+"\n"+pull+"\n"+tt.want+"\n"; got != want {
 				t.Errorf("calls %q, want %q", got, want)
 			}
 			for _, file := range []string{filepath.Join(stub, "body"), summary} {
@@ -566,7 +566,7 @@ func TestCommentScript(t *testing.T) {
 				t.Fatal(err)
 			}
 			expect(t, execute(t, temp, env, argv...), 0)
-			if got := read(t, filepath.Join(stub, "calls")); got != pull+"\n" {
+			if got := read(t, filepath.Join(stub, "calls")); got != list+"\n"+pull+"\n" {
 				t.Errorf("calls for a closed pull request: %q", got)
 			}
 
