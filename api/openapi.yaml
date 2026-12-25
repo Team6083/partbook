@@ -441,7 +441,7 @@ paths:
       parameters:
         - name: q
           in: query
-          description: Case-insensitive substring of the name, of the `mpn` of one of the part's manufacturer parts or of the `sku` of one of its supplier parts (active or inactive ones; the part's own status is filtered by `status`). A `q` that as a whole is a valid GTIN (all zeros is not one) also finds the parts with a supplier part (active or inactive) whose `gtin` is the same number in any of the lengths 8, 12, 13 and 14; part of a `gtin` never matches. An empty `q` is ignored.
+          description: Case-insensitive substring of the name, of the `mpn` of one of the part's manufacturer parts or of the `sku` of one of its supplier parts (active or inactive ones; the part's own status is filtered by `status`). A `q` that as a whole is a valid GTIN also finds the parts with a supplier part (active or inactive) whose `gtin` is the same number in any of the lengths 8, 12, 13 and 14; part of a `gtin` never matches. An empty `q` is ignored.
           schema: {type: string}
         - name: categoryId
           in: query
