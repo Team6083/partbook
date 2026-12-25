@@ -280,9 +280,9 @@ request (maintainer or admin). CSV-to-JSON conversion is the caller's job.
 1. Send the batch with `dryRun=true`. This is the default, so a forgotten
    parameter never writes (giving `dryRun` more than once is 400). The server
    checks everything as the real run would and returns a report per item (what
-   it would do, errors, warnings). Nothing is written. Only when there is no
-   report to give (409 `duplicate` after losing a race with another writer, or
-   500) is the answer not 200.
+   it would do, errors, warnings). Nothing is written. For a valid
+   request the answer is 200, unless there is no report to give: 409
+   `duplicate` after losing a race with another writer, or 500.
 2. Fix the errors in the report; check the warnings (for example
    `possible_duplicate`, which never blocks).
 3. Send the same body with `dryRun=false`. The server checks again and writes
