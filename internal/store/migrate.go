@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -150,6 +151,8 @@ var retiredIndexes = map[string][]string{
 // version, say) would not be checked, and if they duplicated a value the index
 // could not be created any more. Migrate then fails before changing anything
 // and leaves it to the operator, who can stop the servers first.
+//
+// Several runs at the same time are safe (see dropStale).
 func Migrate(ctx context.Context, db *mongo.Database) error {
 	all := indexes()
 	stale, retired, err := oldIndexes(ctx, db, all)
@@ -174,9 +177,8 @@ func Migrate(ctx context.Context, db *mongo.Database) error {
 				return err
 			}
 		}
-		for _, name := range stale[coll] {
-			slog.Info("rebuilding an index whose definition changed", "collection", coll, "index", name)
-			if err := dropIndex(ctx, db, coll, name); err != nil {
+		if len(stale[coll]) > 0 {
+			if err := dropStale(ctx, db, coll, models); err != nil {
 				return err
 			}
 		}
@@ -193,6 +195,48 @@ func Migrate(ctx context.Context, db *mongo.Database) error {
 		}
 	}
 	return convertAuditChanges(ctx, db)
+}
+
+// migrationLock is a collection with one document, which dropStale writes to
+// exclude other runs. It holds no data, so it is not one of Collections.
+const migrationLock = "migrationLock"
+
+// dropStaleTimeout is below the 60 seconds after which MongoDB by default
+// aborts a transaction, and with it releases the lock of dropStale.
+const dropStaleTimeout = 45 * time.Second
+
+// dropStale drops the indexes of a collection that have a wanted name but
+// another definition. Another run of Migrate may have replaced them since the
+// caller looked, and dropping its new index would leave a unique one missing
+// while servers write. So it looks again, and lets no other run in between
+// looking and dropping: the open transaction holds a write to one document,
+// which makes the same write of another run fail and be retried. If this
+// process dies, MongoDB ends the transaction. The indexes themselves are read
+// and dropped outside it, as a transaction cannot drop any.
+func dropStale(ctx context.Context, db *mongo.Database, coll string, models []mongo.IndexModel) error {
+	if err := createCollection(ctx, db, migrationLock); err != nil {
+		return err
+	}
+	st := &Store{Client: db.Client(), DB: db}
+	return st.WithTransaction(ctx, func(tx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, dropStaleTimeout) // not of the transaction
+		defer cancel()
+		if _, err := db.Collection(migrationLock).UpdateOne(tx, bson.D{{Key: "_id", Value: "indexes"}},
+			bson.D{{Key: "$inc", Value: bson.D{{Key: "runs", Value: 1}}}}, options.UpdateOne().SetUpsert(true)); err != nil {
+			return fmt.Errorf("lock the indexes: %w", err)
+		}
+		stale, _, err := oldIndexes(ctx, db, map[string][]mongo.IndexModel{coll: models})
+		if err != nil {
+			return err
+		}
+		for _, name := range stale[coll] {
+			slog.Info("rebuilding an index whose definition changed", "collection", coll, "index", name)
+			if err := dropIndex(ctx, db, coll, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // indexNotFound is the server error code of dropping a missing index.

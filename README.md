@@ -83,7 +83,8 @@ unique index that stays unique, because nothing would enforce uniqueness in
 between: it fails before changing anything, and the error names the index, what
 differs and what to do (stop the servers, drop the index, run `migrate` again).
 It drops the indexes that earlier versions created and no longer need, and
-leaves every index it does not know alone.
+leaves every index it does not know alone. Runs at the same time do not disturb
+each other: while one drops changed indexes, the others wait.
 
 Any configuration error is printed to stderr, all at once, and the process
 exits with code 1. A server that cannot start (for example, the port is in

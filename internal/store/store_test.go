@@ -8,12 +8,15 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/team6083/partbook/internal/store"
 	"github.com/team6083/partbook/internal/testutil"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -446,6 +449,79 @@ func TestMigrateRebuildsChangedIndex(t *testing.T) {
 	}
 	if buf.Len() != 0 {
 		t.Errorf("second run: %s", buf)
+	}
+}
+
+// Two runs that both find an index to rebuild: only one may drop it, as the
+// other would drop the new, unique one while servers write.
+func TestMigrateConcurrentRebuild(t *testing.T) {
+	const name = "managedBy_source_key_unique"
+	for _, tt := range []struct {
+		during string // the command of the first run at which the second starts
+		wait   time.Duration
+	}{
+		{"createIndexes", time.Minute}, // after the first run looked; the second completes
+		{"dropIndexes", time.Second},   // just before the first run drops; the second has to wait
+	} {
+		t.Run(tt.during, func(t *testing.T) {
+			ctx := context.Background()
+			uri := testutil.NewURI(t)
+			dbName, err := store.DatabaseName(uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var drops atomic.Int32
+			connect := func(started func(command string)) *mongo.Database {
+				client, err := mongo.Connect(options.Client().ApplyURI(uri).SetMonitor(&event.CommandMonitor{
+					Started: func(_ context.Context, ev *event.CommandStartedEvent) {
+						if ev.CommandName == "dropIndexes" {
+							drops.Add(1)
+						}
+						started(ev.CommandName)
+					}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = client.Disconnect(ctx) })
+				return client.Database(dbName)
+			}
+			second := connect(func(string) {})
+			if err := store.Migrate(ctx, second); err != nil {
+				t.Fatal(err)
+			}
+			wanted := indexDocs(t, second)
+			replaceIndex(t, second, store.Parts, name,
+				bson.D{{Key: "managedBy.source", Value: 1}, {Key: "managedBy.key", Value: 1}}, options.Index())
+			drops.Store(0)
+
+			var once sync.Once
+			done := make(chan error, 1)
+			first := connect(func(command string) {
+				if command != tt.during {
+					return
+				}
+				once.Do(func() {
+					finished := make(chan struct{})
+					go func() { done <- store.Migrate(ctx, second); close(finished) }()
+					select {
+					case <-finished:
+					case <-time.After(tt.wait):
+					}
+				})
+			})
+			if err := store.Migrate(ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if n := drops.Load(); n != 1 {
+				t.Errorf("%d drops, want 1", n)
+			}
+			if got := indexDocs(t, second); !reflect.DeepEqual(got, wanted) {
+				t.Errorf("indexes:\n got %v\nwant %v", got, wanted)
+			}
+		})
 	}
 }
 
