@@ -134,6 +134,7 @@ func checkRoles(f *domain.FieldErrors, manufacturer, supplier bool) {
 func checkAliasList(f *domain.FieldErrors, aliases []string) {
 	if len(aliases) > MaxAliases {
 		f.Add("aliases", domain.FieldTooLong, fmt.Sprintf("must have at most %d entries", MaxAliases))
+		return // checking the entries of a huge list takes too long
 	}
 	for i, a := range aliases {
 		field := fmt.Sprintf("aliases[%d]", i)
@@ -150,6 +151,9 @@ func checkAliasList(f *domain.FieldErrors, aliases []string) {
 // checkAliasesVsName rejects an alias equal to the company's own name
 // (strings.EqualFold, an approximation of the index collation).
 func checkAliasesVsName(f *domain.FieldErrors, name string, aliases []string) {
+	if len(aliases) > MaxAliases {
+		return // checkAliasList reports only that
+	}
 	for i, a := range aliases {
 		if strings.EqualFold(a, name) {
 			f.Add(fmt.Sprintf("aliases[%d]", i), domain.FieldDuplicate, "must differ from the company's name (ignoring case)")

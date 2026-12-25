@@ -27,6 +27,9 @@ type object struct {
 	// adopting marks a record that takes over an object partbook manages,
 	// successfully or not; adopted that it has that object's id.
 	adopting, adopted bool
+	// truncated marks a record with a list over its limit. Its document is not
+	// what was sent, so the report has no changes for it.
+	truncated bool
 }
 
 // rewrites reports whether the run changes a stored document in place.
@@ -129,6 +132,8 @@ type run struct {
 
 	// ancestors are the silent rewrites of ancestorIds.
 	ancestors map[bson.ObjectID][]bson.ObjectID
+
+	folder *folder
 }
 
 func newRun(st *store.Store, actor store.Actor, source string) *run {
@@ -138,6 +143,7 @@ func newRun(st *store.Store, actor store.Actor, source string) *run {
 		desired: map[bson.ObjectID]bool{}, removed: map[bson.ObjectID]bool{},
 		names: keyNames{}, ancestors: map[bson.ObjectID][]bson.ObjectID{},
 		candidates: map[string]map[bson.ObjectID]store.Doc{}, claimed: map[bson.ObjectID]bool{},
+		folder: newFolder(),
 	}
 	for kind := range kindRank {
 		r.ids[kind] = map[string]bson.ObjectID{}
@@ -155,8 +161,12 @@ func (r *run) execute(ctx context.Context, state State) (changed bool, err error
 	if err := r.load(ctx, state); err != nil {
 		return false, err
 	}
-	r.build(state)
-	r.checkState()
+	if err := r.build(ctx, state); err != nil {
+		return false, err
+	}
+	if err := r.checkState(ctx); err != nil {
+		return false, err
+	}
 	r.planRemovals()
 	if err := r.checkRemovals(ctx); err != nil {
 		return false, err
@@ -357,8 +367,20 @@ func oldMeta[T any, P interface {
 	return old.Common()
 }
 
+// limit returns list cut to max entries. A longer one is an error of o on
+// field; the entries beyond the limit are not looked at.
+func limit[T any](o *object, field string, list []T, max int) []T {
+	if len(list) <= max {
+		return list
+	}
+	o.truncated = true
+	o.invalid(field, domain.FieldTooLong, "must have at most "+itoa(max)+" entries")
+	return list[:max]
+}
+
 // build registers every record of the state, then builds its final document.
-func (r *run) build(state State) {
+// It stops with ctx.Err when ctx is done.
+func (r *run) build(ctx context.Context, state State) error {
 	v := resolver{r: r, ghost: map[[2]string]bson.ObjectID{}}
 
 	for _, in := range state.Categories {
@@ -374,6 +396,9 @@ func (r *run) build(state State) {
 		r.companies = append(r.companies, &companyObj{object: o})
 	}
 	for _, in := range state.Parts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		o := r.register(imports.KindParts, in.Key, in.Path, true, in.Adopt)
 		r.parts = append(r.parts, &partObj{object: o})
 		for _, m := range in.ManufacturerParts {
@@ -388,13 +413,17 @@ func (r *run) build(state State) {
 
 	templates := map[bson.ObjectID]*templateObj{}
 	for i, in := range state.ParameterTemplates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		c := r.templates[i]
+		choices := limit(c.object, "choices", in.Choices, MaxChoices)
 		doc, err := catalog.BuildTemplate(catalog.TemplateCreate{
-			Name: in.Name, Description: in.Description, Type: in.Type, Unit: in.Unit, Choices: in.Choices,
+			Name: in.Name, Description: in.Description, Type: in.Type, Unit: in.Unit, Choices: choices,
 		})
 		c.fail(err)
 		_, specErr := domain.CheckTemplate(doc.Spec())
-		c.badSpec = specErr != nil
+		c.badSpec = specErr != nil || len(choices) < len(in.Choices)
 		c.old = lookup(r.stored.templates, c.id)
 		doc.Meta = r.meta(c.object, oldMeta(c.old))
 		c.doc = doc
@@ -406,6 +435,9 @@ func (r *run) build(state State) {
 		categories[c.id] = c
 	}
 	for i, in := range state.Categories {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		c := r.categories[i]
 		parent, _ := v.optionalHex(c.object, "parent", imports.KindCategories, in.Parent, "category")
 		doc, err := catalog.BuildCategory(catalog.CategoryCreate{Name: in.Name, Description: in.Description, ParentID: parent})
@@ -416,8 +448,9 @@ func (r *run) build(state State) {
 		if doc.ParentID != nil {
 			c.parent = categories[*doc.ParentID]
 		}
-		bindings := make([]catalog.BindingInput, len(in.Parameters))
-		for j, p := range in.Parameters {
+		params := limit(c.object, "parameters", in.Parameters, MaxCategoryParameters)
+		bindings := make([]catalog.BindingInput, len(params))
+		for j, p := range params {
 			field := "parameters[" + itoa(j) + "].template"
 			id, _ := v.id(c.object, field, imports.KindTemplates, p.Template, "parameter template")
 			bindings[j] = catalog.BindingInput{TemplateID: id.Hex(), Required: p.Required}
@@ -430,6 +463,9 @@ func (r *run) build(state State) {
 
 	companies := map[bson.ObjectID]*companyObj{}
 	for i, in := range state.Companies {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		c := r.companies[i]
 		doc, err := sourcing.BuildCompany(sourcing.CompanyCreate{
 			Name: in.Name, Website: in.Website, Description: in.Description,
@@ -437,6 +473,10 @@ func (r *run) build(state State) {
 			Aliases: in.Aliases, DefaultCurrency: in.DefaultCurrency,
 		})
 		c.fail(err)
+		if len(in.Aliases) > sourcing.MaxAliases { // reported by BuildCompany
+			c.truncated = true
+			doc.Aliases, doc.NameKeys = doc.Aliases[:sourcing.MaxAliases], doc.NameKeys[:sourcing.MaxAliases+1]
+		}
 		c.old = lookup(r.stored.companies, c.id)
 		doc.Meta = r.meta(c.object, oldMeta(c.old))
 		c.doc = doc
@@ -445,12 +485,16 @@ func (r *run) build(state State) {
 
 	partsByID := map[bson.ObjectID]*partObj{}
 	for i, in := range state.Parts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		p := r.parts[i]
 		category, found := v.hex(p.object, "category", imports.KindCategories, in.Category, "category")
 		p.noCat = !found
 		variantOf, _ := v.optionalHex(p.object, "variantOf", imports.KindParts, in.VariantOf, "part")
-		values := make([]parts.ParameterInput, len(in.Parameters))
-		for j, q := range in.Parameters {
+		params := limit(p.object, "parameters", in.Parameters, MaxPartParameters)
+		values := make([]parts.ParameterInput, len(params))
+		for j, q := range params {
 			field := "parameters[" + itoa(j) + "].template"
 			id, _ := v.id(p.object, field, imports.KindTemplates, q.Template, "parameter template")
 			values[j] = parts.ParameterInput{TemplateID: id.Hex(), Value: q.Value, Unit: q.Unit}
@@ -468,6 +512,9 @@ func (r *run) build(state State) {
 		partsByID[p.id] = p
 	}
 	for _, p := range r.parts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		r.checkPartValues(p, templates)
 	}
 	for _, p := range r.parts {
@@ -481,6 +528,9 @@ func (r *run) build(state State) {
 
 	mi, si := 0, 0
 	for i, in := range state.Parts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		part := r.parts[i]
 		for _, m := range in.ManufacturerParts {
 			o := r.mps[mi]
@@ -545,6 +595,7 @@ func (r *run) build(state State) {
 			o.doc = doc
 		}
 	}
+	return nil
 }
 
 // bindingRows is the desired binding rows of category cat: the stored row
@@ -570,18 +621,20 @@ func (r *run) checkPartValues(p *partObj, templates map[bson.ObjectID]*templateO
 	for _, spec := range p.specs {
 		t := templates[spec.TemplateID]
 		if t != nil && !t.badSpec {
-			err := p.doc.SetValue(spec, t.doc.Spec())
+			unit, err := domain.CheckValue(t.doc.Spec(), spec.Value, spec.Unit)
 			if err == nil {
-				continue
+				spec.Unit = unit
+			} else {
+				field := "parameters[" + itoa(spec.Index) + "].value"
+				if code := apierr.From(err).Code; code == apierr.CodeIncompatibleUnit || code == apierr.CodeUnknownUnit {
+					field = "parameters[" + itoa(spec.Index) + "].unit"
+				}
+				p.fail(err, field)
 			}
-			field := "parameters[" + itoa(spec.Index) + "].value"
-			if code := apierr.From(err).Code; code == apierr.CodeIncompatibleUnit || code == apierr.CodeUnknownUnit {
-				field = "parameters[" + itoa(spec.Index) + "].unit"
-			}
-			p.fail(err, field)
 		}
-		// Keep what was sent, so that the changes show it.
+		// A failed value is kept as sent, so that the changes show it. The
+		// templates of the specs differ, so none replaces another.
 		p.doc.Parameters = append(p.doc.Parameters, parts.Parameter{TemplateID: spec.TemplateID, Value: spec.Value, Unit: spec.Unit})
-		slices.SortFunc(p.doc.Parameters, func(a, b parts.Parameter) int { return slices.Compare(a.TemplateID[:], b.TemplateID[:]) })
 	}
+	slices.SortFunc(p.doc.Parameters, func(a, b parts.Parameter) int { return slices.Compare(a.TemplateID[:], b.TemplateID[:]) })
 }

@@ -127,12 +127,15 @@ func (r *run) settle(o *object, old, next store.Doc, oldRows, rows []catalog.Cat
 		switch {
 		case status != nil && status.CurrentStatus() == store.StatusInactive:
 			o.action = store.ActionActivate
-		case len(changes) > 0 || !reflect.DeepEqual(catalog.BindingList(oldRows), catalog.BindingList(rows)):
+		case o.truncated || len(changes) > 0 || !reflect.DeepEqual(catalog.BindingList(oldRows), catalog.BindingList(rows)):
 			o.action = store.ActionUpdate
 		default:
 			o.action = ActionUnchanged
 			return nil
 		}
+	}
+	if o.truncated {
+		return nil
 	}
 	var before, after any
 	if old != nil {

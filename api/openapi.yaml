@@ -1296,6 +1296,9 @@ paths:
         `PUT .../state` would do with the same body, and writes nothing, not even audit events.
         The answer is 200 also when the report has errors, or removes more than `maxRemovals`:
         compare `summary.errors` with 0 and `removals` with `maxRemovals`. No `If-Match`.
+
+        The preview tries the writes in a transaction that it then aborts, so it too can answer
+        409 `duplicate`, see the response.
       parameters:
         - {$ref: "#/components/parameters/MaxRemovals"}
       requestBody: {$ref: "#/components/requestBodies/State"}
@@ -1314,6 +1317,20 @@ paths:
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: |
+            `duplicate`, for the request as a whole and without naming a record: a concurrent
+            writer took a unique value, or the database takes two values as equal that the
+            checks do not (rare: digits of other scripts than Latin, or characters newer than
+            Unicode 6.2).
+          headers:
+            X-App-Version: {$ref: "#/components/headers/XAppVersion"}
+            X-App-Commit: {$ref: "#/components/headers/XAppCommit"}
+            X-Request-ID: {$ref: "#/components/headers/XRequestID"}
+            X-Content-Type-Options: {$ref: "#/components/headers/XContentTypeOptions"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
         "413": {$ref: "#/components/responses/PayloadTooLarge"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/UpstreamUnavailable"}
@@ -1366,7 +1383,8 @@ paths:
         "409":
           description: |
             409 `too_many_removals` (`details.removals`, `details.maxRemovals`), or `duplicate`
-            when a concurrent writer took a unique value. Nothing was written.
+            when a concurrent writer took a unique value or the database takes two values as
+            equal that the checks do not (as for the preview). Nothing was written.
           headers:
             X-App-Version: {$ref: "#/components/headers/XAppVersion"}
             X-App-Commit: {$ref: "#/components/headers/XAppCommit"}
@@ -1423,7 +1441,8 @@ components:
       description: |
         The complete state of the source, up to 32 MiB (33554432 bytes) and
         `EXTERNAL_SOURCE_MAX_RECORDS` records (default 60000) of all types together, nested
-        ones included.
+        ones included. Within one record, categories are at most 50 deep (a root is 1), and the
+        lists have the `maxItems` of their schema; more is a `too_long` item error.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/State"}
@@ -2658,9 +2677,10 @@ components:
         adopt: {$ref: "#/components/schemas/StateAdopt"}
         name: {type: string, minLength: 1, maxLength: 100}
         description: {type: string, maxLength: 2000}
-        parent: {type: [string, "null"], description: Key of the parent category; null for a root.}
+        parent: {type: [string, "null"], description: "Key of the parent category; null for a root. A category is at most 50 deep, a root being 1."}
         parameters:
           type: array
+          maxItems: 500
           description: The category's own parameter bindings; each template at most once.
           items:
             type: object
@@ -2683,6 +2703,7 @@ components:
         unit: {type: [string, "null"]}
         choices:
           type: [array, "null"]
+          maxItems: 1000
           items: {type: string, minLength: 1, maxLength: 200}
     StateCompany:
       type: object
@@ -2722,6 +2743,7 @@ components:
         isAssembly: {type: [boolean, "null"]}
         parameters:
           type: array
+          maxItems: 500
           description: Own parameter values; each template at most once.
           items:
             type: object
@@ -2808,7 +2830,7 @@ components:
           type: array
           description: |
             What differs, in the names of the state (keys, not ids). Always empty for a `create`,
-            whose changes would repeat the body. For an `adopt`, only differences in content
+            whose changes would repeat the body, and for a record with a list over its limit. For an `adopt`, only differences in content
             between the object and the record. The audit events hold every field; that of an
             adoption is an `update` whose changes include `managedBy`.
           items: {$ref: "#/components/schemas/Change"}

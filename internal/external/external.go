@@ -47,6 +47,15 @@ const (
 	MaxPathLen   = 500
 )
 
+// Limits of the nested lists of a record (besides sourcing.MaxAliases): the
+// request limits alone do not bound the work of a run.
+const (
+	MaxCategoryDepth      = 50 // categories from the root down; a root is 1
+	MaxCategoryParameters = 500
+	MaxPartParameters     = 500
+	MaxChoices            = 1000
+)
+
 var keyRE = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*$`)
 
 // Service applies external sources.
@@ -73,7 +82,8 @@ func (s *Service) Version(ctx context.Context, source string) (int, error) {
 }
 
 // Preview reports what Apply would do, without writing anything. maxRemovals
-// is only repeated in the report.
+// is only repeated in the report. Like Apply it tries the writes, so it too can
+// fail with 409 duplicate.
 func (s *Service) Preview(ctx context.Context, actor store.Actor, source string, maxRemovals int, state State) (*Report, error) {
 	return s.run(ctx, actor, source, nil, maxRemovals, state)
 }
@@ -84,7 +94,8 @@ func (s *Service) Preview(ctx context.Context, actor store.Actor, source string,
 // of the request as a whole: 400 for the source name, 412, 409
 // too_many_removals when a report without errors would deactivate and delete
 // more than maxRemovals records, 409 duplicate when a concurrent writer took a
-// unique value, 504 when the transaction outlived its lifetime, or 500.
+// unique value or a unique index takes two values as equal that the checks do
+// not (see folder), 504 when the transaction outlived its lifetime, or 500.
 func (s *Service) Apply(ctx context.Context, actor store.Actor, source string, version, maxRemovals int, state State) (*Report, error) {
 	return s.run(ctx, actor, source, &version, maxRemovals, state)
 }

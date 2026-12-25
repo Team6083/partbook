@@ -128,6 +128,10 @@ variant. The other direction is free: what partbook manages may go on referring
 to adopted objects, and objects that are not listed stay as they are, also the
 other manufacturer parts of an adopted part.
 
+The [limits](#limits) within one record hold for adopted objects too. Partbook
+itself does not limit the depth of categories, `parameters` and `choices`, so an
+unedited export of a larger object is refused.
+
 If someone changes an object between the export and the apply, the record fails
 with `version_conflict` and nothing is written, so that the change is not
 overwritten. Refresh the record ([how](partbook-sync.md#refreshing-a-record))
@@ -151,6 +155,13 @@ nothing is written. A check on a proposed change (`partbook-sync preview` does
 this) should fail when
 `summary.errors` is not 0 (see `items[].errors`), or when `removals` is larger
 than `maxRemovals`. A created record has no `changes` in the report.
+
+In rare cases preview and apply answer 409 `duplicate` instead, without naming a
+record: two names (or MPNs, SKUs) are equal for the database although the checks
+did not see it, or a concurrent writer took one. Such pairs can involve digits
+of other scripts than Latin, or characters newer than Unicode 6.2. The other way
+round, names that differ only in the order of combining marks are an error,
+although the database would take both.
 
 ## Apply
 
@@ -195,6 +206,11 @@ for good.
 - A state has at most `EXTERNAL_SOURCE_MAX_RECORDS` records (default 60000):
   categories, templates, companies, parts, manufacturer parts and supplier
   parts together.
+- Within one record: categories are at most 50 deep (a root is 1), a category
+  and a part have at most 500 `parameters`, a template at most 1000 `choices`,
+  a company at most 20 `aliases`. More is a `too_long` error of that record on
+  `parent`, `parameters`, `choices` or `aliases`; the entries beyond the limit
+  are not checked, and the report has no `changes` for a record with such a list.
 - MongoDB ends a transaction after 60 seconds by default. A state that cannot
   be written in that time is 504 `upstream_timeout`; nothing is written. On a
   slow database this can happen below the record limit. A state cannot be sent
