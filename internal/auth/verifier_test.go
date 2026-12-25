@@ -900,22 +900,34 @@ func TestFailedRefreshIsRetried(t *testing.T) {
 
 // A timeout takes as long as the backoff, which therefore counts from its end.
 func TestBackoffCountsFromTheEnd(t *testing.T) {
-	f, c := newFakeIdP(t), newClock()
-	f.setJWKS(unusableKeys(t)...) // a failed fetch
-	v := newVerifier(f, c)
-	g := f.hang(t)
-	ch := verifyAsync(context.Background(), v, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c)))
-	await(t, g.entered, "fetch")
-	c.Advance(retryBackoff)
-	g.release()
-	if err := await(t, ch, "caller"); !errors.Is(err, ErrUpstream) {
-		t.Fatal(err)
-	}
-	hits := f.jwksHits.Load()
-	if _, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))); !errors.Is(err, ErrUpstream) {
-		t.Fatal(err)
-	}
-	if got := f.jwksHits.Load(); got != hits {
-		t.Fatalf("jwks hits = %d, want %d", got, hits)
+	for _, held := range []string{"discovery", "jwks"} {
+		t.Run(held, func(t *testing.T) {
+			f, c := newFakeIdP(t), newClock()
+			f.failDiscovery.Store(held == "discovery")
+			f.setJWKS(unusableKeys(t)...) // a failed fetch
+			v := newVerifier(f, c)
+			token := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+			g := f.hang(t)
+			ch := verifyAsync(context.Background(), v, token)
+			await(t, g.entered, "discovery")
+			if held == "jwks" { // let discovery through and hold the next request
+				first := g
+				g = f.hang(t)
+				first.release()
+				await(t, g.entered, "jwks fetch")
+			}
+			c.Advance(retryBackoff)
+			g.release()
+			if err := await(t, ch, "caller"); !errors.Is(err, ErrUpstream) {
+				t.Fatal(err)
+			}
+			hits := f.discoveryHits.Load() + f.jwksHits.Load()
+			if _, err := v.Verify(context.Background(), token); !errors.Is(err, ErrUpstream) {
+				t.Fatal(err)
+			}
+			if got := f.discoveryHits.Load() + f.jwksHits.Load(); got != hits {
+				t.Fatalf("%d requests, want %d", got, hits)
+			}
+		})
 	}
 }
