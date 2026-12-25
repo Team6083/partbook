@@ -979,6 +979,31 @@ func TestMovedJWKSURIIsRediscovered(t *testing.T) {
 	hits(2, 4)
 }
 
+// The same before any keys were loaded: the first discovery may already have
+// named a URI that is gone.
+func TestMovedJWKSURIIsRediscoveredBeforeFirstLoad(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	v := newVerifier(f, c)
+	token := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+	step := func(wantOK bool, discovery, jwks int32) {
+		t.Helper()
+		_, err := v.Verify(context.Background(), token)
+		if wantOK && err != nil || !wantOK && !errors.Is(err, ErrUpstream) {
+			t.Fatalf("err %v, want ok %v", err, wantOK)
+		}
+		if d, j := f.discoveryHits.Load(), f.jwksHits.Load(); d != discovery || j != jwks {
+			t.Fatalf("hits: discovery %d, jwks %d, want %d and %d", d, j, discovery, jwks)
+		}
+	}
+
+	f.misdirect.Store(true) // discovery names a URI that gives no keys
+	step(false, 1, 1)
+	f.misdirect.Store(false)
+	step(false, 1, 1) // within the backoff
+	c.Advance(retryBackoff)
+	step(true, 2, 3)
+}
+
 // When discovery fails or names a URI without keys, the old keys and the old
 // URI stay in use.
 func TestFailedRediscoveryKeepsOldURI(t *testing.T) {

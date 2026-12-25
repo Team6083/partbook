@@ -81,7 +81,8 @@ type VerifierConfig struct {
 // verified, so the service starts even when the IdP is down; requests made
 // while it is unreachable (or its JWKS has no usable signing key) fail with
 // ErrUpstream. After a successful load, failed refreshes keep the old keys. A
-// failed one also runs discovery again, in case the jwks_uri changed.
+// fetch that fails with a jwks_uri from an earlier discovery, loaded or not,
+// also runs discovery again, in case the jwks_uri changed.
 //
 // Fetches run in their own goroutine, at most one at a time, detached from the
 // requests that trigger or await them.
@@ -258,7 +259,7 @@ func (v *Verifier) refreshLocked() <-chan struct{} {
 }
 
 // refresh runs one fetch (discovery first if jwksURI is empty), records the
-// outcome and closes done. When a loaded verifier cannot get keys from jwksURI
+// outcome and closes done. When it cannot get keys from the jwksURI it was given
 // it also tries the one that discovery gives now. It is only started by
 // refreshLocked.
 func (v *Verifier) refresh(jwksURI string, loaded bool, started time.Time, done chan struct{}) {
@@ -273,7 +274,8 @@ func (v *Verifier) refresh(jwksURI string, loaded bool, started time.Time, done 
 	// getJSON sets the timeout.
 	ctx := context.Background()
 
-	if jwksURI == "" {
+	discovered := jwksURI == "" // in this run, so asking again is no use
+	if discovered {
 		uri, err := v.discover(ctx)
 		if err != nil {
 			v.cfg.Logger.Error("oidc discovery failed", "issuer", v.cfg.Issuer, "error", err.Error())
@@ -290,7 +292,7 @@ func (v *Verifier) refresh(jwksURI string, loaded bool, started time.Time, done 
 	}
 
 	keys, err := v.usableKeys(ctx, jwksURI)
-	if err != nil && loaded {
+	if err != nil && !discovered {
 		ctx, cancel := context.WithTimeout(ctx, rediscoverTimeout)
 		defer cancel()
 		if uri, derr := v.discover(ctx); derr != nil {
