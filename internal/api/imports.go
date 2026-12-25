@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/auth"
@@ -23,10 +24,23 @@ func (h *importHandlers) routes() []Route {
 	}
 }
 
+// parseQuery is r.URL.Query() for requests that can write: it refuses a
+// malformed query string, of which Query silently drops the bad pairs.
+func parseQuery(r *http.Request) (url.Values, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, apierr.InvalidRequest("the query string is malformed")
+	}
+	return q, nil
+}
+
 // parseDryRun reads ?dryRun: absent means true, otherwise only true or false,
 // once. Guessing which of two values was meant could write data.
 func parseDryRun(r *http.Request) (bool, error) {
-	q := r.URL.Query()
+	q, err := parseQuery(r)
+	if err != nil {
+		return false, err
+	}
 	if !q.Has("dryRun") {
 		return true, nil
 	}

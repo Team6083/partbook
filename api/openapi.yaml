@@ -1240,7 +1240,7 @@ paths:
       parameters:
         - name: dryRun
           in: query
-          description: Default true. `true` checks and reports only; `false` writes when there is no error. Giving it more than once is 400 `invalid_request`.
+          description: Default true. `true` checks and reports only; `false` writes when there is no error. Giving it more than once, or a malformed query string, is 400 `invalid_request`.
           schema: {type: boolean, default: true}
       requestBody:
         required: true

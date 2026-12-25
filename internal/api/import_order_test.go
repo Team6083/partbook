@@ -199,6 +199,26 @@ func TestImportRepeatedDryRun(t *testing.T) {
 	e.requireUnchanged(before)
 }
 
+// A pair that cannot be decoded must not be dropped: what is left could be
+// dryRun=false.
+func TestImportMalformedQuery(t *testing.T) {
+	e := newEnv(t)
+	body := obj{"companies": []any{obj{"name": "Acme", "isSupplier": true}}}
+	before := e.counts()
+	for _, q := range []string{"%zz&dryRun=false", "false&dryRun=%zz", "false&dry%zzRun=true", "false&dryRun=true;x", "%zz"} {
+		code, out := e.imp(q, body)
+		errBody(t, code, http.StatusBadRequest, "invalid_request", out)
+	}
+	// The same for the limit of an external source, which would be the default.
+	for _, req := range [][2]string{{"POST", "/preview"}, {"PUT", "/state"}} {
+		code, out := e.callH(req[0], sourcePath+req[1]+"?maxRemovals=%zz", "ann", `{}`, map[string]string{"If-Match": `"1"`})
+		if d := errBody(t, code, http.StatusBadRequest, "invalid_request", out); d["fields"] != nil {
+			t.Errorf("%s: refused for the body, not for the query: %v", req[1], d)
+		}
+	}
+	e.requireUnchanged(before)
+}
+
 // holdWrite starts a transaction, as another writer would, that writes the
 // given documents and stays open. end commits or aborts it.
 func (e *env) holdWrite(docs map[string]obj) (end func(commit bool)) {

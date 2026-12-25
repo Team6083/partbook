@@ -71,7 +71,10 @@ func (h *externalHandlers) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseMaxRemovals(r *http.Request) (int, error) {
-	q := r.URL.Query()
+	q, err := parseQuery(r)
+	if err != nil {
+		return 0, err
+	}
 	if !q.Has("maxRemovals") {
 		return defaultMaxRemovals, nil
 	}
