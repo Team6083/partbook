@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/team6083/partbook/internal/store"
 	"github.com/team6083/partbook/internal/testutil"
@@ -521,5 +522,29 @@ func TestMigrateDropsRetiredIndexes(t *testing.T) {
 		if got[gone] != nil {
 			t.Errorf("%s was not dropped", gone)
 		}
+	}
+}
+
+// Migrating a migrated database must not wait for the writes of a running
+// server, nor make them wait: it takes no exclusive lock on a collection.
+func TestMigrateAgainDoesNotLock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st := testutil.NewStore(t)
+	if err := store.Migrate(ctx, st.DB); err != nil {
+		t.Fatal(err)
+	}
+	err := st.WithTransaction(ctx, func(tx context.Context) error {
+		for _, coll := range store.Collections {
+			if _, err := st.DB.Collection(coll).InsertOne(tx, bson.D{{Key: "name", Value: "held"}}); err != nil {
+				return err
+			}
+		}
+		again, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return store.Migrate(again, st.DB) // not part of the transaction
+	})
+	if err != nil {
+		t.Fatalf("migrate during a transaction: %v", err)
 	}
 }

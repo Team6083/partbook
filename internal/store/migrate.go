@@ -152,7 +152,7 @@ var retiredIndexes = map[string][]string{
 // and leaves it to the operator, who can stop the servers first.
 func Migrate(ctx context.Context, db *mongo.Database) error {
 	all := indexes()
-	stale, err := staleIndexes(ctx, db, all)
+	stale, retired, err := oldIndexes(ctx, db, all)
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func Migrate(ctx context.Context, db *mongo.Database) error {
 	}
 	// After the new indexes exist, so that nothing is uncovered in between.
 	for _, coll := range Collections {
-		for _, name := range retiredIndexes[coll] {
+		for _, name := range retired[coll] {
 			if err := dropIndex(ctx, db, coll, name); err != nil {
 				return err
 			}
@@ -435,11 +435,13 @@ func existingIndexes(ctx context.Context, db *mongo.Database, coll string) (map[
 	return out, nil
 }
 
-// staleIndexes returns, by collection, the names of the wanted indexes that
-// exist with another definition and can be rebuilt. It fails, naming all of
-// them, when some are unique and have to stay so (see Migrate).
-func staleIndexes(ctx context.Context, db *mongo.Database, all map[string][]mongo.IndexModel) (map[string][]string, error) {
-	stale := map[string][]string{}
+// oldIndexes returns, by collection, the names of the wanted indexes that
+// exist with another definition and can be rebuilt, and of the retired ones
+// that exist: dropping an index takes an exclusive lock on the collection even
+// when there is no such index. It fails, naming all of them, when some of the
+// former are unique and have to stay so (see Migrate).
+func oldIndexes(ctx context.Context, db *mongo.Database, all map[string][]mongo.IndexModel) (stale, retired map[string][]string, err error) {
+	stale, retired = map[string][]string{}, map[string][]string{}
 	var refused []error
 	for _, coll := range Collections {
 		if len(all[coll]) == 0 {
@@ -447,12 +449,17 @@ func staleIndexes(ctx context.Context, db *mongo.Database, all map[string][]mong
 		}
 		have, err := existingIndexes(ctx, db, coll)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		for _, name := range retiredIndexes[coll] {
+			if _, ok := have[name]; ok {
+				retired[coll] = append(retired[coll], name)
+			}
 		}
 		for _, model := range all[coll] {
 			name, want, err := wantedIndex(model)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			got, ok := have[name]
 			if !ok {
@@ -472,5 +479,5 @@ func staleIndexes(ctx context.Context, db *mongo.Database, all map[string][]mong
 			}
 		}
 	}
-	return stale, errors.Join(refused...)
+	return stale, retired, errors.Join(refused...)
 }
