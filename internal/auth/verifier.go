@@ -28,7 +28,9 @@ var AllowedAlgs = []string{"RS256"}
 
 const (
 	// MinJWKSRefetch is the minimum time between two JWKS fetches, process
-	// wide. It bounds refetches triggered by unknown key ids.
+	// wide. It bounds refetches triggered by unknown key ids. Anybody can send
+	// such ids and use up the refetch, so a newly rotated key may be learned up
+	// to this much late; that is accepted.
 	MinJWKSRefetch = time.Minute
 	// jwksMaxAge forces a refresh on use when the cache is older than this,
 	// so that retired keys eventually disappear.
@@ -39,9 +41,12 @@ const (
 	jwksIdle = 2 * jwksMaxAge
 	// retryBackoff spaces out attempts while nothing has been loaded yet
 	// (discovery or first JWKS fetch failed).
-	retryBackoff  = 5 * time.Second
-	fetchTimeout  = 5 * time.Second
-	maxFetchBytes = 1 << 20
+	retryBackoff = 5 * time.Second
+	fetchTimeout = 5 * time.Second
+	// rediscoverTimeout bounds what a failed refresh adds to look for a new
+	// jwks_uri, as requests may be waiting for it.
+	rediscoverTimeout = 3 * time.Second
+	maxFetchBytes     = 1 << 20
 )
 
 // ErrInvalidToken means the token is missing, malformed or fails validation
@@ -75,7 +80,9 @@ type VerifierConfig struct {
 // JWKS fetch are lazy: nothing touches the network until the first token is
 // verified, so the service starts even when the IdP is down; requests made
 // while it is unreachable (or its JWKS has no usable signing key) fail with
-// ErrUpstream. After a successful load, failed refreshes keep the old keys.
+// ErrUpstream. After a successful load, failed refreshes keep the old keys. A
+// fetch that fails with a jwks_uri from an earlier discovery, loaded or not,
+// also runs discovery again, in case the jwks_uri changed.
 //
 // Fetches run in their own goroutine, at most one at a time, detached from the
 // requests that trigger or await them.
@@ -247,13 +254,15 @@ func (v *Verifier) refreshLocked() <-chan struct{} {
 		v.lastFetch = now
 	}
 	v.inflight = make(chan struct{})
-	go v.refresh(v.jwksURI, now, v.inflight)
+	go v.refresh(v.jwksURI, v.loaded, now, v.inflight)
 	return v.inflight
 }
 
 // refresh runs one fetch (discovery first if jwksURI is empty), records the
-// outcome and closes done. It is only started by refreshLocked.
-func (v *Verifier) refresh(jwksURI string, started time.Time, done chan struct{}) {
+// outcome and closes done. When it cannot get keys from the jwksURI it was given
+// it also tries the one that discovery gives now. It is only started by
+// refreshLocked.
+func (v *Verifier) refresh(jwksURI string, loaded bool, started time.Time, done chan struct{}) {
 	defer func() {
 		v.mu.Lock()
 		v.inflight = nil
@@ -265,7 +274,8 @@ func (v *Verifier) refresh(jwksURI string, started time.Time, done chan struct{}
 	// getJSON sets the timeout.
 	ctx := context.Background()
 
-	if jwksURI == "" {
+	discovered := jwksURI == "" // in this run, so asking again is no use
+	if discovered {
 		uri, err := v.discover(ctx)
 		if err != nil {
 			v.cfg.Logger.Error("oidc discovery failed", "issuer", v.cfg.Issuer, "error", err.Error())
@@ -281,17 +291,27 @@ func (v *Verifier) refresh(jwksURI string, started time.Time, done chan struct{}
 		v.mu.Unlock()
 	}
 
-	keys, received, err := v.fetchJWKS(ctx, jwksURI)
-	if err == nil && len(keys) == 0 {
-		v.cfg.Logger.Error("jwks has no usable signing keys",
-			"jwks_uri", jwksURI, "keys_received", received, "keys_ignored", received-len(keys))
-		err = errNoUsableKeys
+	keys, err := v.usableKeys(ctx, jwksURI)
+	if err != nil && !discovered {
+		ctx, cancel := context.WithTimeout(ctx, rediscoverTimeout)
+		defer cancel()
+		if uri, derr := v.discover(ctx); derr != nil {
+			v.cfg.Logger.Warn("oidc rediscovery failed", "issuer", v.cfg.Issuer, "error", derr.Error())
+		} else if uri != jwksURI {
+			// The new URI replaces the old one only once it gives keys: the
+			// old one may just have failed for a moment.
+			if moved, merr := v.usableKeys(ctx, uri); merr != nil {
+				v.cfg.Logger.Warn("the jwks_uri changed, but the new one gives no keys", "jwks_uri", uri, "error", merr.Error())
+			} else {
+				keys, err, jwksURI = moved, nil, uri
+			}
+		}
 	}
 
 	v.mu.Lock()
-	loaded := v.loaded
 	switch {
 	case err == nil:
+		v.jwksURI = jwksURI
 		v.keys, v.loaded, v.loadedAt, v.lastErr = keys, true, started, nil
 	case !loaded:
 		v.lastFetch, v.lastErr = v.cfg.Now(), err // from the end, as above
@@ -302,6 +322,20 @@ func (v *Verifier) refresh(jwksURI string, started time.Time, done chan struct{}
 	if err != nil && loaded && !errors.Is(err, errNoUsableKeys) {
 		v.cfg.Logger.Warn("jwks refresh failed", "error", err.Error())
 	}
+}
+
+// usableKeys is fetchJWKS with a set without any usable key as an error.
+func (v *Verifier) usableKeys(ctx context.Context, uri string) (map[string]*rsa.PublicKey, error) {
+	keys, received, err := v.fetchJWKS(ctx, uri)
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		v.cfg.Logger.Error("jwks has no usable signing keys",
+			"jwks_uri", uri, "keys_received", received, "keys_ignored", received)
+		return nil, errNoUsableKeys
+	}
+	return keys, nil
 }
 
 // recoverFetch, deferred, turns a panic in a fetch into an ordinary failure.

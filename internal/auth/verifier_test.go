@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -66,6 +67,8 @@ type fakeIdP struct {
 	jwks          []map[string]string
 	issuerInDoc   string
 	failDiscovery atomic.Bool
+	moved         atomic.Bool // the JWKS is at /jwks-moved, /jwks is gone
+	misdirect     atomic.Bool // discovery names /jwks-moved in any case
 	discoveryHits atomic.Int32
 	jwksHits      atomic.Int32
 	gate          atomic.Pointer[gate]
@@ -110,15 +113,27 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 		if issuer == "" {
 			issuer = f.issuer()
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": f.srv.URL + "/jwks"})
+		path := "/jwks"
+		if f.moved.Load() || f.misdirect.Load() {
+			path = "/jwks-moved"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": f.srv.URL + path})
 	})
-	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
-		f.jwksHits.Add(1)
-		f.wait()
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": f.jwks})
-	})
+	jwks := func(moved bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			f.jwksHits.Add(1)
+			f.wait()
+			if f.moved.Load() != moved {
+				http.NotFound(w, r)
+				return
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": f.jwks})
+		}
+	}
+	mux.HandleFunc("/jwks", jwks(false))
+	mux.HandleFunc("/jwks-moved", jwks(true))
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -929,5 +944,131 @@ func TestBackoffCountsFromTheEnd(t *testing.T) {
 				t.Fatalf("%d requests, want %d", got, hits)
 			}
 		})
+	}
+}
+
+// A provider that moves its jwks_uri is followed without a restart: the refresh
+// after a failed one runs discovery again, within the usual rate limit.
+func TestMovedJWKSURIIsRediscovered(t *testing.T) {
+	f, c, v := loadedVerifier(t)
+	f.moved.Store(true)
+	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	verify := func(key int, kid string) error {
+		_, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, key), kid, claimsFor(f, c)))
+		return err
+	}
+	hits := func(discovery, jwks int32) {
+		t.Helper()
+		if d, j := f.discoveryHits.Load(), f.jwksHits.Load(); d != discovery || j != jwks {
+			t.Fatalf("hits: discovery %d, jwks %d, want %d and %d", d, j, discovery, jwks)
+		}
+	}
+
+	// The old URI fails, so the same refresh finds the new one.
+	c.Advance(MinJWKSRefetch)
+	if err := verify(1, "key-2"); err != nil {
+		t.Fatalf("new key after the move: %v", err)
+	}
+	hits(2, 3)
+
+	// Later refreshes use it, without discovery.
+	c.Advance(MinJWKSRefetch)
+	if err := verify(1, "other"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatal(err)
+	}
+	hits(2, 4)
+}
+
+// The same before any keys were loaded: the first discovery may already have
+// named a URI that is gone.
+func TestMovedJWKSURIIsRediscoveredBeforeFirstLoad(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	v := newVerifier(f, c)
+	token := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
+	step := func(wantOK bool, discovery, jwks int32) {
+		t.Helper()
+		_, err := v.Verify(context.Background(), token)
+		if wantOK && err != nil || !wantOK && !errors.Is(err, ErrUpstream) {
+			t.Fatalf("err %v, want ok %v", err, wantOK)
+		}
+		if d, j := f.discoveryHits.Load(), f.jwksHits.Load(); d != discovery || j != jwks {
+			t.Fatalf("hits: discovery %d, jwks %d, want %d and %d", d, j, discovery, jwks)
+		}
+	}
+
+	f.misdirect.Store(true) // discovery names a URI that gives no keys
+	step(false, 1, 1)
+	f.misdirect.Store(false)
+	step(false, 1, 1) // within the backoff
+	c.Advance(retryBackoff)
+	step(true, 2, 3)
+}
+
+// When discovery fails or names a URI without keys, the old keys and the old
+// URI stay in use.
+func TestFailedRediscoveryKeepsOldURI(t *testing.T) {
+	for name, breakDiscovery := range map[string]func(*fakeIdP){
+		"discovery fails":   func(f *fakeIdP) { f.failDiscovery.Store(true) },
+		"new URI not found": func(f *fakeIdP) { f.misdirect.Store(true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, c, v := loadedVerifier(t)
+			verify := func(key int, kid string) error {
+				_, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, key), kid, claimsFor(f, c)))
+				return err
+			}
+			breakDiscovery(f)
+			f.setJWKS(unusableKeys(t)...) // a failed refresh
+			c.Advance(MinJWKSRefetch)
+			if err := verify(1, "key-2"); !errors.Is(err, ErrInvalidToken) {
+				t.Fatal(err)
+			}
+			if d := f.discoveryHits.Load(); d != 2 {
+				t.Fatalf("%d discoveries, want 2", d)
+			}
+			if err := verify(0, testKid); err != nil {
+				t.Fatalf("cached key: %v", err)
+			}
+
+			f.setJWKS(jwkFor(testKid, "sig", "RS256", testKey(t, 0)), jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+			c.Advance(MinJWKSRefetch)
+			if err := verify(1, "key-2"); err != nil {
+				t.Fatalf("new key from the old URI: %v", err)
+			}
+		})
+	}
+}
+
+// A request that gives up waiting for signing keys because its client left is
+// not a server error; a provider that is down is.
+func TestCancelledWaiterIsNotAnError(t *testing.T) {
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(slog.New(slog.DiscardHandler)) })
+
+	f, c := newFakeIdP(t), newClock()
+	v, _ := newLoggedVerifier(f, c)
+	h := New(v, RoleConfig{}).Authenticate(http.NotFoundHandler())
+	request := func(ctx context.Context) {
+		req := httptest.NewRequest(http.MethodGet, "/x", nil).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c)))
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	g := f.hang(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	request(ctx)
+	if got := logs.String(); !strings.Contains(got, `"level":"WARN","msg":"request cancelled before it was answered"`) ||
+		strings.Contains(got, `"level":"ERROR"`) {
+		t.Errorf("cancelled request: %s", got)
+	}
+
+	logs.Reset()
+	f.failDiscovery.Store(true)
+	g.release()
+	request(context.Background())
+	if got := logs.String(); !strings.Contains(got, `"level":"ERROR","msg":"request failed"`) {
+		t.Errorf("provider down: %s", got)
 	}
 }
