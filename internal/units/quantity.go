@@ -17,10 +17,11 @@ const maxQuantityLen = MaxNumberLen + 32
 // without a unit, and "2 ft-lb" is 2 lbf·ft.
 //
 // It returns the value, the numeric text as written (raw), and the canonical
-// unit symbol ("" when there is none). Errors: a bad number wraps
-// ErrInvalidNumber; a well-formed number followed by something that is not a
-// unit gives *UnknownUnitError (the unit field is the text after the number
-// and its single separating space, possibly empty, e.g. for "12 ").
+// unit symbol ("" when there is none). Errors: a bad number, and blanks around
+// or instead of the unit (as in "12 " or "12  mm"), wrap ErrInvalidNumber; a
+// well-formed number followed by something else that is not a unit gives
+// *UnknownUnitError (the unit field is the text after the number and its
+// single separating space).
 func ParseQuantity(s string) (value *big.Rat, raw, unit string, err error) {
 	if len(s) > maxQuantityLen {
 		return nil, "", "", invalid(s[:MaxNumberLen]+"...", "too long")
@@ -48,5 +49,10 @@ func ParseQuantity(s string) (value *big.Rat, raw, unit string, err error) {
 	if _, perr := ParseNumber(numPart); perr != nil {
 		return nil, "", "", invalid(s, "not a number followed by an optional unit")
 	}
-	return nil, "", "", &UnknownUnitError{Unit: strings.TrimPrefix(s[len(numPart):], " ")}
+	// A stray blank is a mistake in the value, not a unit we do not know.
+	name := strings.TrimPrefix(s[len(numPart):], " ")
+	if name == "" || strings.TrimSpace(name) != name {
+		return nil, "", "", invalid(s, "extra space around the unit, or no unit after the space")
+	}
+	return nil, "", "", &UnknownUnitError{Unit: name}
 }

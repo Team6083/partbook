@@ -228,6 +228,8 @@ func (s *Service) ListManufacturerParts(ctx context.Context, v url.Values) (*Man
 	company := parseIDParam(&f, v, "companyId")
 	status := parseStatus(&f, v)
 	withPart := domain.Include(&f, v.Get("include"), "part")
+	mpn := v.Get("mpn")
+	domain.QueryText(&f, "mpn", mpn, domain.MaxNameLen)
 	if err := f.Err(); err != nil {
 		return nil, err
 	}
@@ -239,7 +241,7 @@ func (s *Service) ListManufacturerParts(ctx context.Context, v url.Values) (*Man
 	if company != nil {
 		filter = append(filter, bson.E{Key: "companyId", Value: *company})
 	}
-	if mpn := v.Get("mpn"); mpn != "" {
+	if mpn != "" {
 		filter = append(filter, bson.E{Key: "mpn", Value: mpn})
 	}
 	cur, err := s.st.DB.Collection(store.ManufacturerParts).Find(ctx, filter, options.Find().SetCollation(ciCollation()))

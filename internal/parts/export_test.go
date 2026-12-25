@@ -1,6 +1,10 @@
 package parts
 
-import "github.com/team6083/partbook/internal/store"
+import (
+	"context"
+
+	"github.com/team6083/partbook/internal/store"
+)
 
 // SetListLimits lowers the batch size and the param sort cap of List.
 func SetListLimits(s *Service, batchSize, paramSortCap int) {
@@ -9,3 +13,12 @@ func SetListLimits(s *Service, batchSize, paramSortCap int) {
 
 // StoreOf returns the store of s.
 func StoreOf(s *Service) *store.Store { return s.st }
+
+// SetPartRead runs f after each part that List reads.
+func SetPartRead(s *Service, f func()) { s.partRead = f }
+
+// Search runs the q filter of List and returns its error.
+func Search(ctx context.Context, s *Service, q string) error {
+	_, err := s.searchFilter(ctx, q)
+	return err
+}

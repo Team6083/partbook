@@ -119,6 +119,11 @@ func (s *Service) run(ctx context.Context, raw *RawQuery) (*Page, error) {
 // the page holds, to know whether there is a next page. Without filters on
 // effective parameters that is a query with a limit; with them it reads the
 // sorted parts in batches until enough match.
+//
+// The cursor reads no snapshot, so a part renamed (or updated) between two
+// batches can move ahead and come again; it is listed once, and the page may
+// then be shorter than the limit although a next page exists. One that moves
+// from ahead to behind the position read is missed, as between two pages.
 func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Candidate, *string, error) {
 	if q.Cursor != "" {
 		after, err := q.Sorter.after(q.Cursor)
@@ -146,8 +151,16 @@ func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Ca
 	defer func() { _ = cur.Close(ctx) }()
 
 	var found []*Part
+	listed := map[bson.ObjectID]bool{}
+	add := func(p *Part) {
+		if !listed[p.ID] {
+			listed[p.ID] = true
+			found = append(found, p)
+		}
+	}
+	more := false
 	for len(found) <= q.Limit {
-		ps, err := nextParts(ctx, cur, batch)
+		ps, err := s.nextParts(ctx, cur, batch)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -155,8 +168,13 @@ func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Ca
 			break
 		}
 		if !q.NeedsEffective() {
-			found = append(found, ps...)
-			continue
+			for _, p := range ps {
+				add(p)
+			}
+			// By the rows read, not by those listed: skipping a repeated one
+			// must not end the paging.
+			more = len(ps) == batch
+			break
 		}
 		cands, err := s.candidates(ctx, ps)
 		if err != nil {
@@ -164,13 +182,13 @@ func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Ca
 		}
 		for _, c := range cands {
 			if q.matchRow(c) {
-				found = append(found, c.Part)
+				add(c.Part)
 			}
 		}
 	}
 	var next *string
-	if len(found) > q.Limit {
-		found = found[:q.Limit]
+	if more || len(found) > q.Limit {
+		found = found[:min(len(found), q.Limit)]
 		c, err := q.Sorter.cursorAt(found[len(found)-1])
 		if err != nil {
 			return nil, nil, err
@@ -182,7 +200,7 @@ func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Ca
 }
 
 // nextParts reads up to n parts from cur; none means the end.
-func nextParts(ctx context.Context, cur *mongo.Cursor, n int) ([]*Part, error) {
+func (s *Service) nextParts(ctx context.Context, cur *mongo.Cursor, n int) ([]*Part, error) {
 	var ps []*Part
 	for len(ps) < n && cur.Next(ctx) {
 		p := &Part{}
@@ -190,6 +208,9 @@ func nextParts(ctx context.Context, cur *mongo.Cursor, n int) ([]*Part, error) {
 			return nil, err
 		}
 		ps = append(ps, p)
+		if s.partRead != nil {
+			s.partRead()
+		}
 	}
 	return ps, cur.Err()
 }
@@ -280,7 +301,12 @@ func (s *Service) searchFilter(ctx context.Context, q string) (bson.E, error) {
 	} {
 		var found []bson.ObjectID
 		res := s.st.DB.Collection(c.collection).Distinct(ctx, "partId", c.filter)
-		if err := res.Decode(&found); err != nil {
+		// Decode of a failed result reports a decoding error, not the cause.
+		err := res.Err()
+		if err == nil {
+			err = res.Decode(&found)
+		}
+		if err != nil {
 			return bson.E{}, fmt.Errorf("search %s: %w", c.collection, err)
 		}
 		ids = append(ids, found...)

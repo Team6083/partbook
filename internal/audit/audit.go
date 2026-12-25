@@ -20,6 +20,10 @@ import (
 // MaxListLimit is the largest page size of GET /audit-events.
 const MaxListLimit = pagination.MaxLimit
 
+// maxFilterLen caps the text filters. The longest is a token sub, which OpenID
+// Connect limits to 255 characters.
+const maxFilterLen = 255
+
 // ObjectTypes are the valid objectType filter values.
 var ObjectTypes = []string{
 	store.TypeCategory, store.TypeParameterTemplate, store.TypePart,
@@ -77,6 +81,7 @@ func (s *Service) List(ctx context.Context, v url.Values) (*Page, error) {
 			f.Add(key, domain.FieldInvalid, "must not be empty")
 			return "", false
 		}
+		domain.QueryText(&f, key, v.Get(key), maxFilterLen)
 		return v.Get(key), true
 	}
 	objectType, hasType := str("objectType")

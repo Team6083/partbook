@@ -11,6 +11,7 @@ import (
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/domain"
+	"github.com/team6083/partbook/internal/units"
 )
 
 var (
@@ -295,4 +296,39 @@ func TestParseListQueryGroupVariants(t *testing.T) {
 	if err != nil || raw.GroupVariants {
 		t.Errorf("variants: %v %v", raw, err)
 	}
+}
+
+// The cursor of the longest values a part can hold is accepted back.
+func TestParamSortCursorOfLongestValues(t *testing.T) {
+	s := Sorter{raw: "param.x", kind: sortParam, typ: domain.TypeNumber}
+	digits := strings.Repeat("9", units.MaxNumberLen-2)
+	longest := 0
+	for _, value := range []string{
+		"99" + digits, "-9" + digits, "0." + digits[1:] + "7", "1/" + digits, "-1/" + digits[2:] + "7",
+	} {
+		v, err := units.ParseNumber(value)
+		if err != nil {
+			t.Fatalf("%s: %v", value, err)
+		}
+		for _, u := range units.All() {
+			num, err := units.ToBase(v, u.Symbol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			k := sortKey{num: num, id: bson.NewObjectID().Hex()}
+			longest = max(longest, len(num.RatString()))
+			raw, err := s.encode(k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.decode(raw)
+			if err != nil || s.compare(got, k) != 0 {
+				t.Errorf("%s %s: %+v, %v", value, u.Symbol, got, err)
+			}
+		}
+	}
+	if longest <= units.MaxNumberLen || longest > maxNumericKeyLen {
+		t.Errorf("longest key %d", longest)
+	}
+	t.Logf("longest key %d", longest)
 }

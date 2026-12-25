@@ -26,6 +26,8 @@ type Service struct {
 	st *store.Store
 	// listBatchSize and paramSortCap are fields so that tests can lower them.
 	listBatchSize, paramSortCap int
+	// partRead, set by tests only, runs after each part that List reads.
+	partRead func()
 }
 
 // New returns a Service on st.

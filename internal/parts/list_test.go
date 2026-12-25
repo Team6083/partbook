@@ -115,6 +115,72 @@ func TestListFiltersAcrossBatches(t *testing.T) {
 	}
 }
 
+// A part renamed between two batches moves ahead in the name index, so the
+// cursor returns it again.
+func TestListRenamedPartIsListedOnce(t *testing.T) {
+	// renameFirst renames p00 when the first part was read, to a name behind
+	// the parts that MongoDB has already sent.
+	renameFirst := func(svc *parts.Service, name string) *bool {
+		renamed := new(bool)
+		parts.SetPartRead(svc, func() {
+			if *renamed {
+				return
+			}
+			*renamed = true
+			res, err := parts.StoreOf(svc).DB.Collection(store.Parts).UpdateOne(context.Background(),
+				bson.D{{Key: "name", Value: "p00"}}, bson.D{{Key: "$set", Value: bson.D{{Key: "name", Value: name}}}})
+			if err != nil || res.ModifiedCount != 1 {
+				t.Errorf("rename: %+v, %v", res, err)
+			}
+		})
+		return renamed
+	}
+
+	t.Run("filtered", func(t *testing.T) {
+		svc, _, template := seed(t, []string{"1", "1", "1", "1", "1", "1"})
+		parts.SetListLimits(svc, 2, 20000)
+		renamed := renameFirst(svc, "p99")
+		got := walk(t, svc, url.Values{"param." + template.Hex(): {"1"}}, 20)
+		if want := [][]string{{"p00", "p01", "p02", "p03", "p04", "p05"}}; !*renamed || !reflect.DeepEqual(got, want) {
+			t.Errorf("renamed %v: %v, want %v", *renamed, got, want)
+		}
+	})
+
+	// MongoDB sends 101 parts first, so the rest of a page of 120 is read
+	// after the rename. The repeated part must not end the paging.
+	t.Run("page of several batches", func(t *testing.T) {
+		svc, _, _ := seed(t, make([]string, 150))
+		renamed := renameFirst(svc, "p55x")
+		got := walk(t, svc, url.Values{}, 120)
+		if !*renamed || len(got) != 2 {
+			t.Fatalf("renamed %v, %d pages, want 2", *renamed, len(got))
+		}
+		seen := map[string]int{}
+		for _, page := range got {
+			for _, name := range page {
+				seen[name]++
+			}
+		}
+		// 121 rows are read and one of them is repeated.
+		if len(got[0]) != 120 {
+			t.Errorf("first page has %d parts, want 120", len(got[0]))
+		}
+		if len(seen) != 150 || seen["p00"] != 1 || seen["p55x"] != 0 {
+			t.Errorf("%d parts, p00 %d times, p55x %d times", len(seen), seen["p00"], seen["p55x"])
+		}
+	})
+}
+
+// A search that fails reports the failure, not an error decoding its result.
+func TestSearchFailureKeepsItsCause(t *testing.T) {
+	svc, _, _ := seed(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := parts.Search(ctx, svc, "p"); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the context error", err)
+	}
+}
+
 func TestListParamSortCap(t *testing.T) {
 	svc, category, template := seed(t, []string{"3", "1", "2", "", "4"})
 	sortBy := url.Values{"sort": {"param." + template.Hex()}}
