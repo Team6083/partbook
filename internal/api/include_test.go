@@ -31,7 +31,8 @@ func newIncludeData(t *testing.T) includeData {
 	d.maker = e.company("Maker", true, false)
 	d.other = e.company("Other maker", true, false)
 	d.shop = e.company("Shop", false, true)
-	d.root = e.newPart("root", cat, obj{"isTemplate": true})
+	e.bind(cat, binding(d.length, false))
+	d.root = e.tmplPart("root", cat, d.length)
 	variant := func(name, value string) obj {
 		return e.newPart(name, cat, obj{"variantOfId": d.root["id"],
 			"parameters": []obj{{"templateId": d.length["id"], "value": value, "unit": "mm"}}})

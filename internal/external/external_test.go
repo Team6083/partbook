@@ -74,7 +74,8 @@ func base() external.State {
 		},
 		Parts: []external.Part{
 			{Key: "r-template", Path: "p/r.yaml", Name: "Resistor", Category: "resistors", IsTemplate: ptr(true),
-				Parameters: []external.ParameterValue{{Template: "package", Value: "0402"}}},
+				VariantParameters: []string{"resistance"},
+				Parameters:        []external.ParameterValue{{Template: "package", Value: "0402"}}},
 			{Key: "r-10k", Path: "p/r-10k.yaml", Name: "10k", Category: "resistors", VariantOf: ptr("r-template"), Unit: ptr("m"),
 				Parameters:        []external.ParameterValue{{Template: "resistance", Value: "10", Unit: ptr("kohm")}},
 				ManufacturerParts: []external.ManufacturerPart{{Key: "r-10k-yageo", Company: "yageo", MPN: "RC0402-10K"}},
@@ -549,10 +550,10 @@ func TestOutsideChecks(t *testing.T) {
 	must(e.cat.CreateTemplate(e.ctx, actor, catalog.TemplateCreate{Name: "Color", Type: "text"}))(t)
 	must(e.src.CreateCompany(e.ctx, actor, sourcing.CompanyCreate{Name: "Mine", Aliases: []string{"Ours"}, IsSupplier: true}))(t)
 	// A variant keeps the category of its template part.
-	must(e.parts.Create(e.ctx, actor, parts.PartCreate{Name: "v1", CategoryID: e.id("resistors").Hex(), VariantOfID: ptr(e.id("r-template").Hex()),
-		Parameters: []parts.ParameterInput{{TemplateID: e.id("package").Hex(), Value: "0603"}}}))(t)
+	must(e.parts.Create(e.ctx, actor, parts.PartCreate{Name: "v1", CategoryID: e.id("resistors").Hex(), VariantOfID: ptr(e.id("r-template").Hex())}))(t)
 	must(e.parts.Create(e.ctx, actor, parts.PartCreate{Name: "v2", CategoryID: e.id("resistors").Hex(), VariantOfID: ptr(e.id("tp2").Hex())}))(t)
-	own := must(e.parts.Create(e.ctx, actor, parts.PartCreate{Name: "own", CategoryID: cat.ID.Hex()}))(t)
+	own := must(e.parts.Create(e.ctx, actor, parts.PartCreate{Name: "own", CategoryID: cat.ID.Hex(),
+		Parameters: []parts.ParameterInput{{TemplateID: e.id("package").Hex(), Value: "0603"}}}))(t)
 	must(e.src.CreateManufacturerPart(e.ctx, actor, own.ID, sourcing.ManufacturerPartCreate{CompanyID: e.id("both").Hex(), MPN: "OWN-1"}))(t)
 	must(e.src.CreateSupplierPart(e.ctx, actor, own.ID, sourcing.SupplierPartCreate{CompanyID: e.id("both").Hex(), SKU: ptr("OWN-SKU")}))(t)
 	must(e.src.CreateSupplierPart(e.ctx, actor, e.id("r-10k").Hex(), sourcing.SupplierPartCreate{CompanyID: e.id("digikey").Hex(), SKU: ptr("OWN-M"), PackUnit: ptr("mm")}))(t)
@@ -777,7 +778,7 @@ func TestPreviewMatchesApply(t *testing.T) {
 	check(base())
 	s := base()
 	s.Parts = s.Parts[:1]
-	s.Categories[1].Parameters = nil
+	s.Categories[1].Parameters = s.Categories[1].Parameters[:1]
 	s.ParameterTemplates[1].Name = "Case"
 	check(s)
 }

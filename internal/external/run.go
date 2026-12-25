@@ -499,8 +499,16 @@ func (r *run) build(ctx context.Context, state State) error {
 			id, _ := v.id(p.object, field, imports.KindTemplates, q.Template, "parameter template")
 			values[j] = parts.ParameterInput{TemplateID: id.Hex(), Value: q.Value, Unit: q.Unit}
 		}
+		keys := limit(p.object, "variantParameters", in.VariantParameters, parts.MaxVariantParameters)
+		listed := make([]string, len(keys))
+		for j, key := range keys {
+			field := "variantParameters[" + itoa(j) + "]"
+			id, _ := v.id(p.object, field, imports.KindTemplates, key, "parameter template")
+			listed[j] = id.Hex()
+		}
 		doc, specs, err := parts.BuildPart(parts.PartCreate{
-			Name: in.Name, Description: in.Description, CategoryID: category, Unit: in.Unit,
+			VariantParameters: listed,
+			Name:              in.Name, Description: in.Description, CategoryID: category, Unit: in.Unit,
 			TrackingMode: in.TrackingMode, IsTemplate: in.IsTemplate, VariantOfID: variantOf,
 			IsVirtual: in.IsVirtual, IsPurchaseable: in.IsPurchaseable, IsAssembly: in.IsAssembly, Parameters: values,
 		})
@@ -522,7 +530,11 @@ func (r *run) build(ctx context.Context, state State) error {
 			continue
 		}
 		if t := partsByID[*p.doc.VariantOfID]; t != nil && !t.noCat {
-			p.fail(parts.CheckVariant(p.doc, t.doc), "variantOf")
+			if err := parts.CheckVariant(p.doc, t.doc); err != nil {
+				p.fail(err, "variantOf")
+			} else if !t.truncated {
+				checkListedValues(p, t, templates)
+			}
 		}
 	}
 
@@ -615,6 +627,19 @@ func (r *run) bindingRows(cat bson.ObjectID, old []catalog.CategoryParameter, wa
 		out = append(out, row)
 	}
 	return out
+}
+
+// checkListedValues: a variant has values only for the parameters its template
+// part lists. Every apply checks all records of the state, older ones too.
+func checkListedValues(p, tmpl *partObj, templates map[bson.ObjectID]*templateObj) {
+	for _, spec := range p.specs {
+		// An unknown template key is an error already.
+		if templates[spec.TemplateID] != nil && !slices.Contains(tmpl.doc.VariantParameters, spec.TemplateID) {
+			p.invalid("parameters["+itoa(spec.Index)+"].template", domain.FieldInvalid,
+				"the template part does not list this parameter template in variantParameters: add it there "+
+					"(and remove the template part's own value, if it has one), or remove this value")
+		}
+	}
 }
 
 func (r *run) checkPartValues(p *partObj, templates map[bson.ObjectID]*templateObj) {

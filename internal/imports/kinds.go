@@ -2,14 +2,17 @@ package imports
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/domain"
+	"github.com/team6083/partbook/internal/optional"
 	"github.com/team6083/partbook/internal/parts"
 	"github.com/team6083/partbook/internal/sourcing"
 	"github.com/team6083/partbook/internal/store"
@@ -312,6 +315,47 @@ func (r *runner) categoryUpdate(ctx context.Context, it *item, p *categoryUpdate
 
 // --- parts ------------------------------------------------------------------
 
+// listIDs resolves the variantParameters of a part item to template ids. The
+// service checks them, and its errors are reported on the field the entry used.
+func (r *runner) listIDs(it *item, list []listItem) []string {
+	out := make([]string, len(list))
+	for i, l := range list {
+		field := fmt.Sprintf("variantParameters[%d]", i)
+		out[i] = r.resolve(it, field+".templateId", field+".templateRef", l.TemplateID, l.TemplateRef, KindTemplates, true)
+		switch {
+		case l.TemplateRef != nil:
+			it.renames[field] = field + ".templateRef"
+		case l.TemplateID != nil:
+			it.renames[field] = field + ".templateId"
+		}
+	}
+	return out
+}
+
+// listPatch is listIDs for the raw list of an update item.
+func (r *runner) listPatch(it *item, raw json.RawMessage) optional.Optional[[]string] {
+	if string(raw) == "null" {
+		return optional.NullValue[[]string]() // the service refuses it
+	}
+	var list []listItem
+	if errs := decodeStrict(raw, &list); errs != nil {
+		for _, e := range errs {
+			switch {
+			case strings.HasPrefix(e.Field, "["):
+				e.Field = "variantParameters" + e.Field
+			case e.Field != "":
+				e.Field = "variantParameters." + e.Field
+			default:
+				e.Field = "variantParameters"
+			}
+			it.errs = append(it.errs, e)
+			it.failed = true
+		}
+		return optional.Optional[[]string]{}
+	}
+	return optional.Of(r.listIDs(it, list))
+}
+
 type paramSet struct {
 	idx   int
 	tid   string
@@ -397,6 +441,10 @@ func (r *runner) partCreate(ctx context.Context, it *item, p *partCreate) error 
 	if p.VariantOfRef != nil {
 		in.VariantOfID = &variant
 	}
+	in.VariantParameters = nil
+	if p.VariantParameters != nil {
+		in.VariantParameters = r.listIDs(it, *p.VariantParameters)
+	}
 	in.Parameters = nil
 	if p.Parameters != nil {
 		sets, err := r.paramSets(ctx, it, *p.Parameters)
@@ -423,6 +471,9 @@ func (r *runner) partUpdate(ctx context.Context, it *item, p *partUpdate) error 
 	r.resolveOptional(it, "categoryId", "categoryRef", &p.CategoryID, p.CategoryRef, KindCategories)
 	if p.VariantOfID.Set || !r.badVariantRef(it, p.VariantOfRef) {
 		r.resolveOptional(it, "variantOfId", "variantOfRef", &p.VariantOfID, p.VariantOfRef, KindParts)
+	}
+	if p.VariantParameters != nil {
+		p.PartPatch.VariantParameters = r.listPatch(it, p.VariantParameters)
 	}
 	var sets []paramSet
 	if p.Parameters != nil {

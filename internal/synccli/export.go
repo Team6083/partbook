@@ -226,6 +226,9 @@ func (s *selection) part(id string) {
 	for _, v := range p.Parameters {
 		s.template(name, v.TemplateID)
 	}
+	for _, id := range p.VariantParameters {
+		s.template(name, id)
+	}
 	if p.VariantOfID == nil {
 		return
 	}
@@ -526,6 +529,9 @@ func (s *selection) records(bindings map[string][]catalog.EffectiveParameterView
 		}
 		if p.TrackingMode != parts.DefaultTrackingMode {
 			r.TrackingMode = &p.TrackingMode
+		}
+		for _, id := range p.VariantParameters {
+			r.VariantParameters = append(r.VariantParameters, keys[id])
 		}
 		for _, v := range p.Parameters {
 			r.Parameters = append(r.Parameters, external.ParameterValue{Template: keys[v.TemplateID], Value: v.Value, Unit: v.Unit})

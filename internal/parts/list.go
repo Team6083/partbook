@@ -264,7 +264,8 @@ func (s *Service) listByParam(ctx context.Context, q *Query, filter bson.D) ([]C
 // matchFields projects what candidates and matching need of a part: the fields
 // Effective reads.
 func matchFields() bson.D {
-	return bson.D{{Key: "categoryId", Value: 1}, {Key: "isTemplate", Value: 1}, {Key: "variantOfId", Value: 1}, {Key: "parameters", Value: 1}}
+	return bson.D{{Key: "categoryId", Value: 1}, {Key: "isTemplate", Value: 1}, {Key: "variantOfId", Value: 1}, {Key: "parameters", Value: 1},
+		{Key: "variantParameters", Value: 1}}
 }
 
 func (s *Service) findParts(ctx context.Context, filter bson.D, opts *options.FindOptionsBuilder) ([]*Part, error) {

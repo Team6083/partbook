@@ -159,6 +159,9 @@ func (r *run) checkState(ctx context.Context) error {
 			t.fail(store.DuplicateError(catalog.TemplateKind))
 		}
 	}
+	if err := r.checkListedState(ctx); err != nil {
+		return err
+	}
 	owners := map[string]*companyObj{}
 	for _, c := range r.companies {
 		if err := ctx.Err(); err != nil {
@@ -192,6 +195,43 @@ func (r *run) checkState(ctx context.Context) error {
 		}
 		if s.doc.SKU != nil && skus.taken(s.doc.CompanyID, *s.doc.SKU) {
 			s.fail(store.DuplicateError(sourcing.SupplierPartKind))
+		}
+	}
+	return nil
+}
+
+// checkListedState: the variantParameters of a part of the state are effective
+// parameter templates of its category, which only the state's categories bind.
+func (r *run) checkListedState(ctx context.Context) error {
+	categories := map[bson.ObjectID]*categoryObj{}
+	for _, c := range r.categories {
+		categories[c.id] = c
+	}
+	for _, p := range r.parts {
+		c := categories[p.doc.CategoryID]
+		if !p.doc.IsTemplate || len(p.doc.VariantParameters) == 0 || c == nil {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		bound, whole := map[bson.ObjectID]bool{}, false
+		// The depth is limited, and the walk with it: parents may form a cycle.
+		for q, n := c, 0; q != nil && n < MaxCategoryDepth; q, n = q.parent, n+1 {
+			for _, row := range q.rows {
+				bound[row.TemplateID] = true
+			}
+			whole = q.doc.ParentID == nil
+		}
+		if !whole {
+			continue // the chain has an error already
+		}
+		for i, id := range p.doc.VariantParameters {
+			// An unknown key is an error already.
+			if r.desired[id] && !bound[id] {
+				p.invalid("variantParameters["+itoa(i)+"]", domain.FieldInvalid,
+					"not a parameter template of the part's category")
+			}
 		}
 	}
 	return nil
@@ -253,6 +293,8 @@ type (
 		CategoryID       bson.ObjectID     `bson:"categoryId"`
 		VariantOfID      *bson.ObjectID    `bson:"variantOfId"`
 		Parameters       []parts.Parameter `bson:"parameters"`
+		// VariantParameters is read by checkListedOutside only.
+		VariantParameters []bson.ObjectID `bson:"variantParameters"`
 	}
 	refCategory struct {
 		store.BlockerDoc `bson:",inline"`
@@ -269,7 +311,7 @@ type (
 )
 
 var (
-	partFields     = []string{"name", "categoryId", "variantOfId", "parameters"}
+	partFields     = []string{"name", "categoryId", "variantOfId", "parameters", "variantParameters"}
 	categoryFields = []string{"name", "parentId", "ancestorIds"}
 	sourcedFields  = []string{"mpn", "sku", "url", "partId", "companyId", "packUnit", "status"}
 )
@@ -378,9 +420,9 @@ func (r *run) checkRemovals(ctx context.Context) error {
 // removed ones. Only existing documents can be referred to by those.
 func (r *run) checkOutside(ctx context.Context) error {
 	for _, check := range []func(context.Context) error{
-		r.checkStoredValues, r.checkRoleRemovals, r.checkUnitChanges, r.checkVariants,
+		r.checkStoredValues, r.checkRoleRemovals, r.checkUnitChanges, r.checkVariants, r.checkUnlisted,
 		r.checkCategoryNames, r.checkTemplateNames, r.checkCompanyNames, r.checkMPNs, r.checkSKUs,
-		r.moveOutsideCategories,
+		r.moveOutsideCategories, r.checkListedOutside, // in this order
 	} {
 		if err := check(ctx); err != nil {
 			return err
@@ -507,6 +549,165 @@ func (r *run) checkVariants(ctx context.Context) error {
 		} else {
 			p.fail(parts.ErrTemplateHasVariants("set isTemplate to false"), "isTemplate")
 		}
+	}
+	return nil
+}
+
+// checkUnlisted: no outside variant has a value for a parameter that its
+// template part stops listing.
+func (r *run) checkUnlisted(ctx context.Context) error {
+	removed := map[bson.ObjectID][]bson.ObjectID{} // by template part
+	changed := map[bson.ObjectID]*partObj{}
+	var ids []bson.ObjectID
+	for _, p := range r.parts {
+		if p.old == nil || p.truncated {
+			continue
+		}
+		for _, t := range p.old.VariantParameters {
+			if !slices.Contains(p.doc.VariantParameters, t) {
+				removed[p.id] = append(removed[p.id], t)
+			}
+		}
+		if len(removed[p.id]) > 0 {
+			changed[p.id] = p
+			ids = append(ids, p.id)
+		}
+	}
+	found, err := findIn[refPart](ctx, r.st, store.Parts, "variantOfId", ids, nil, partFields)
+	if err != nil {
+		return err
+	}
+	b := blockers{}
+	for _, v := range found {
+		if r.desired[v.ID] {
+			continue
+		}
+		for _, q := range v.Parameters {
+			if slices.Contains(removed[*v.VariantOfID], q.TemplateID) {
+				b.add(*v.VariantOfID, store.TypePart, v.BlockerDoc)
+			}
+		}
+	}
+	for _, p := range changed {
+		b.report(p.object, "variants have values for parameters removed from variantParameters")
+	}
+	return nil
+}
+
+// checkListedOutside: a template part that is not in the state keeps the
+// templates it lists when categories of the state lose bindings or move.
+func (r *run) checkListedOutside(ctx context.Context) error {
+	categories := map[bson.ObjectID]*categoryObj{}
+	changed := map[bson.ObjectID]bool{}
+	var ids []bson.ObjectID
+	for _, c := range r.categories {
+		categories[c.id] = c
+		if c.old == nil {
+			continue
+		}
+		kept := map[bson.ObjectID]bool{}
+		for _, row := range c.rows {
+			kept[row.TemplateID] = true
+		}
+		lost := slices.ContainsFunc(c.oldRows, func(row catalog.CategoryParameter) bool { return !kept[row.TemplateID] })
+		if lost || !slices.Equal(c.old.AncestorIDs, c.doc.AncestorIDs) {
+			changed[c.id] = true
+			ids = append(ids, c.id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	below, err := findIn[refCategory](ctx, r.st, store.Categories, "ancestorIds", ids, nil, categoryFields)
+	if err != nil {
+		return err
+	}
+	for _, d := range below {
+		ids = append(ids, d.ID)
+	}
+	slices.SortFunc(ids, compareIDs)
+	found, err := findIn[refPart](ctx, r.st, store.Parts, "categoryId", slices.Compact(ids), bson.D{
+		{Key: "isTemplate", Value: true}, {Key: "variantParameters.0", Value: bson.D{{Key: "$exists", Value: true}}},
+	}, partFields)
+	if err != nil {
+		return err
+	}
+	found = slices.DeleteFunc(found, func(p refPart) bool { return r.desired[p.ID] })
+	if len(found) == 0 {
+		return nil
+	}
+
+	// The final chains of their categories, and the stored bindings of the
+	// categories on them that are not in the state.
+	var catIDs []bson.ObjectID
+	for _, p := range found {
+		catIDs = append(catIDs, p.CategoryID)
+	}
+	stored, err := findIn[refCategory](ctx, r.st, store.Categories, "_id", catIDs, nil, categoryFields)
+	if err != nil {
+		return err
+	}
+	chains := map[bson.ObjectID][]bson.ObjectID{}
+	for _, d := range stored {
+		ancestors := d.AncestorIDs
+		if c := categories[d.ID]; c != nil {
+			ancestors = c.doc.AncestorIDs
+		} else if next, ok := r.ancestors[d.ID]; ok {
+			ancestors = next
+		}
+		chains[d.ID] = append(slices.Clone(ancestors), d.ID)
+	}
+	var outside []bson.ObjectID
+	for _, chain := range chains {
+		for _, id := range chain {
+			if categories[id] == nil {
+				outside = append(outside, id)
+			}
+		}
+	}
+	slices.SortFunc(outside, compareIDs)
+	outside = slices.Compact(outside)
+	rows, err := findIn[catalog.CategoryParameter](ctx, r.st, store.CategoryParameters, "categoryId", outside, nil, nil)
+	if err != nil {
+		return err
+	}
+	bindings := map[bson.ObjectID][]catalog.CategoryParameter{}
+	for _, row := range rows {
+		bindings[row.CategoryID] = append(bindings[row.CategoryID], row)
+	}
+	for id, c := range categories {
+		bindings[id] = c.rows
+	}
+
+	b := blockers{}
+	locked := map[bson.ObjectID]bool{}
+	for _, p := range found {
+		chain := chains[p.CategoryID]
+		bound := map[bson.ObjectID]bool{}
+		for _, id := range chain {
+			for _, row := range bindings[id] {
+				bound[row.TemplateID] = true
+			}
+		}
+		if slices.ContainsFunc(p.VariantParameters, func(t bson.ObjectID) bool { return !bound[t] }) {
+			// Blamed on the highest changed category of the chain.
+			if i := slices.IndexFunc(chain, func(id bson.ObjectID) bool { return changed[id] }); i >= 0 {
+				b.add(chain[i], store.TypePart, p.BlockerDoc)
+			}
+			continue
+		}
+		// A binding relied on here must not be removed at the same time.
+		for _, id := range chain {
+			if categories[id] == nil && !locked[id] {
+				if err := r.st.LockReferenced(ctx, catalog.CategoryKind, id); err != nil {
+					return err
+				}
+				locked[id] = true
+			}
+		}
+	}
+	for _, c := range r.categories {
+		b.report(c.object, "template parts list parameter templates in variantParameters that their category would lose")
 	}
 	return nil
 }

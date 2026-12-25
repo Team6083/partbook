@@ -46,6 +46,12 @@ type paramItem struct {
 	Unit        *string `json:"unit"`
 }
 
+// listItem is one entry of a part item's variantParameters.
+type listItem struct {
+	TemplateID  *string `json:"templateId"`
+	TemplateRef *string `json:"templateRef"`
+}
+
 type categoryCreate struct {
 	Ref *string `json:"ref"`
 	catalog.CategoryCreate
@@ -101,6 +107,8 @@ type partCreate struct {
 	CategoryRef  *string      `json:"categoryRef"`
 	VariantOfRef *string      `json:"variantOfRef"`
 	Parameters   *[]paramItem `json:"parameters"` // shadows PartCreate.Parameters
+	// VariantParameters shadows PartCreate.VariantParameters.
+	VariantParameters *[]listItem `json:"variantParameters"`
 }
 
 func (p *partCreate) hdr() header { return header{ref: p.Ref} }
@@ -112,6 +120,9 @@ type partUpdate struct {
 	CategoryRef  *string      `json:"categoryRef"`
 	VariantOfRef *string      `json:"variantOfRef"`
 	Parameters   *[]paramItem `json:"parameters"`
+	// VariantParameters shadows PartPatch.VariantParameters. It is decoded
+	// later: optional.Optional would ignore unknown fields of the entries.
+	VariantParameters json.RawMessage `json:"variantParameters"`
 }
 
 func (p *partUpdate) hdr() header { return header{ref: p.Ref, id: p.ID, version: p.Version} }

@@ -1,5 +1,5 @@
-// Package app implements the partbook command line: the serve and migrate
-// subcommands.
+// Package app implements the partbook command line: the serve, migrate and
+// check-variants subcommands.
 package app
 
 import (
@@ -20,6 +20,9 @@ const usage = `usage: partbook [command]
 commands:
   serve     run the API server (default)
   migrate   create the MongoDB indexes and upgrade stored data (idempotent), then exit
+  check-variants
+            list the variants with values their template part does not list in
+            variantParameters; read-only; exit 0 none, 1 some, 2 failure
   help      show this help
 
 Configuration is read from environment variables; see docs/configuration.md.
@@ -37,8 +40,14 @@ func Main(args []string, getenv func(string) (string, bool), stdout, stderr io.W
 	if len(args) > 0 {
 		cmd = args[0]
 	}
+	// The exit code of a failure, and where the log goes: check-variants keeps
+	// 1 for "found some" and stdout for its report.
+	failed, logs := 1, stdout
+	if cmd == "check-variants" {
+		failed, logs = 2, stderr
+	}
 	switch cmd {
-	case "serve", "migrate":
+	case "serve", "migrate", "check-variants":
 	case "help", "-h", "--help":
 		_, _ = io.WriteString(stdout, usage)
 		return 0
@@ -50,16 +59,19 @@ func Main(args []string, getenv func(string) (string, bool), stdout, stderr io.W
 	cfg, err := config.Load(getenv)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "partbook:", err)
-		return 1
+		return failed
 	}
-	logger := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(logger)
 	logger.Info("starting", "command", cmd, "version", build.Version, "commit", build.Commit, "config", cfg)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	found := false
 	switch cmd {
+	case "check-variants":
+		found, err = CheckVariants(ctx, cfg, stdout)
 	case "migrate":
 		err = Migrate(ctx, cfg, logger)
 	default:
@@ -67,6 +79,9 @@ func Main(args []string, getenv func(string) (string, bool), stdout, stderr io.W
 	}
 	if err != nil {
 		logger.Error(cmd+" failed", "error", err.Error())
+		return failed
+	}
+	if found {
 		return 1
 	}
 	return 0

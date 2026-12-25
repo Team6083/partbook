@@ -490,3 +490,123 @@ func (e *env) countWhere(coll string, filter bson.D) int64 {
 	}
 	return n
 }
+
+// An entry leaving variantParameters while a variant gets a value for it must
+// never leave a value of an unlisted parameter.
+func TestConcurrentUnlistAndVariantValue(t *testing.T) {
+	e := newEnv(t)
+	f := e.vpFixture()
+	for _, create := range []bool{false, true} {
+		var unlisted int
+		const rounds = 32
+		writeOK := 200
+		if create {
+			writeOK = 201
+		}
+		for round := range rounds {
+			tmpl := e.tmplPart(fmt.Sprintf("t%v%d", create, round), f.child, f.a)
+			var write func() (int, obj)
+			if create {
+				write = func() (int, obj) {
+					return e.callQuiet("POST", "/parts", obj{"name": fmt.Sprintf("v%v%d", create, round), "categoryId": f.child["id"],
+						"variantOfId": tmpl["id"], "parameters": []any{obj{"templateId": f.a["id"], "value": "v"}}})
+				}
+			} else {
+				v := e.variantOf(fmt.Sprintf("v%v%d", create, round), tmpl)
+				write = func() (int, obj) { return e.callQuiet("PUT", paramPath(v, f.a), obj{"version": 1, "value": "v"}) }
+			}
+			patch, put := e.race(round,
+				func() (int, obj) {
+					return e.callQuiet("PATCH", partPath(tmpl), obj{"version": 1, "variantParameters": []any{}})
+				},
+				write)
+			if e.oneWins(round, patch, put, 200, 409, "blocked_by_dependency", writeOK, 400, "invalid_request") {
+				unlisted++
+			}
+			oid, _ := bson.ObjectIDFromHex(idOf(tmpl))
+			listed := e.countWhere(store.Parts, bson.D{{Key: "_id", Value: oid}, {Key: "variantParameters.0", Value: bson.D{{Key: "$exists", Value: true}}}})
+			values := e.countWhere(store.Parts, bson.D{{Key: "variantOfId", Value: oid}, {Key: "parameters.0", Value: bson.D{{Key: "$exists", Value: true}}}})
+			if listed == 0 && values != 0 {
+				t.Fatalf("round %d: a value of an unlisted parameter", round)
+			}
+		}
+		t.Logf("create=%v: unlisting won %d of %d", create, unlisted, rounds)
+	}
+}
+
+// A binding that goes, of the part's category, of an ancestor, or of one of two
+// levels that both bind it, while a template part lists the template, must
+// never leave a listed template that is not effective.
+func TestConcurrentUnbindAndList(t *testing.T) {
+	e := newEnv(t)
+	for _, mode := range []string{"own", "ancestor", "both", "move"} {
+		var unbound int
+		const rounds = 32
+		for round := range rounds {
+			name := fmt.Sprintf("%s%d", mode, round)
+			root := e.category("r"+name, nil)
+			leaf := e.category("l"+name, root["id"])
+			tmpl := e.template(obj{"name": name, "type": "text"})
+			holder := root
+			if mode == "own" {
+				holder = leaf
+			}
+			e.bind(holder, binding(tmpl, true))
+			if mode == "both" {
+				e.bind(leaf, binding(tmpl, true))
+			}
+			part := e.newPart("p"+name, leaf, obj{"isTemplate": true})
+			list := func() (int, obj) {
+				return e.callQuiet("PATCH", partPath(part), obj{"version": 1, "variantParameters": []any{tmpl["id"]}})
+			}
+			unbind := func(cat obj) func() (int, obj) {
+				version := e.ok(200, "GET", path("/categories", cat), nil)["version"]
+				return func() (int, obj) {
+					return e.callQuiet("PUT", path("/categories", cat)+"/parameters", obj{"version": version, "parameters": []obj{}})
+				}
+			}
+			var a, b raceResult
+			switch mode {
+			case "both": // each level relies on the other
+				if code, out := list(); code != 200 {
+					t.Fatal(code, out)
+				}
+				a, b = e.race(round, unbind(root), unbind(leaf))
+				if (a.code == 200) == (b.code == 200) {
+					t.Fatalf("round %d: %d %v / %d %v", round, a.code, a.body, b.code, b.body)
+				}
+				continue
+			case "move":
+				a, b = e.race(round, func() (int, obj) {
+					return e.callQuiet("PATCH", path("/categories", leaf), obj{"version": 1, "parentId": nil})
+				}, list)
+			default:
+				a, b = e.race(round, unbind(holder), list)
+			}
+			if e.oneWins(round, a, b, 200, 409, "blocked_by_dependency", 200, 400, "invalid_request") {
+				unbound++
+			}
+		}
+		t.Logf("%s: the removal won %d of %d", mode, unbound, rounds)
+	}
+}
+
+// A template part getting a value while it lists the same parameter must never
+// end with both.
+func TestConcurrentTemplateValueAndList(t *testing.T) {
+	e := newEnv(t)
+	f := e.vpFixture()
+	for round := range 16 {
+		tmpl := e.tmplPart(fmt.Sprintf("t%d", round), f.child)
+		list, put := e.race(round,
+			func() (int, obj) {
+				return e.callQuiet("PATCH", partPath(tmpl), obj{"version": 1, "variantParameters": ids(f.a)})
+			},
+			func() (int, obj) { return e.callQuiet("PUT", paramPath(tmpl, f.a), obj{"version": 1, "value": "v"}) })
+		e.oneWins(round, list, put, 200, 412, "version_conflict", 200, 412, "version_conflict")
+		got := e.part(tmpl)
+		if len(got["variantParameters"].([]any))+len(got["parameters"].([]any)) != 1 {
+			t.Fatalf("round %d: %v", round, got)
+		}
+	}
+}

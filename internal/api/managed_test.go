@@ -250,7 +250,6 @@ func TestReferenceManaged(t *testing.T) {
 	e.newPart("variant", s.cat, obj{"variantOfId": s.part["id"]})
 	other := e.category("other", nil)
 	q := e.newPart("q", other, nil)
-	q = e.ok(200, "PUT", paramPath(q, s.tmpl), obj{"version": 1, "value": "v"})
 	e.ok(200, "PATCH", partPath(q), obj{"version": q["version"], "categoryId": s.cat["id"],
 		"variantOfId": s.part["id"]})
 

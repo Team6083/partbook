@@ -1,0 +1,11 @@
+# A template part: its variants fill in the parameters it lists and share the
+# rest.
+key: r-0603
+name: Resistor 0603
+category: resistors
+isTemplate: true
+variantParameters:
+  - resistance
+parameters:
+  - template: package
+    value: "0603"

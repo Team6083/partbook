@@ -232,25 +232,33 @@ func (s *Service) move(ctx context.Context, c *Category, parent *bson.ObjectID) 
 	c.ParentID = parent
 	c.AncestorIDs = newAnc
 
-	coll := s.st.DB.Collection(store.Categories)
-	cur, err := coll.Find(ctx, bson.D{{Key: "ancestorIds", Value: c.ID}})
+	subtree, err := s.subtree(ctx, c.ID)
 	if err != nil {
 		return err
 	}
-	var subtree []*Category
-	if err := cur.All(ctx, &subtree); err != nil {
-		return err
-	}
-	if len(subtree) == 0 {
-		return nil
-	}
+	chains := map[bson.ObjectID][]bson.ObjectID{c.ID: chainOf(c.ID, newAnc)}
 	base := append(slices.Clone(newAnc), c.ID)
 	rewritten := make(map[bson.ObjectID][]bson.ObjectID, len(subtree))
 	for _, d := range subtree {
 		i := slices.Index(d.AncestorIDs, c.ID)
 		rewritten[d.ID] = append(slices.Clone(base), d.AncestorIDs[i+1:]...)
+		chains[d.ID] = chainOf(d.ID, rewritten[d.ID])
 	}
-	return s.st.SetAncestorIDs(ctx, rewritten)
+	if err := s.st.SetAncestorIDs(ctx, rewritten); err != nil {
+		return err
+	}
+	return s.checkListed(ctx, chains, nil)
+}
+
+// subtree returns the descendants of the category id.
+func (s *Service) subtree(ctx context.Context, id bson.ObjectID) ([]*Category, error) {
+	cur, err := s.st.DB.Collection(store.Categories).Find(ctx, bson.D{{Key: "ancestorIds", Value: id}})
+	if err != nil {
+		return nil, err
+	}
+	var out []*Category
+	err = cur.All(ctx, &out)
+	return out, err
 }
 
 func sameID(a, b *bson.ObjectID) bool {

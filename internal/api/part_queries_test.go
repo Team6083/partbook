@@ -106,7 +106,7 @@ func TestPartInheritedValuesInFiltersAndParameterSort(t *testing.T) {
 	}
 	tmpl := e.newPart("a template", cat, obj{"isTemplate": true, "parameters": val("10", "mm")})
 	e.newPart("b inherits", cat, obj{"variantOfId": tmpl["id"]})
-	e.newPart("c overrides", cat, obj{"variantOfId": tmpl["id"], "parameters": val("1", "in")})
+	e.oldValue(e.newPart("c overrides", cat, obj{"variantOfId": tmpl["id"]}), length, "1", "in") // old data
 	e.newPart("d own", cat, obj{"parameters": val("20", "mm")})
 	e.newPart("e none", cat, nil)
 

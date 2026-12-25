@@ -71,15 +71,17 @@ func TestEffectiveMissingRequired(t *testing.T) {
 	}
 }
 
-// A template part may leave required values to its variants, so only the
-// variant that neither sets nor inherits one is incomplete.
+// A template part may leave the values it lists to its variants, so only the
+// variant without one is incomplete.
 func TestEffectiveMissingOnTemplatePart(t *testing.T) {
 	cat, length, width := oid(), oid(), oid()
-	tmpl := &Part{CategoryID: cat, IsTemplate: true, Parameters: []Parameter{{TemplateID: width, Value: "3"}}}
+	tmpl := &Part{CategoryID: cat, IsTemplate: true, Parameters: []Parameter{{TemplateID: width, Value: "3"}},
+		VariantParameters: []bson.ObjectID{length}}
 	tmpl.ID = oid()
 	env := &Env{
-		Category:      map[bson.ObjectID][]CategoryTemplate{cat: {{length, true}, {width, true}}},
-		TemplateParts: map[bson.ObjectID][]Parameter{tmpl.ID: tmpl.Parameters},
+		Category:          map[bson.ObjectID][]CategoryTemplate{cat: {{length, true}, {width, true}}},
+		TemplateParts:     map[bson.ObjectID][]Parameter{tmpl.ID: tmpl.Parameters},
+		VariantParameters: map[bson.ObjectID][]bson.ObjectID{tmpl.ID: tmpl.VariantParameters},
 	}
 	eff, missing := Effective(tmpl, env)
 	if len(eff) != 1 || !eff[0].Required || missing == nil || len(missing) != 0 {
@@ -145,5 +147,41 @@ func TestCheckVariant(t *testing.T) {
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", c.name, err)
 		}
+	}
+}
+
+// A variant lists every parameter it has to fill in, required or not, once and
+// in catalog order, those outside the category last; a template part lists what
+// is required and not left to variants. An unlisted own value still shows.
+func TestEffectiveVariantParameters(t *testing.T) {
+	cat, required, optional, shared, outside := oid(), oid(), oid(), oid(), oid()
+	list := []bson.ObjectID{outside, optional, required}
+	tmpl := &Part{CategoryID: cat, IsTemplate: true, VariantParameters: list}
+	tmpl.ID = oid()
+	env := &Env{
+		Category:          map[bson.ObjectID][]CategoryTemplate{cat: {{required, true}, {optional, false}, {shared, true}}},
+		TemplateParts:     map[bson.ObjectID][]Parameter{},
+		VariantParameters: map[bson.ObjectID][]bson.ObjectID{tmpl.ID: list},
+	}
+	ids := func(want ...bson.ObjectID) []MissingParameter {
+		out := []MissingParameter{}
+		for _, id := range want {
+			out = append(out, MissingParameter{TemplateID: id.Hex()})
+		}
+		return out
+	}
+	if _, missing := Effective(tmpl, env); !reflect.DeepEqual(missing, ids(shared)) {
+		t.Errorf("template part: %v", missing)
+	}
+	variant := &Part{CategoryID: cat, VariantOfID: &tmpl.ID}
+	if _, missing := Effective(variant, env); !reflect.DeepEqual(missing, ids(required, optional, shared, outside)) {
+		t.Errorf("variant: %v", missing)
+	}
+	variant.Parameters = []Parameter{{TemplateID: required, Value: "1"}, {TemplateID: optional, Value: "2"},
+		{TemplateID: shared, Value: "old"}, {TemplateID: outside, Value: "3"}}
+	env.TemplateParts[tmpl.ID] = []Parameter{{TemplateID: shared, Value: "common"}}
+	eff, missing := Effective(variant, env)
+	if len(missing) != 0 || eff[2].Value != "old" || eff[2].Source != SourceOwn {
+		t.Errorf("filled variant: eff=%v missing=%v", eff, missing)
 	}
 }

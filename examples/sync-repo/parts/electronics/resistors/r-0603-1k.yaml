@@ -1,0 +1,8 @@
+key: r-0603-1k
+name: 1k resistor 0603
+category: resistors
+variantOf: r-0603
+parameters:
+  - template: resistance
+    value: 1
+    unit: kohm

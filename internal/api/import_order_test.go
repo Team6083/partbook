@@ -269,7 +269,8 @@ func TestImportPreviewDoesNotLockReferences(t *testing.T) {
 	cat := e.category("c", nil)
 	tmpl := e.template(obj{"name": "t", "type": "text"})
 	co := e.company("co", true, true)
-	base := e.newPart("base", cat, obj{"isTemplate": true})
+	e.bind(cat, binding(tmpl, false))
+	base := e.tmplPart("base", cat, tmpl)
 	mp := e.mpart(base, co, "m", nil)
 	end := e.holdWrite(map[string]obj{
 		store.Categories: cat, store.ParameterTemplates: tmpl, store.Companies: co,
