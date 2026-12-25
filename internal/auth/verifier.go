@@ -28,7 +28,9 @@ var AllowedAlgs = []string{"RS256"}
 
 const (
 	// MinJWKSRefetch is the minimum time between two JWKS fetches, process
-	// wide. It bounds refetches triggered by unknown key ids.
+	// wide. It bounds refetches triggered by unknown key ids. Anybody can send
+	// such ids and use up the refetch, so a newly rotated key may be learned up
+	// to this much late; that is accepted.
 	MinJWKSRefetch = time.Minute
 	// jwksMaxAge forces a refresh on use when the cache is older than this,
 	// so that retired keys eventually disappear.
@@ -75,7 +77,9 @@ type VerifierConfig struct {
 // JWKS fetch are lazy: nothing touches the network until the first token is
 // verified, so the service starts even when the IdP is down; requests made
 // while it is unreachable (or its JWKS has no usable signing key) fail with
-// ErrUpstream. After a successful load, failed refreshes keep the old keys.
+// ErrUpstream. After a successful load, failed refreshes keep the old keys, and
+// the refresh after a failed one runs discovery again first, in case the
+// jwks_uri changed.
 //
 // Fetches run in their own goroutine, at most one at a time, detached from the
 // requests that trigger or await them.
@@ -86,6 +90,7 @@ type Verifier struct {
 	mu          sync.Mutex    // guards the fields below; never held during I/O
 	inflight    chan struct{} // closed when the running fetch ends; nil if none
 	jwksURI     string
+	rediscover  bool      // the last refresh failed: jwksURI may have moved
 	discoveryAt time.Time // last failed discovery attempt
 	keys        map[string]*rsa.PublicKey
 	loaded      bool
@@ -247,13 +252,14 @@ func (v *Verifier) refreshLocked() <-chan struct{} {
 		v.lastFetch = now
 	}
 	v.inflight = make(chan struct{})
-	go v.refresh(v.jwksURI, now, v.inflight)
+	go v.refresh(v.jwksURI, v.rediscover, now, v.inflight)
 	return v.inflight
 }
 
-// refresh runs one fetch (discovery first if jwksURI is empty), records the
-// outcome and closes done. It is only started by refreshLocked.
-func (v *Verifier) refresh(jwksURI string, started time.Time, done chan struct{}) {
+// refresh runs one fetch (discovery first if jwksURI is empty or rediscover is
+// set), records the outcome and closes done. It is only started by
+// refreshLocked.
+func (v *Verifier) refresh(jwksURI string, rediscover bool, started time.Time, done chan struct{}) {
 	defer func() {
 		v.mu.Lock()
 		v.inflight = nil
@@ -279,6 +285,16 @@ func (v *Verifier) refresh(jwksURI string, started time.Time, done chan struct{}
 		v.mu.Lock()
 		v.jwksURI, v.lastFetch = uri, v.cfg.Now()
 		v.mu.Unlock()
+	} else if rediscover {
+		// A failure here leaves the old URI, which may well still work.
+		if uri, err := v.discover(ctx); err != nil {
+			v.cfg.Logger.Warn("oidc rediscovery failed", "issuer", v.cfg.Issuer, "error", err.Error())
+		} else {
+			jwksURI = uri
+			v.mu.Lock()
+			v.jwksURI = uri
+			v.mu.Unlock()
+		}
 	}
 
 	keys, received, err := v.fetchJWKS(ctx, jwksURI)
@@ -290,6 +306,7 @@ func (v *Verifier) refresh(jwksURI string, started time.Time, done chan struct{}
 
 	v.mu.Lock()
 	loaded := v.loaded
+	v.rediscover = loaded && err != nil
 	switch {
 	case err == nil:
 		v.keys, v.loaded, v.loadedAt, v.lastErr = keys, true, started, nil

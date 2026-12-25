@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -111,7 +112,7 @@ func TestConcurrentRoleRemovalAndSupplierPartCreate(t *testing.T) {
 }
 
 // raceDeleteVsReference runs a delete (as the admin) and a write that creates a
-// reference to the same target at the same moment, many rounds. Each round
+// reference to the same target concurrently (see race), many rounds. Each round
 // must end in one of two states and never in both: the delete wins (204) and
 // the write is refused because its target is gone (400 field error or 404),
 // or the write wins (writeOK) and the delete is refused with 409 blocked_by_dependency.
@@ -121,25 +122,9 @@ func (e *env) raceDeleteVsReference(rounds int, setup func(round int) (deletePat
 	e.t.Helper()
 	for round := 0; round < rounds; round++ {
 		deletePath, write := setup(round)
-		type result struct {
-			code int
-			body obj
-		}
-		start := make(chan struct{})
-		del := make(chan result, 1)
-		wr := make(chan result, 1)
-		go func() {
-			<-start
-			code, body := e.callQuietAs("carol", "DELETE", deletePath, nil)
-			del <- result{code, body}
-		}()
-		go func() {
-			<-start
-			code, body := write()
-			wr <- result{code, body}
-		}()
-		close(start)
-		d, w := <-del, <-wr
+		d, w := e.race(round,
+			func() (int, obj) { return e.callQuietAs("carol", "DELETE", deletePath, nil) },
+			write)
 		switch {
 		case d.code == 204 && w.code == writeOK:
 			e.t.Fatalf("round %d: the target was deleted and the referencing write succeeded: %v", round, w.body)
@@ -219,4 +204,289 @@ func TestConcurrentCompanyDeleteAndSupplierPartCreate(t *testing.T) {
 			t.Fatalf("round %d (deleted=%v): %d supplier parts, %d companies", round, deleted, sps, cos)
 		}
 	})
+}
+
+type raceResult struct {
+	code int
+	body obj
+}
+
+// race runs two writes concurrently and returns both outcomes. Over the rounds
+// each write in turn is held back by 0 to 7 database round trips, so that both
+// orders happen even when one write takes longer to reach its transaction.
+func (e *env) race(round int, a, b func() (int, obj)) (raceResult, raceResult) {
+	start := make(chan struct{})
+	ra, rb := make(chan raceResult, 1), make(chan raceResult, 1)
+	run := func(lag int, write func() (int, obj), to chan raceResult) {
+		<-start
+		for range lag {
+			_ = e.st.Client.Ping(context.Background(), nil)
+		}
+		code, body := write()
+		to <- raceResult{code, body}
+	}
+	lag := round / 2 % 8
+	go run(lag*(round%2), a, ra)
+	go run(lag*(1-round%2), b, rb)
+	close(start)
+	return <-ra, <-rb
+}
+
+// oneWins checks that exactly one of two conflicting writes succeeded and that
+// the other was refused with the status and code expected of it, and reports
+// whether the first one won.
+func (e *env) oneWins(round int, a, b raceResult, aOK, aStatus int, aCode string, bOK, bStatus int, bCode string) bool {
+	e.t.Helper()
+	refused := func(r raceResult, status int, code string) bool {
+		body, _ := r.body["error"].(obj)
+		return r.code == status && body["code"] == code
+	}
+	switch {
+	case a.code == aOK && refused(b, bStatus, bCode):
+		return true
+	case b.code == bOK && refused(a, aStatus, aCode):
+		return false
+	}
+	e.t.Fatalf("round %d: unexpected outcome: %d %v / %d %v", round, a.code, a.body, b.code, b.body)
+	return false
+}
+
+// A template changing its type while a part gets a value for it must never
+// leave a value that the template does not allow.
+func TestConcurrentTemplateChangeAndSetParameter(t *testing.T) {
+	e := newEnv(t)
+	cat := e.category("c", nil)
+	var changed int
+	const rounds = 32
+	for round := range rounds {
+		tmpl := e.template(obj{"name": fmt.Sprintf("t%d", round), "type": "text"})
+		part := e.newPart(fmt.Sprintf("p%d", round), cat, nil)
+		patch, put := e.race(round,
+			func() (int, obj) {
+				return e.callQuiet("PATCH", path("/parameter-templates", tmpl), obj{"version": 1, "type": "boolean"})
+			},
+			func() (int, obj) {
+				return e.callQuiet("PUT", paramPath(part, tmpl), obj{"version": 1, "value": "abc"})
+			})
+		won := e.oneWins(round, patch, put, 200, 409, "blocked_by_dependency", 200, 400, "invalid_value")
+		typ := e.ok(200, "GET", path("/parameter-templates", tmpl), nil)["type"]
+		oid, _ := bson.ObjectIDFromHex(idOf(tmpl))
+		values := e.countWhere(store.Parts, bson.D{{Key: "parameters.templateId", Value: oid}})
+		if won {
+			changed++
+		}
+		if (won && (typ != "boolean" || values != 0)) || (!won && (typ != "text" || values != 1)) {
+			t.Fatalf("round %d: template changed=%v, type %v, %d values", round, won, typ, values)
+		}
+	}
+	t.Logf("template change won %d of %d", changed, rounds)
+}
+
+// A part changing its unit while a supplier part gets a packUnit, by creation
+// or by patch, must never leave a packUnit that does not fit the part's unit.
+func TestConcurrentUnitChangeAndPackUnit(t *testing.T) {
+	e := newEnv(t)
+	cat := e.category("c", nil)
+	co := e.company("co", false, true)
+	for _, create := range []bool{false, true} {
+		var changed int
+		const rounds = 32
+		for round := range rounds {
+			part := e.newPart(fmt.Sprintf("p%v%d", create, round), cat, obj{"unit": "m"})
+			sku := fmt.Sprintf("sku%v%d", create, round)
+			var sp obj
+			write, writeOK := func() (int, obj) {
+				return e.callQuiet("POST", partPath(part)+"/supplier-parts", obj{"companyId": co["id"], "sku": sku, "packUnit": "m"})
+			}, 201
+			if !create {
+				sp = e.spart(part, co, obj{"sku": sku})
+				write, writeOK = func() (int, obj) {
+					return e.callQuiet("PATCH", path("/supplier-parts", sp), obj{"version": 1, "packUnit": "m"})
+				}, 200
+			}
+			patch, set := e.race(round,
+				func() (int, obj) { return e.callQuiet("PATCH", partPath(part), obj{"version": 1, "unit": "kg"}) },
+				write)
+			won := e.oneWins(round, patch, set, 200, 409, "blocked_by_dependency", writeOK, 400, "incompatible_unit")
+			unit := e.ok(200, "GET", partPath(part), nil)["unit"]
+			oid, _ := bson.ObjectIDFromHex(idOf(part))
+			packed := e.countWhere(store.SupplierParts, bson.D{{Key: "partId", Value: oid}, {Key: "packUnit", Value: "m"}})
+			if won {
+				changed++
+			}
+			if (won && (unit != "kg" || packed != 0)) || (!won && (unit != "m" || packed != 1)) {
+				t.Fatalf("create=%v round %d: unit changed=%v, unit %v, %d pack units", create, round, won, unit, packed)
+			}
+		}
+		t.Logf("create=%v: unit change won %d of %d", create, changed, rounds)
+	}
+}
+
+// Deleting a manufacturer part while a supplier part starts to point at it, by
+// creation or by patch, must never leave a dangling reference.
+func TestConcurrentManufacturerPartDeleteAndReference(t *testing.T) {
+	e := newEnv(t)
+	part := e.newPart("p", e.category("c", nil), nil)
+	co := e.company("co", true, true)
+	for _, create := range []bool{true, false} {
+		var mp obj
+		var deletes int
+		const rounds = 32
+		writeOK := 200
+		if create {
+			writeOK = 201
+		}
+		e.raceDeleteVsReference(rounds, func(round int) (string, func() (int, obj)) {
+			mp = e.mpart(part, co, fmt.Sprintf("m%v%d", create, round), nil)
+			m, sku := mp, fmt.Sprintf("sku%v%d", create, round)
+			var write func() (int, obj)
+			if create {
+				write = func() (int, obj) {
+					return e.callQuiet("POST", partPath(part)+"/supplier-parts", obj{"companyId": co["id"], "sku": sku, "manufacturerPartId": m["id"]})
+				}
+			} else {
+				sp := e.spart(part, co, obj{"sku": sku})
+				write = func() (int, obj) {
+					return e.callQuiet("PATCH", path("/supplier-parts", sp), obj{"version": 1, "manufacturerPartId": m["id"]})
+				}
+			}
+			return path("/manufacturer-parts", m) + "?version=1", write
+		}, writeOK, func(round int, deleted bool) {
+			oid, _ := bson.ObjectIDFromHex(idOf(mp))
+			sps := e.countWhere(store.SupplierParts, bson.D{{Key: "manufacturerPartId", Value: oid}})
+			mps := e.countWhere(store.ManufacturerParts, bson.D{{Key: "_id", Value: oid}})
+			if deleted {
+				deletes++
+			}
+			if (deleted && (sps != 0 || mps != 0)) || (!deleted && (sps != 1 || mps != 1)) {
+				t.Fatalf("create=%v round %d (deleted=%v): %d supplier parts, %d manufacturer parts", create, round, deleted, sps, mps)
+			}
+		})
+		t.Logf("create=%v: delete won %d of %d", create, deletes, rounds)
+	}
+}
+
+// Deleting a category while a subcategory is created in it, or another
+// category is moved into it, must never leave a category without its parent.
+func TestConcurrentCategoryDeleteAndChild(t *testing.T) {
+	e := newEnv(t)
+	for _, create := range []bool{true, false} {
+		var cat obj
+		var deletes int
+		const rounds = 32
+		writeOK := 200
+		if create {
+			writeOK = 201
+		}
+		e.raceDeleteVsReference(rounds, func(round int) (string, func() (int, obj)) {
+			cat = e.category(fmt.Sprintf("parent%v%d", create, round), nil)
+			c, name := cat, fmt.Sprintf("child%v%d", create, round)
+			var write func() (int, obj)
+			if create {
+				write = func() (int, obj) {
+					return e.callQuiet("POST", "/categories", obj{"name": name, "parentId": c["id"]})
+				}
+			} else {
+				child := e.category(name, nil)
+				write = func() (int, obj) {
+					return e.callQuiet("PATCH", path("/categories", child), obj{"version": 1, "parentId": c["id"]})
+				}
+			}
+			return path("/categories", c) + "?version=1", write
+		}, writeOK, func(round int, deleted bool) {
+			oid, _ := bson.ObjectIDFromHex(idOf(cat))
+			children := e.countWhere(store.Categories, bson.D{{Key: "parentId", Value: oid}})
+			below := e.countWhere(store.Categories, bson.D{{Key: "ancestorIds", Value: oid}})
+			cats := e.countWhere(store.Categories, bson.D{{Key: "_id", Value: oid}})
+			if deleted {
+				deletes++
+			}
+			want := int64(1)
+			if deleted {
+				want = 0
+			}
+			if children != want || below != want || cats != want {
+				t.Fatalf("create=%v round %d (deleted=%v): %d children, %d below, %d categories", create, round, deleted, children, below, cats)
+			}
+		})
+		t.Logf("create=%v: delete won %d of %d", create, deletes, rounds)
+	}
+}
+
+// Two moves that only together form a cycle (A under a descendant of B, B
+// under a descendant of A) must never both succeed, at any depth.
+func TestConcurrentIndirectMovesCannotCreateCycle(t *testing.T) {
+	e := newEnv(t)
+	for _, depth := range []int{1, 2} {
+		var first int
+		const rounds = 32
+		for round := range rounds {
+			chain := func(name string) (root, leaf obj) {
+				root = e.category(fmt.Sprintf("%s%d-%d", name, depth, round), nil)
+				leaf = root
+				for i := range depth {
+					leaf = e.category(fmt.Sprintf("%s%d-%d-%d", name, depth, round, i), leaf["id"])
+				}
+				return root, leaf
+			}
+			a, aLeaf := chain("a")
+			b, bLeaf := chain("b")
+			ra, rb := e.race(round,
+				func() (int, obj) {
+					return e.callQuiet("PATCH", path("/categories", a), obj{"version": 1, "parentId": bLeaf["id"]})
+				},
+				func() (int, obj) {
+					return e.callQuiet("PATCH", path("/categories", b), obj{"version": 1, "parentId": aLeaf["id"]})
+				})
+			if e.oneWins(round, ra, rb, 200, 409, "invalid_parent", 200, 409, "invalid_parent") {
+				first++
+			}
+			e.checkCategoryTree()
+		}
+		t.Logf("depth %d: first move won %d of %d", depth, first, rounds)
+	}
+}
+
+// checkCategoryTree fails unless every category's ancestorIds is the chain of
+// its parents, which ends at a root.
+func (e *env) checkCategoryTree() {
+	e.t.Helper()
+	cur, err := e.st.DB.Collection(store.Categories).Find(context.Background(), bson.D{})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var cats []struct {
+		ID          bson.ObjectID   `bson:"_id"`
+		ParentID    *bson.ObjectID  `bson:"parentId"`
+		AncestorIDs []bson.ObjectID `bson:"ancestorIds"`
+	}
+	if err := cur.All(context.Background(), &cats); err != nil {
+		e.t.Fatal(err)
+	}
+	parents := map[bson.ObjectID]*bson.ObjectID{}
+	for _, c := range cats {
+		parents[c.ID] = c.ParentID
+	}
+	for _, c := range cats {
+		chain := []bson.ObjectID{}
+		for p := c.ParentID; p != nil; p = parents[*p] {
+			if _, ok := parents[*p]; !ok || len(chain) > len(cats) {
+				e.t.Fatalf("category %s: parent chain is broken or loops", c.ID.Hex())
+			}
+			chain = append(chain, *p)
+		}
+		slices.Reverse(chain)
+		if !slices.Equal(chain, c.AncestorIDs) {
+			e.t.Fatalf("category %s: ancestorIds %v, parent chain %v", c.ID.Hex(), c.AncestorIDs, chain)
+		}
+	}
+}
+
+func (e *env) countWhere(coll string, filter bson.D) int64 {
+	e.t.Helper()
+	n, err := e.st.DB.Collection(coll).CountDocuments(context.Background(), filter)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return n
 }

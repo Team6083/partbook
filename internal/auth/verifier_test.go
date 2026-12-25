@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -66,6 +67,7 @@ type fakeIdP struct {
 	jwks          []map[string]string
 	issuerInDoc   string
 	failDiscovery atomic.Bool
+	moved         atomic.Bool // the JWKS is at /jwks-moved, /jwks is gone
 	discoveryHits atomic.Int32
 	jwksHits      atomic.Int32
 	gate          atomic.Pointer[gate]
@@ -110,15 +112,27 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 		if issuer == "" {
 			issuer = f.issuer()
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": f.srv.URL + "/jwks"})
+		path := "/jwks"
+		if f.moved.Load() {
+			path = "/jwks-moved"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": f.srv.URL + path})
 	})
-	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
-		f.jwksHits.Add(1)
-		f.wait()
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": f.jwks})
-	})
+	jwks := func(moved bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			f.jwksHits.Add(1)
+			f.wait()
+			if f.moved.Load() != moved {
+				http.NotFound(w, r)
+				return
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": f.jwks})
+		}
+	}
+	mux.HandleFunc("/jwks", jwks(false))
+	mux.HandleFunc("/jwks-moved", jwks(true))
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -929,5 +943,116 @@ func TestBackoffCountsFromTheEnd(t *testing.T) {
 				t.Fatalf("%d requests, want %d", got, hits)
 			}
 		})
+	}
+}
+
+// A provider that moves its jwks_uri is followed without a restart: the refresh
+// after a failed one runs discovery again, within the usual rate limit.
+func TestMovedJWKSURIIsRediscovered(t *testing.T) {
+	f, c, v := loadedVerifier(t)
+	f.moved.Store(true)
+	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	verify := func(key int, kid string) error {
+		_, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, key), kid, claimsFor(f, c)))
+		return err
+	}
+	hits := func(discovery, jwks int32) {
+		t.Helper()
+		if d, j := f.discoveryHits.Load(), f.jwksHits.Load(); d != discovery || j != jwks {
+			t.Fatalf("hits: discovery %d, jwks %d, want %d and %d", d, j, discovery, jwks)
+		}
+	}
+
+	c.Advance(MinJWKSRefetch)
+	if err := verify(1, "key-2"); !errors.Is(err, ErrInvalidToken) { // the old URI fails
+		t.Fatalf("new key from the old URI: %v", err)
+	}
+	if err := verify(0, testKid); err != nil {
+		t.Fatalf("old key after the failed refresh: %v", err)
+	}
+	if err := verify(1, "key-2"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("within the rate limit: %v", err)
+	}
+	hits(1, 2)
+
+	c.Advance(MinJWKSRefetch)
+	if err := verify(1, "key-2"); err != nil {
+		t.Fatalf("after rediscovery: %v", err)
+	}
+	hits(2, 3)
+
+	// The next refresh, after a good one, does not discover again.
+	c.Advance(MinJWKSRefetch)
+	if err := verify(1, "other"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatal(err)
+	}
+	hits(2, 4)
+}
+
+// When discovery fails too, the old keys and the old URI stay in use, and
+// nobody with a cached key waits for it.
+func TestFailedRediscoveryKeepsOldURI(t *testing.T) {
+	f, c, v := loadedVerifier(t)
+	verify := func(key int, kid string) error {
+		_, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, key), kid, claimsFor(f, c)))
+		return err
+	}
+	f.setJWKS(unusableKeys(t)...) // a failed refresh
+	c.Advance(MinJWKSRefetch)
+	if err := verify(1, "key-2"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatal(err)
+	}
+
+	f.failDiscovery.Store(true)
+	f.setJWKS(jwkFor(testKid, "sig", "RS256", testKey(t, 0)), jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	c.Advance(MinJWKSRefetch)
+	g := f.hang(t)
+	rotated := verifyAsync(context.Background(), v,
+		sign(t, jwt.SigningMethodRS256, testKey(t, 1), "key-2", claimsFor(f, c)))
+	await(t, g.entered, "rediscovery")
+	if err := await(t, verifyAsync(context.Background(), v,
+		sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))), "cached key"); err != nil {
+		t.Fatal(err)
+	}
+	g.release()
+	if err := await(t, rotated, "new key"); err != nil {
+		t.Fatalf("new key from the old URI after a failed discovery: %v", err)
+	}
+	if d, j := f.discoveryHits.Load(), f.jwksHits.Load(); d != 2 || j != 3 {
+		t.Fatalf("hits: discovery %d, jwks %d, want 2 and 3", d, j)
+	}
+}
+
+// A request that gives up waiting for signing keys because its client left is
+// not a server error; a provider that is down is.
+func TestCancelledWaiterIsNotAnError(t *testing.T) {
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(slog.New(slog.DiscardHandler)) })
+
+	f, c := newFakeIdP(t), newClock()
+	v, _ := newLoggedVerifier(f, c)
+	h := New(v, RoleConfig{}).Authenticate(http.NotFoundHandler())
+	request := func(ctx context.Context) {
+		req := httptest.NewRequest(http.MethodGet, "/x", nil).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c)))
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	g := f.hang(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	request(ctx)
+	if got := logs.String(); !strings.Contains(got, `"level":"INFO","msg":"request cancelled by client"`) ||
+		strings.Contains(got, `"level":"ERROR"`) {
+		t.Errorf("cancelled request: %s", got)
+	}
+
+	logs.Reset()
+	f.failDiscovery.Store(true)
+	g.release()
+	request(context.Background())
+	if got := logs.String(); !strings.Contains(got, `"level":"ERROR","msg":"request failed"`) {
+		t.Errorf("provider down: %s", got)
 	}
 }
