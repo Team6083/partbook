@@ -389,7 +389,11 @@ func (r *runner) partCreate(ctx context.Context, it *item, p *partCreate) error 
 	if p.CategoryRef != nil {
 		in.CategoryID = cat
 	}
-	variant := r.resolve(it, "variantOfId", "variantOfRef", p.VariantOfID, p.VariantOfRef, KindParts, false)
+	ref := p.VariantOfRef
+	if p.VariantOfID == nil && r.badVariantRef(it, ref) {
+		ref = nil
+	}
+	variant := r.resolve(it, "variantOfId", "variantOfRef", p.VariantOfID, ref, KindParts, false)
 	if p.VariantOfRef != nil {
 		in.VariantOfID = &variant
 	}
@@ -417,7 +421,9 @@ func (r *runner) partCreate(ctx context.Context, it *item, p *partCreate) error 
 
 func (r *runner) partUpdate(ctx context.Context, it *item, p *partUpdate) error {
 	r.resolveOptional(it, "categoryId", "categoryRef", &p.CategoryID, p.CategoryRef, KindCategories)
-	r.resolveOptional(it, "variantOfId", "variantOfRef", &p.VariantOfID, p.VariantOfRef, KindParts)
+	if p.VariantOfID.Set || !r.badVariantRef(it, p.VariantOfRef) {
+		r.resolveOptional(it, "variantOfId", "variantOfRef", &p.VariantOfID, p.VariantOfRef, KindParts)
+	}
 	var sets []paramSet
 	if p.Parameters != nil {
 		var err error

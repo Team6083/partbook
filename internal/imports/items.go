@@ -199,6 +199,7 @@ func parseItem(kind string, index int, raw json.RawMessage) (it *item, probeRef 
 	if errs := decodeStrict(raw, p); errs != nil {
 		it.errs = append(it.errs, errs...)
 		it.failed = true
+		it.undecoded = true
 		if it.isUpdate {
 			// Keep the id in the report and the version for the version check.
 			var id string

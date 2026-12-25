@@ -363,3 +363,65 @@ func TestImportManaged(t *testing.T) {
 	}
 	e.requireSame(before)
 }
+
+// An import reports managed_externally whatever else is wrong with the content
+// of the item, ranked like the single-object writes: a stale version first.
+func TestImportManagedBeatsContentErrors(t *testing.T) {
+	e := newEnv(t)
+	s := newManagedSet(e)
+	own := e.category("own", nil)
+	e.template(obj{"name": "taken", "type": "text"})
+	e.company("taken co", true, true)
+	ownPart := e.newPart("own part", own, nil)
+	ownCo := e.company("own co", true, true)
+	e.mpart(ownPart, s.co, "taken-mpn", nil)
+	e.spart(ownPart, s.co, obj{"sku": "taken-sku"})
+
+	item := func(o obj, extra obj) []obj {
+		b := obj{"id": o["id"], "version": o["version"]}
+		for k, v := range extra {
+			b[k] = v
+		}
+		return []obj{b}
+	}
+	objects := []obj{s.cat, s.tmpl, s.co, s.part, s.mp, s.sp}
+	before := e.dump()
+	for name, body := range map[string]obj{
+		"duplicate": {
+			"categories":         item(s.cat, obj{"name": "own"}),
+			"parameterTemplates": item(s.tmpl, obj{"name": "taken"}),
+			"companies":          item(s.co, obj{"name": "taken co"}),
+			"parts":              item(s.part, obj{"categoryRef": "nothing"}),
+			"manufacturerParts":  item(s.mp, obj{"mpn": "taken-mpn"}),
+			"supplierParts":      item(s.sp, obj{"sku": "taken-sku"}),
+		},
+		"invalid": {
+			"categories":         item(s.cat, obj{"parentId": "x"}),
+			"parameterTemplates": item(s.tmpl, obj{"name": ""}),
+			"companies":          item(s.co, obj{"name": ""}),
+			"parts": item(s.part, obj{"unit": "no such unit",
+				"parameters": []obj{{"templateId": "x", "value": "v"}}}),
+			"manufacturerParts": item(s.mp, obj{"companyId": ownCo["id"], "mpn": ""}),
+			"supplierParts":     item(s.sp, obj{"packQuantity": "many"}),
+		},
+	} {
+		for i, it := range e.impOK("true", body)["items"].([]any) {
+			errs := it.(obj)["errors"].([]any)
+			if len(errs) != 1 || errs[0].(obj)["code"] != "managed_externally" ||
+				!reflect.DeepEqual(errs[0].(obj)["details"].(obj)["managedBy"], source(objects[i])) {
+				t.Errorf("%s item %d: %v", name, i, errs)
+			}
+		}
+	}
+
+	// An item that cannot even be read keeps those errors and gets this one.
+	rep := e.impOK("true", obj{"companies": []obj{
+		{"id": s.co["id"], "version": s.co["version"], "bogus": 1},
+		{"id": s.co["id"]},
+		{"id": s.co["id"], "version": 99, "name": "taken co"},
+	}})
+	wantErrs(t, rep, "companies", 0, "invalid_request:bogus", "managed_externally:")
+	wantErrs(t, rep, "companies", 1, "if_match_required:version", "managed_externally:")
+	wantErrs(t, rep, "companies", 2, "version_conflict:")
+	e.requireSame(before)
+}
