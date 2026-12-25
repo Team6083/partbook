@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -127,12 +131,34 @@ func indexes() map[string][]mongo.IndexModel {
 	}
 }
 
+// retiredIndexes are the indexes that earlier versions created and no version
+// needs any more; Migrate drops them. Apart from these and the ones of
+// indexes(), it never touches an index.
+var retiredIndexes = map[string][]string{
+	ManufacturerParts: {"companyId_mpn_ci_unique"},
+	SupplierParts:     {"companyId_sku_ci_unique"},
+	AuditEvents:       {"at_desc", "at_id_desc", "importId_at", "actor.id_at"},
+}
+
 // Migrate creates every index and rewrites data stored in an older shape. It
 // is idempotent: re-running it on a migrated database changes nothing. Only
 // `partbook migrate` calls it; the server never creates indexes. Collections
 // are created implicitly by the first index.
+//
+// An index that has a wanted name but another definition is dropped and
+// created again, except a unique one that has to stay unique: MongoDB cannot
+// swap it in one step, so writes made in between (by a server of the previous
+// version, say) would not be checked, and if they duplicated a value the index
+// could not be created any more. Migrate then fails before changing anything
+// and leaves it to the operator, who can stop the servers first.
+//
+// Several runs at the same time are safe (see dropStale).
 func Migrate(ctx context.Context, db *mongo.Database) error {
 	all := indexes()
+	stale, retired, err := oldIndexes(ctx, db, all)
+	if err != nil {
+		return err
+	}
 	for _, coll := range Collections {
 		models := all[coll]
 		if coll == ExternalSources {
@@ -151,14 +177,66 @@ func Migrate(ctx context.Context, db *mongo.Database) error {
 				return err
 			}
 		}
+		if len(stale[coll]) > 0 {
+			if err := dropStale(ctx, db, coll, models); err != nil {
+				return err
+			}
+		}
 		if _, err := db.Collection(coll).Indexes().CreateMany(ctx, models); err != nil {
 			return fmt.Errorf("create indexes on %s: %w", coll, err)
 		}
 	}
-	if err := dropIndex(ctx, db, AuditEvents, "at_id_desc"); err != nil {
-		return err
+	// After the new indexes exist, so that nothing is uncovered in between.
+	for _, coll := range Collections {
+		for _, name := range retired[coll] {
+			if err := dropIndex(ctx, db, coll, name); err != nil {
+				return err
+			}
+		}
 	}
 	return convertAuditChanges(ctx, db)
+}
+
+// migrationLock is a collection with one document, which dropStale writes to
+// exclude other runs. It holds no data, so it is not one of Collections.
+const migrationLock = "migrationLock"
+
+// dropStaleTimeout is below the 60 seconds after which MongoDB by default
+// aborts a transaction, and with it releases the lock of dropStale.
+const dropStaleTimeout = 45 * time.Second
+
+// dropStale drops the indexes of a collection that have a wanted name but
+// another definition. Another run of Migrate may have replaced them since the
+// caller looked, and dropping its new index would leave a unique one missing
+// while servers write. So it looks again, and lets no other run in between
+// looking and dropping: the open transaction holds a write to one document,
+// which makes the same write of another run fail and be retried. If this
+// process dies, MongoDB ends the transaction. The indexes themselves are read
+// and dropped outside it, as a transaction cannot drop any.
+func dropStale(ctx context.Context, db *mongo.Database, coll string, models []mongo.IndexModel) error {
+	if err := createCollection(ctx, db, migrationLock); err != nil {
+		return err
+	}
+	st := &Store{Client: db.Client(), DB: db}
+	return st.WithTransaction(ctx, func(tx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, dropStaleTimeout) // not of the transaction
+		defer cancel()
+		if _, err := db.Collection(migrationLock).UpdateOne(tx, bson.D{{Key: "_id", Value: "indexes"}},
+			bson.D{{Key: "$inc", Value: bson.D{{Key: "runs", Value: 1}}}}, options.UpdateOne().SetUpsert(true)); err != nil {
+			return fmt.Errorf("lock the indexes: %w", err)
+		}
+		stale, _, err := oldIndexes(ctx, db, map[string][]mongo.IndexModel{coll: models})
+		if err != nil {
+			return err
+		}
+		for _, name := range stale[coll] {
+			slog.Info("rebuilding an index whose definition changed", "collection", coll, "index", name)
+			if err := dropIndex(ctx, db, coll, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // indexNotFound is the server error code of dropping a missing index.
@@ -251,4 +329,199 @@ func backfillCompanies(ctx context.Context, db *mongo.Database) error {
 		return fmt.Errorf("backfill companies: %w", err)
 	}
 	return nil
+}
+
+// indexDef is what two definitions of an index are compared by.
+type indexDef struct {
+	keys      []bson.E // in order, which matters
+	unique    bool
+	sparse    bool
+	expires   any
+	partial   any
+	collation map[string]any
+}
+
+// differences names the parts in which two definitions differ.
+func (a indexDef) differences(b indexDef) []string {
+	var out []string
+	for _, p := range []struct {
+		name string
+		a, b any
+	}{
+		{"keys", a.keys, b.keys}, {"unique", a.unique, b.unique}, {"sparse", a.sparse, b.sparse},
+		{"expireAfterSeconds", a.expires, b.expires}, {"partial filter", a.partial, b.partial},
+		{"collation", a.collation, b.collation},
+	} {
+		if !reflect.DeepEqual(p.a, p.b) {
+			out = append(out, p.name)
+		}
+	}
+	return out
+}
+
+// canonical turns a BSON value into one that reflect.DeepEqual compares as
+// the server does: numbers by value, and documents regardless of field order.
+func canonical(v any) any {
+	switch x := v.(type) {
+	case bson.D:
+		m := make(map[string]any, len(x))
+		for _, e := range x {
+			m[e.Key] = canonical(e.Value)
+		}
+		return m
+	case bson.A:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = canonical(e)
+		}
+		return out
+	case int:
+		return float64(x)
+	case int32:
+		return float64(x)
+	case int64:
+		return float64(x)
+	}
+	return v
+}
+
+// newIndexDef builds an indexDef from the fields of an index specification.
+func newIndexDef(keys bson.D, unique, sparse bool, expires any, partial, collation bson.D) indexDef {
+	def := indexDef{unique: unique, sparse: sparse, expires: canonical(expires)}
+	for _, k := range keys {
+		def.keys = append(def.keys, bson.E{Key: k.Key, Value: canonical(k.Value)})
+	}
+	if partial != nil {
+		def.partial = canonical(partial)
+	}
+	if collation != nil {
+		// The server reports every field of a collation, those left to their
+		// defaults included, and the version of its collation library.
+		def.collation = map[string]any{
+			"caseLevel": false, "caseFirst": "off", "strength": float64(3), "numericOrdering": false,
+			"alternate": "non-ignorable", "maxVariable": "punct", "normalization": false, "backwards": false,
+		}
+		for _, e := range collation {
+			if e.Key != "version" {
+				def.collation[e.Key] = canonical(e.Value)
+			}
+		}
+	}
+	return def
+}
+
+// wantedIndex returns the name and definition of an index of indexes().
+func wantedIndex(model mongo.IndexModel) (string, indexDef, error) {
+	var o options.IndexOptions
+	for _, set := range model.Options.List() {
+		if err := set(&o); err != nil {
+			return "", indexDef{}, err
+		}
+	}
+	keys, ok := model.Keys.(bson.D)
+	if o.Name == nil || !ok {
+		return "", indexDef{}, errors.New("an index needs a name and bson.D keys")
+	}
+	var partial, collation bson.D
+	if o.PartialFilterExpression != nil {
+		if partial, ok = o.PartialFilterExpression.(bson.D); !ok {
+			return "", indexDef{}, fmt.Errorf("index %s: the partial filter must be a bson.D", *o.Name)
+		}
+	}
+	if c := o.Collation; c != nil {
+		collation = bson.D{{Key: "locale", Value: c.Locale}}
+		add := func(set bool, key string, v any) {
+			if set {
+				collation = append(collation, bson.E{Key: key, Value: v})
+			}
+		}
+		add(c.CaseLevel, "caseLevel", c.CaseLevel)
+		add(c.CaseFirst != "", "caseFirst", c.CaseFirst)
+		add(c.Strength != 0, "strength", c.Strength)
+		add(c.NumericOrdering, "numericOrdering", c.NumericOrdering)
+		add(c.Alternate != "", "alternate", c.Alternate)
+		add(c.MaxVariable != "", "maxVariable", c.MaxVariable)
+		add(c.Normalization, "normalization", c.Normalization)
+		add(c.Backwards, "backwards", c.Backwards)
+	}
+	unique := o.Unique != nil && *o.Unique
+	sparse := o.Sparse != nil && *o.Sparse
+	var expires any
+	if o.ExpireAfterSeconds != nil {
+		expires = *o.ExpireAfterSeconds
+	}
+	return *o.Name, newIndexDef(keys, unique, sparse, expires, partial, collation), nil
+}
+
+// existingIndexes returns the indexes of a collection by name; none when the
+// collection does not exist.
+func existingIndexes(ctx context.Context, db *mongo.Database, coll string) (map[string]indexDef, error) {
+	cur, err := db.Collection(coll).Indexes().List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list indexes on %s: %w", coll, err)
+	}
+	var specs []struct {
+		Name      string `bson:"name"`
+		Keys      bson.D `bson:"key"`
+		Unique    bool   `bson:"unique"`
+		Sparse    bool   `bson:"sparse"`
+		Expires   any    `bson:"expireAfterSeconds"`
+		Partial   bson.D `bson:"partialFilterExpression"`
+		Collation bson.D `bson:"collation"`
+	}
+	if err := cur.All(ctx, &specs); err != nil {
+		return nil, fmt.Errorf("list indexes on %s: %w", coll, err)
+	}
+	out := make(map[string]indexDef, len(specs))
+	for _, s := range specs {
+		out[s.Name] = newIndexDef(s.Keys, s.Unique, s.Sparse, s.Expires, s.Partial, s.Collation)
+	}
+	return out, nil
+}
+
+// oldIndexes returns, by collection, the names of the wanted indexes that
+// exist with another definition and can be rebuilt, and of the retired ones
+// that exist: dropping an index takes an exclusive lock on the collection even
+// when there is no such index. It fails, naming all of them, when some of the
+// former are unique and have to stay so (see Migrate).
+func oldIndexes(ctx context.Context, db *mongo.Database, all map[string][]mongo.IndexModel) (stale, retired map[string][]string, err error) {
+	stale, retired = map[string][]string{}, map[string][]string{}
+	var refused []error
+	for _, coll := range Collections {
+		if len(all[coll]) == 0 {
+			continue
+		}
+		have, err := existingIndexes(ctx, db, coll)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, name := range retiredIndexes[coll] {
+			if _, ok := have[name]; ok {
+				retired[coll] = append(retired[coll], name)
+			}
+		}
+		for _, model := range all[coll] {
+			name, want, err := wantedIndex(model)
+			if err != nil {
+				return nil, nil, err
+			}
+			got, ok := have[name]
+			if !ok {
+				continue
+			}
+			diff := got.differences(want)
+			switch {
+			case len(diff) == 0:
+			case got.unique && want.unique:
+				refused = append(refused, fmt.Errorf("unique index %q on %s exists with another definition (%s differs). "+
+					"migrate does not rebuild it, as nothing would enforce uniqueness while it is missing: "+
+					"stop every partbook server, run db.getCollection(%q).dropIndex(%q) in mongosh and run migrate again "+
+					"(creating it fails if the data has duplicates under the new definition)",
+					name, coll, strings.Join(diff, ", "), coll, name))
+			default:
+				stale[coll] = append(stale[coll], name)
+			}
+		}
+	}
+	return stale, retired, errors.Join(refused...)
 }

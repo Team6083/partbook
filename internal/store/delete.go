@@ -27,8 +27,8 @@ type DeleteHooks[T Doc] struct {
 // managed document unless it is inactive (409 managed_externally), runs
 // h.Blocked and h.Cascade, deletes the document with filter {_id, version} and
 // writes the audit event: action "delete" (a WithAudit override still
-// applies), changes = every leaf of the API view and of the extra fields of
-// h.Cascade, with to null.
+// applies), changes = every leaf of the API view (see DiffDelete) and of the
+// extra fields of h.Cascade, with to null.
 //
 // Concurrency: the delete is a write to the document, and every write that
 // creates a reference to it calls LockReferenced on it, so a delete racing
@@ -65,7 +65,7 @@ func Delete[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, id bson.O
 		for f, t := range extra {
 			before[f] = t.Before
 		}
-		changes := DiffSnapshots(before, nil)
+		changes := DiffDelete(before)
 		if err := deleteVersioned[T](ctx, s, k, id, version); err != nil {
 			return err
 		}
@@ -111,10 +111,11 @@ func DeleteCascade[T Doc](ctx context.Context, s *Store, k Kind, actor Actor, fi
 			return 0, err
 		}
 		id := doc.Common().ID
-		changes, err := Diff(doc.AuditView(), nil)
+		before, err := Snapshot(doc.AuditView())
 		if err != nil {
 			return 0, err
 		}
+		changes := DiffDelete(before)
 		if _, err := s.DB.Collection(k.Collection).DeleteOne(ctx, bson.D{{Key: "_id", Value: id}}); err != nil {
 			return 0, err
 		}

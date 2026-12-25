@@ -77,6 +77,15 @@ current list form. The server reads both, so nothing breaks before it has run,
 and running it again (for example after a rolling upgrade, during which the old
 version may still have written events) is safe.
 
+When a new version changes the definition of an index that keeps its name,
+`migrate` drops and creates it again and logs a line. It does not do this to a
+unique index that stays unique, because nothing would enforce uniqueness in
+between: it fails before changing anything, and the error names the index, what
+differs and what to do (stop the servers, drop the index, run `migrate` again).
+It drops the indexes that earlier versions created and no longer need, and
+leaves every index it does not know alone. Runs at the same time do not disturb
+each other: while one drops changed indexes, the others wait.
+
 Any configuration error is printed to stderr, all at once, and the process
 exits with code 1. A server that cannot start (for example, the port is in
 use) also exits with 1.
@@ -312,9 +321,11 @@ so only the values that differ are listed.
 - `create`: every field, with `from` null.
 - `update`: only what changed.
 - `deactivate` and `activate`: the `status` field.
-- `delete`: every field of the object as it was, with `to` null. Deleting a
-  part also writes one `delete` event per manufacturer part and supplier part
-  deleted with it.
+- `delete`: every field of the object as it was, with `to` null, including
+  `createdAt`, `createdBy`, `updatedAt`, `updatedBy` and `version` (no other
+  action lists those; events written by earlier versions do not have them).
+  Deleting a part also writes one `delete` event per manufacturer part and
+  supplier part deleted with it.
 - Batch imports: the action is always `import` and all events of one batch share
   an `importId`. An object created by the import has an event listing all its
   fields with `from` null; an object that already existed lists only what the
@@ -338,8 +349,9 @@ Deliberate behaviours that may surprise you:
   `method_not_allowed` with an `Allow` header, in the standard error format;
   unknown paths answer 404 `not_found`.
 - **Strict JSON.** Unknown fields in a request body are rejected with 400
-  `invalid_request` (field code `unknown_field`). (In an import, an unknown
-  field is an error of that item.)
+  `invalid_request` (field code `unknown_field`), and a value of the wrong
+  JSON type with field code `invalid`. (In an import, either one inside an
+  item is an error of that item.)
 - **MongoDB must be a replica set.** Writes, the audit log and imports use
   transactions, which MongoDB only supports on a replica set (a single-node
   one is enough).

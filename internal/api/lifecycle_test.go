@@ -58,7 +58,7 @@ func (e *env) gone(prefix string, o obj) {
 
 // deleteEvent returns the single delete event of an object and checks that
 // it holds the whole pre-delete view (taken from before, a GET of the
-// object) with to null everywhere. computed lists response fields that are
+// object), who made and last changed it included, with to null everywhere. computed lists response fields that are
 // not part of the stored view.
 func (e *env) deleteEvent(objType string, before obj, computed ...string) store.AuditEvent {
 	e.t.Helper()
@@ -82,7 +82,15 @@ func (e *env) deleteEvent(objType string, before obj, computed ...string) store.
 		}
 	}
 	got := byField(ev.Changes)
-	for _, want := range store.DiffSnapshots(view, nil) {
+	for _, field := range []string{"createdAt", "createdBy.id", "createdBy.name", "updatedAt", "updatedBy.id", "updatedBy.name", "version"} {
+		if c, ok := got[field]; !ok || c.From == nil || c.To != nil {
+			e.t.Errorf("%s event: %s is %#v", objType, field, c)
+		}
+	}
+	if _, ok := got["id"]; ok {
+		e.t.Errorf("%s event repeats the id", objType)
+	}
+	for _, want := range store.DiffDelete(view) {
 		if !reflect.DeepEqual(got[want.Field], want) {
 			e.t.Errorf("%s field %q: %#v, want %#v", objType, want.Field, got[want.Field], want)
 		}

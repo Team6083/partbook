@@ -29,7 +29,10 @@ info:
       body, while DELETE of a part's parameter value answers 200 with the part.
     - Request bodies are strict: an unknown field is 400 `invalid_request`, with one entry in
       `details.fields` per unknown field (code `unknown_field`, `field` the JSON path, such as
-      `parameters[1].foo`). An id that is
+      `parameters[1].foo`). A value of the wrong JSON type is 400 `invalid_request` with one entry
+      (the first such value; code `invalid`) whose `field` is the JSON path without list indexes,
+      such as `parameters.value`; a body that is not an object has no `details.fields`. (In an
+      import, both are errors of the item when they are inside one.) An id that is
       malformed or unknown in the path is 404 `not_found`; a malformed id in a body or query
       is 400 `invalid_request`, and a well-formed id that names nothing is a 400 field error
       with code `not_found`.
@@ -263,7 +266,7 @@ paths:
       operationId: deleteCategory
       summary: Delete a category
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A category that still has subcategories or parts (any status) is 409 `blocked_by_dependency` (blockers of objectType `category` and `part`). Its own parameter bindings are deleted with it and recorded in the event as changes of `parameters[i]...` with `to` null. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A category that still has subcategories or parts (any status) is 409 `blocked_by_dependency` (blockers of objectType `category` and `part`). Its own parameter bindings are deleted with it and recorded in the event as changes of `parameters[i]...` with `to` null. The delete and its audit event (action `delete`, `changes` = every field of the object as it was, `createdAt`, `createdBy`, `updatedAt`, `updatedBy` and `version` included, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -400,7 +403,7 @@ paths:
       operationId: deleteParameterTemplate
       summary: Delete a parameter template
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A template that a category still binds, or that any part holds an own value for, is 409 `blocked_by_dependency` (blockers of objectType `category` and `part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A template that a category still binds, or that any part holds an own value for, is 409 `blocked_by_dependency` (blockers of objectType `category` and `part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, `createdAt`, `createdBy`, `updatedAt`, `updatedBy` and `version` included, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -560,7 +563,7 @@ paths:
       operationId: deletePart
       summary: Delete a part
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A template part that still has variants (any status) is 409 `blocked_by_dependency` (blockers: the variants). The part's manufacturer parts and supplier parts are deleted with it in the same transaction, each with its own `delete` audit event (objectType `manufacturer_part` or `supplier_part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A template part that still has variants (any status) is 409 `blocked_by_dependency` (blockers: the variants). The part's manufacturer parts and supplier parts are deleted with it in the same transaction, each with its own `delete` audit event (objectType `manufacturer_part` or `supplier_part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, `createdAt`, `createdBy`, `updatedAt`, `updatedBy` and `version` included, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -789,7 +792,7 @@ paths:
       operationId: deleteCompany
       summary: Delete a company
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A company that still has manufacturer parts or supplier parts (any status) is 409 `blocked_by_dependency` (blockers of objectType `manufacturer_part` and `supplier_part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A company that still has manufacturer parts or supplier parts (any status) is 409 `blocked_by_dependency` (blockers of objectType `manufacturer_part` and `supplier_part`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, `createdAt`, `createdBy`, `updatedAt`, `updatedBy` and `version` included, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -933,7 +936,7 @@ paths:
       operationId: deleteManufacturerPart
       summary: Delete a manufacturer part
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A manufacturer part that any supplier part (any status) points at is 409 `blocked_by_dependency` (blockers: the supplier parts). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). A manufacturer part that any supplier part (any status) points at is 409 `blocked_by_dependency` (blockers: the supplier parts). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, `createdAt`, `createdBy`, `updatedAt`, `updatedBy` and `version` included, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1040,7 +1043,7 @@ paths:
       operationId: listSupplierParts
       summary: Search supplier parts
       description: |
-        Any authenticated user. Filters: `companyId`, `sku` (case-insensitive exact match), `gtin` (the complete barcode number; leading zeros do not matter, so the lengths 8, 12, 13 and 14 of one number match each other; an empty value is ignored, a value that is not a valid GTIN is 400) and `status` (`active` by default, `inactive`, `all`). Sorted by sku (case-insensitive) with supplier parts that have no sku last, then id, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page). A malformed id or unknown status is 400.
+        Any authenticated user. Filters: `companyId`, `sku` (case-insensitive exact match), `gtin` (the complete barcode number; leading zeros do not matter, so the lengths 8, 12, 13 and 14 of one number match each other; an empty value is ignored, a value that is not a valid GTIN, all zeros included, is 400) and `status` (`active` by default, `inactive`, `all`). Sorted by sku (case-insensitive) with supplier parts that have no sku last, then id, in cursor pages (`limit` default 50, maximum 200; `nextCursor` is null on the last page). A malformed id or unknown status is 400.
       parameters:
         - name: companyId
           in: query
@@ -1051,7 +1054,7 @@ paths:
           schema: {type: string, maxLength: 100}
         - name: gtin
           in: query
-          description: The complete barcode number (8, 12, 13 or 14 digits with a correct check digit), matched in any of the lengths.
+          description: The complete barcode number (8, 12, 13 or 14 digits with a correct check digit, not all zeros), matched in any of the lengths.
           schema: {type: string}
         - name: status
           in: query
@@ -1091,7 +1094,7 @@ paths:
       operationId: updateSupplierPart
       summary: Update a supplier part
       description: |
-        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `manufacturerPartId`, `sku`, `url`, `gtin`, `packUnit` and `description` can be set to null, null is 400 for `companyId` and `packQuantity`. The rules of creation apply to the result (at least one of sku and url, supplier company, manufacturer part of the same part, packQuantity, gtin, packUnit compatible with the part's unit). `partId` and `status` cannot be sent (400). A resulting (companyId, sku) that equals another active supplier part's (case-insensitive) is 409 `duplicate`. A patch that changes nothing writes nothing and returns the current object.
+        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `manufacturerPartId`, `sku`, `url`, `gtin`, `packUnit` and `description` can be set to null, null is 400 for `companyId` and `packQuantity`. The rules of creation apply to the result (at least one of sku and url, supplier company, manufacturer part of the same part, packQuantity, gtin (not all zeros), packUnit compatible with the part's unit). `partId` and `status` cannot be sent (400). A resulting (companyId, sku) that equals another active supplier part's (case-insensitive) is 409 `duplicate`. A patch that changes nothing writes nothing and returns the current object.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1117,7 +1120,7 @@ paths:
       operationId: deleteSupplierPart
       summary: Delete a supplier part
       description: |
-        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). Nothing references a supplier part, so dependencies never block it (an `active` managed one is 409 `managed_externally`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, each with `to` null) are written in one transaction. Responds 204 without a body.
+        Admin only (a maintainer gets 403 `forbidden`). `If-Match` must carry the current ETag of the object (428 `if_match_required` when absent, 412 `version_conflict` with `details.version` when stale). Nothing references a supplier part, so dependencies never block it (an `active` managed one is 409 `managed_externally`). The delete and its audit event (action `delete`, `changes` = every field of the object as it was, `createdAt`, `createdBy`, `updatedAt`, `updatedBy` and `version` included, each with `to` null) are written in one transaction. Responds 204 without a body.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1630,6 +1633,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        version: {type: integer, minimum: 1, readOnly: true, description: "Accepted and ignored: `If-Match` carries the version."}
         name: {type: string, minLength: 1, maxLength: 100}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
         parentId:
@@ -1720,6 +1724,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        version: {type: integer, minimum: 1, readOnly: true, description: "Accepted and ignored: `If-Match` carries the version."}
         name: {type: string, minLength: 1, maxLength: 100}
         description: {type: [string, "null"], maxLength: 2000}
         type: {$ref: "#/components/schemas/TemplateType"}
@@ -1739,6 +1744,7 @@ components:
       required: [parameters]
       additionalProperties: false
       properties:
+        version: {type: integer, minimum: 1, readOnly: true, description: "Accepted and ignored: `If-Match` carries the version."}
         parameters:
           type: array
           description: The category's own bindings; replaces the existing ones. Each template at most once.
@@ -1915,6 +1921,7 @@ components:
       additionalProperties: false
       description: "`status` and `parameters` are not accepted."
       properties:
+        version: {type: integer, minimum: 1, readOnly: true, description: "Accepted and ignored: `If-Match` carries the version."}
         name: {type: string, minLength: 1, maxLength: 200}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
         categoryId: {$ref: "#/components/schemas/Id"}
@@ -1931,6 +1938,7 @@ components:
       required: [value]
       additionalProperties: false
       properties:
+        version: {type: integer, minimum: 1, readOnly: true, description: "Accepted and ignored: `If-Match` carries the version."}
         value: {type: string, minLength: 1, maxLength: 200}
         unit: {type: [string, "null"], description: Required for numbers of a template with a unit, not allowed otherwise.}
     Company:
@@ -1991,6 +1999,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        version: {type: integer, minimum: 1, readOnly: true, description: "Accepted and ignored: `If-Match` carries the version."}
         name: {type: string, minLength: 1, maxLength: 200}
         website: {type: [string, "null"], maxLength: 2000, description: "Absolute http or https URL; null clears it."}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
@@ -2084,7 +2093,7 @@ components:
       properties:
         sku: {type: [string, "null"], minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
-        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null for none."}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, not all zeros, stored as given; null for none."}
         packQuantity: {type: [string, "null"], maxLength: 64, default: "1", description: "Number grammar (decimal, fraction or mixed number), greater than 0."}
         packUnit: {type: [string, "null"], description: Symbol or alias from the unit table; null follows the part's unit.}
         description: {type: string, maxLength: 2000}
@@ -2093,6 +2102,7 @@ components:
       additionalProperties: false
       description: "`partId` and `status` are not accepted."
       properties:
+        version: {type: integer, minimum: 1, readOnly: true, description: "Accepted and ignored: `If-Match` carries the version."}
         companyId: {$ref: "#/components/schemas/Id"}
         mpn: {type: string, minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000, description: "Absolute http or https URL; null clears it."}
@@ -2128,7 +2138,7 @@ components:
           description: A manufacturer part of the same part (it may be inactive).
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
-        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) as entered; null for none. Not unique."}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) as entered, with a correct GS1 check digit and not all zeros; null for none. Not unique."}
         packQuantity: {type: string, maxLength: 64, description: "Number grammar (decimal, fraction or mixed number), greater than 0, as given."}
         packUnit: {type: [string, "null"], description: Canonical unit symbol compatible with the part's unit; null follows the part's unit.}
         status: {$ref: "#/components/schemas/PartStatus"}
@@ -2163,7 +2173,7 @@ components:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         sku: {type: [string, "null"], minLength: 1, maxLength: 100, description: No leading or trailing whitespace.}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
-        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null for none."}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, not all zeros, stored as given; null for none."}
         packQuantity: {type: string, maxLength: 64, default: "1", description: "Number grammar (decimal, fraction or mixed number), greater than 0."}
         packUnit: {type: [string, "null"], description: Symbol or alias from the unit table; null follows the part's unit.}
         description: {type: string, maxLength: 2000}
@@ -2172,12 +2182,13 @@ components:
       additionalProperties: false
       description: "`partId` and `status` are not accepted."
       properties:
+        version: {type: integer, minimum: 1, readOnly: true, description: "Accepted and ignored: `If-Match` carries the version."}
         companyId: {$ref: "#/components/schemas/Id"}
         manufacturerPartId:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
-        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null clears it."}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, not all zeros, stored as given; null clears it."}
         packQuantity: {type: string, maxLength: 64, description: Number string, greater than 0.}
         packUnit: {type: [string, "null"]}
         description: {type: [string, "null"], maxLength: 2000, description: null clears it.}
@@ -2226,7 +2237,7 @@ components:
         - `create`: every leaf of the new object, with `from` null.
         - `update`: only what changed. A category's bindings appear as `parameters`, a part's own parameter values as `parameters`.
         - `deactivate` and `activate`: `status` only.
-        - `delete`: every leaf of the object as it was, with `to` null (a deleted category also has `parameters` with its bindings). Deleting a part writes one more `delete` event for each manufacturer part and supplier part deleted with it.
+        - `delete`: every leaf of the object as it was, with `to` null, including `createdAt`, `createdBy`, `updatedAt`, `updatedBy` and `version`, which no other action lists; only `id` is left out, as it is the event's `objectId` (a deleted category also has `parameters` with its bindings). Events written by earlier versions of partbook do not have those five. Deleting a part writes one more `delete` event for each manufacturer part and supplier part deleted with it.
         - `import` (a batch import): the action is always `import` and `importId` is shared by the whole batch. An object created by the import has an event listing all its fields with `from` null; an object that already existed lists only what the import changed. `from` being null everywhere does not by itself mean a creation: adding the first elements to a list (a category's first bindings) looks the same.
       properties:
         id: {type: string}
@@ -2489,7 +2500,7 @@ components:
         manufacturerPartRef: {$ref: "#/components/schemas/ImportRef"}
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
-        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null for none."}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, not all zeros, stored as given; null for none."}
         packQuantity: {type: string, maxLength: 64, description: Number string, greater than 0.}
         packUnit: {type: [string, "null"]}
         description: {type: string, maxLength: 2000}
@@ -2508,7 +2519,7 @@ components:
         manufacturerPartRef: {$ref: "#/components/schemas/ImportRef"}
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000, description: Absolute http or https URL.}
-        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null clears it."}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, not all zeros, stored as given; null clears it."}
         packQuantity: {type: string, maxLength: 64, description: Number string, greater than 0.}
         packUnit: {type: [string, "null"]}
         description: {type: [string, "null"], maxLength: 2000}
@@ -2782,7 +2793,7 @@ components:
         manufacturerPart: {type: [string, "null"], description: Key of a manufacturer part of the same part.}
         sku: {type: [string, "null"], minLength: 1, maxLength: 100}
         url: {type: [string, "null"], maxLength: 2000}
-        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, stored as given; null for none."}
+        gtin: {type: [string, "null"], pattern: "^([0-9]{8}|[0-9]{12,14})$", description: "Product barcode (UPC or EAN) with a correct GS1 check digit, not all zeros, stored as given; null for none."}
         packQuantity: {type: [string, "null"], maxLength: 64}
         packUnit: {type: [string, "null"]}
         description: {type: string, maxLength: 2000}
@@ -2832,7 +2843,9 @@ components:
             What differs, in the names of the state (keys, not ids). Always empty for a `create`,
             whose changes would repeat the body, and for a record with a list over its limit. For an `adopt`, only differences in content
             between the object and the record. The audit events hold every field; that of an
-            adoption is an `update` whose changes include `managedBy`.
+            adoption is an `update` whose changes include `managedBy`. The event of a `delete`
+            also has `createdAt`, `createdBy`, `updatedAt`, `updatedBy` and `version`, which this
+            report does not list.
           items: {$ref: "#/components/schemas/Change"}
         errors:
           type: array

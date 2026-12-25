@@ -27,10 +27,16 @@ type Transition struct{ Before, After any }
 // Extra holds the Transitions of a write by field name.
 type Extra map[string]Transition
 
-// bookkeeping fields never appear in audit changes (top level only).
+// bookkeeping fields never appear in the audit changes of creates, updates and
+// imports, nor in diffs of content (top level only).
 var bookkeeping = map[string]bool{
 	"id": true, "version": true, "createdAt": true, "updatedAt": true, "createdBy": true, "updatedBy": true,
 }
+
+// deleteBookkeeping is what a delete event leaves out: only the id, which is
+// the event's objectId. The object is gone, so the event is the only record of
+// who created it and of its last version.
+var deleteBookkeeping = map[string]bool{"id": true}
 
 // Snapshot converts v (normally an API view struct) into the generic JSON
 // form used for diffing: maps, slices, strings, float64, bool, nil. Because it
@@ -56,15 +62,27 @@ func Snapshot(v any) (map[string]any, error) {
 // with array elements in index order.
 //
 //   - before nil (create, and imports): every leaf of after, with from null.
-//   - after nil (delete): every leaf of before, with to null.
+//   - after nil: every leaf of before, with to null. The audit event of a
+//     delete is built by DiffDelete instead, which keeps more.
 //   - otherwise: only what differs. Objects are compared key by key and arrays
 //     index by index; a value only one side has lists every leaf of it.
 //
 // An empty array or object that has no counterpart is itself a leaf.
 func DiffSnapshots(before, after map[string]any) []Change {
+	return diffExcept(bookkeeping, before, after)
+}
+
+// DiffDelete returns the changes of a delete event: the complete content
+// before the delete, so every leaf of before (the bookkeeping fields
+// included, id excepted), with to null.
+func DiffDelete(before map[string]any) []Change {
+	return diffExcept(deleteBookkeeping, before, nil)
+}
+
+func diffExcept(skip map[string]bool, before, after map[string]any) []Change {
 	d := differ{out: []Change{}}
 	for _, k := range unionKeys(before, after) {
-		if !bookkeeping[k] {
+		if !skip[k] {
 			d.key(k, k, before, after)
 		}
 	}

@@ -144,6 +144,10 @@ func (r *run) settle(o *object, old, next store.Doc, oldRows, rows []catalog.Cat
 	if next != nil {
 		after = r.names.record(next, rows)
 	}
+	// The report compares content only. For a delete it therefore lists less
+	// than the audit event, which store.WriteManaged builds with
+	// store.DiffDelete and which also keeps createdAt, createdBy, updatedAt,
+	// updatedBy and version.
 	var err error
 	o.changes, err = store.Diff(before, after)
 	return err
