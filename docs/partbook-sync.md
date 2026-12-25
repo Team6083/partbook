@@ -54,7 +54,9 @@ parts/            one part per file, with its manufacturer and supplier parts
 - Outside the four folders, any `*.yaml` or `*.yml` file but `partbook.yaml` is
   an error, so that a record in `part/` is not lost, and so is a folder that
   cannot be read. Files and folders whose names start with a dot (`.github`,
-  `.pre-commit-config.yaml`, ...) are skipped. Symbolic links are not followed. Other files are ignored.
+  `.pre-commit-config.yaml`, ...) are skipped. A symbolic link to a folder
+  beside the four is an error; other links are not followed. Other files are
+  ignored.
 - Each file holds exactly one YAML document. Unknown and repeated fields, empty
   files and empty list items are errors.
 - Text is taken as written: `mpn: 0805`, `value: 10.0`, `value: 1e3` and
@@ -63,9 +65,9 @@ parts/            one part per file, with its manufacturer and supplier parts
   `Screw`. A comment that follows something on its line therefore needs a space
   after the `#`; without one it is an error. Write `name: "Screw #8-32"`, or
   `name: Screw # a comment`. The same holds for a line of its own that starts
-  with `#` where the text of an unquoted value could go on. Other lines of their
-  own may start with `#x`, and so may a field (`#unit: mm`) or list item (`#- x`)
-  that was commented out.
+  with `#` where the text of an unquoted value could go on, or inside `[]` or
+  `{}`. Other lines of their own may start with `#x`, and so may a field
+  (`#unit: mm`) or list item (`#- x`) that was commented out.
 
 The fields are those of the [state](external-sources.md#the-state); a field
 that is left out is empty or has its default. A working directory is in

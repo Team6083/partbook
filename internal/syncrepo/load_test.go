@@ -133,12 +133,16 @@ func TestStrayYAML(t *testing.T) {
 }
 
 func TestStraySymlinks(t *testing.T) {
-	dir := tree(t, map[string]string{".hidden/p.yaml": "key: p\n"})
-	// A linked folder is not looked into.
-	if err := os.Symlink(".hidden", filepath.Join(dir, "linked")); err != nil {
-		t.Fatal(err)
+	dir := tree(t, map[string]string{".hidden/p.yaml": "key: p\n", "docs/a.md": "x"})
+	for name, target := range map[string]string{
+		"part": ".hidden", ".dot": ".hidden", "docs/linked": "../.hidden", "LICENSE": "docs/a.md", "gone": "nowhere",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := problems(t, dir); len(got) != 0 {
+	// A folder beside the four could hold records; it is not looked into.
+	if got := problems(t, dir); len(got) != 1 || got[0] != "part: links to folders are not supported" {
 		t.Errorf("%q", got)
 	}
 }
@@ -182,6 +186,7 @@ func TestTextCutByComment(t *testing.T) {
 		"block header":         {part + "description: >#8 AWG wire\n", `"#8 AWG wire"`},
 		"comment before value": {part + "description: # sizes\n  Screw\n  #8-32\n", `"#8-32"`},
 		"comments and no text": {part + "description:\n  # sizes\n  #8-32\n", `"#8-32"`},
+		"explicit key":         {part + "? description\n: a\n #8\n", `"#8"`},
 		"below block text":     {part + "description: |2\n    #1\n  #2\nunit: m #3\n", `"#3"`},
 		"after flow and block": {part + "parameters: [{template: t, value: 1}] # ok\ndescription: x #1\n", `"#1"`},
 	} {
@@ -206,6 +211,8 @@ func TestTextCutByComment(t *testing.T) {
 		"after a comma":     {" [Acme,#1 Supply,\n  Foo]\n", "line 3"},
 		"text between":      {" [Acme, #1 Supply,\n  Foo]\n", "line 3"},
 		"item on next line": {"\n  - #1 Supply\n    Inc\n", "line 4"},
+		"line in brackets":  {" [Acme,\n  #8 b,\n  Foo]\n", "line 4"},
+		"last in brackets":  {" [\"]\", # ]\n  Foo\n  #8 b\n  ]\n", "line 5"},
 		"value below dash":  {"\n  -\n    #1 Supply\n    Inc\n", "line 5"},
 		"shallow comment":   {"\n  - &a\n# note\n    #1 Supply\n", "line 6"},
 		"anchored list":     {" &a\n  - Acme\n    #1 Supply\n", "line 5"},
@@ -259,7 +266,11 @@ parameters: # list
     template: "a #1" # after quotes
     value: A#1,#2:#3
     unit: 'it''s #2' # after quotes
-  - {template: b, value: "#3"} # after a flow collection
+  - {template: b,
+    # note
+    #unit: mm,
+    value: "#3"} # after a flow collection
+#own line
   - template: d
     value: >- # header
       M #4

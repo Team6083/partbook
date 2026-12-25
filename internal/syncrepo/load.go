@@ -243,6 +243,13 @@ func (r *Repo) stray(dir, top string) {
 		if hidden {
 			return nil
 		}
+		if d.Type()&fs.ModeSymlink != 0 && rel == top {
+			// "part" may link to a folder with records.
+			if info, err := os.Stat(name); err == nil && info.IsDir() {
+				r.drop(rel, "links to folders are not supported")
+				return nil
+			}
+		}
 		ext := strings.ToLower(filepath.Ext(d.Name()))
 		if (ext == ".yaml" || ext == ".yml") && rel != MarkerFile {
 			r.drop(rel, "YAML files belong in "+strings.Join(folders, "/, ")+"/")

@@ -479,7 +479,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 echo "$method $path" >> "$STUB/calls"
-if [ "$method" = GET ]; then
+if [ "$path" = repos/o/r/pulls/7 ]; then
+  jq -r "$filter" "$STUB/pull.json"
+elif [ "$method" = GET ]; then
   for page in "$STUB"/pages/*.json; do
     jq -r "$filter" "$page"
     [ -n "$paginate" ] || break
@@ -499,6 +501,7 @@ func TestCommentScript(t *testing.T) {
 		head   = "0123456789abcdef0123456789abcdef01234567"
 		commit = "Preview of merging commit " + head + ".\n\n"
 		bot    = "github-actions[bot]"
+		pull   = "GET repos/o/r/pulls/7"
 		list   = "GET repos/o/r/issues/7/comments"
 		post   = "POST repos/o/r/issues/7/comments"
 	)
@@ -530,12 +533,13 @@ func TestCommentScript(t *testing.T) {
 				}
 				put(t, stub, "pages/"+strconv.Itoa(i)+".json", string(raw))
 			}
+			put(t, stub, "pull.json", `{"state": "open"}`)
 			put(t, temp, "preview.md", nasty)
 			summary := filepath.Join(temp, "summary")
 			env := []string{"PATH=" + stub + ":" + os.Getenv("PATH"), "STUB=" + stub, "RUNNER_TEMP=" + temp, "HEAD_SHA=" + head,
 				"GITHUB_STEP_SUMMARY=" + summary, "GITHUB_REPOSITORY=o/r", "PR_NUMBER=7", "GH_TOKEN=gh-token"}
 			expect(t, execute(t, temp, env, argv...), 0)
-			if got, want := read(t, filepath.Join(stub, "calls")), list+"\n"+tt.want+"\n"; got != want {
+			if got, want := read(t, filepath.Join(stub, "calls")), pull+"\n"+list+"\n"+tt.want+"\n"; got != want {
 				t.Errorf("calls %q, want %q", got, want)
 			}
 			for _, file := range []string{filepath.Join(stub, "body"), summary} {
@@ -554,6 +558,16 @@ func TestCommentScript(t *testing.T) {
 			expect(t, execute(t, temp, env, argv...), 0)
 			if got := read(t, filepath.Join(stub, "body")); !strings.HasPrefix(got, marker+commit) || !strings.Contains(got, "The preview failed") {
 				t.Errorf("body %q", got)
+			}
+
+			// Merged while the preview ran: the comment is what was reviewed.
+			put(t, stub, "pull.json", `{"state": "closed"}`)
+			if err := os.Remove(filepath.Join(stub, "calls")); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, execute(t, temp, env, argv...), 0)
+			if got := read(t, filepath.Join(stub, "calls")); got != pull+"\n" {
+				t.Errorf("calls for a closed pull request: %q", got)
 			}
 		})
 	}
