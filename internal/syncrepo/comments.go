@@ -16,7 +16,8 @@ import (
 // "#" with no space after it that
 //
 //   - follows something else on its line, or
-//   - is on a line of its own, where the text of an unquoted value would go on.
+//   - is on a line of its own, where the text of an unquoted value would go on
+//     or inside [] or {}.
 //
 // yaml.Node has comments too, but attaches them to different nodes depending on
 // the syntax and does not say where they start.
@@ -79,33 +80,78 @@ func (s *source) blankBefore(line, col int) bool { return s.indent(line) == col 
 // continued adds the comments on lines of their own that stand where an
 // unquoted value of a block mapping or list would go on.
 func (s *source) continued(n *yaml.Node, errs []fieldError) []fieldError {
-	flow := n.Style&yaml.FlowStyle != 0
+	if n.Style&yaml.FlowStyle != 0 {
+		return append(errs, s.inFlow(n)...)
+	}
 	for i, c := range n.Content {
-		start := c
+		var line, col int // of the key or dash, from 0
 		if n.Kind == yaml.MappingNode {
 			if i%2 == 0 {
 				continue // a key
 			}
-			start = n.Content[i-1]
+			line, col = s.key(n.Content[i-1])
 		} else {
 			// The value may start on a line below its dash.
-			col, line := s.dash(n), c.Line-1
+			col, line = s.dash(n), c.Line-1
 			for line > 0 && (line >= len(s.lines) || col >= len(s.lines[line]) ||
 				s.lines[line][col] != '-' || s.indent(line) > col) {
 				line--
 			}
-			start = &yaml.Node{Line: line + 1, Column: col + 1}
 		}
 		switch {
 		case c.Kind != yaml.ScalarNode:
 			errs = s.continued(c, errs)
-		case !flow && n.Kind != yaml.DocumentNode && c.Style&^yaml.TaggedStyle == 0:
-			if line, col := s.after(c, start.Line-1, start.Column-1); line >= 0 {
+		case n.Kind != yaml.DocumentNode && c.Style&^yaml.TaggedStyle == 0:
+			if line, col := s.after(c, line, col); line >= 0 {
 				errs = append(errs, s.cut(line, col))
 			}
 		}
 	}
 	return errs
+}
+
+// inFlow finds the comments that look like text on lines of their own between
+// the brackets of n.
+func (s *source) inFlow(n *yaml.Node) (errs []fieldError) {
+	c := cursor{s.lines, n.Line - 1, n.Column - 1}
+	c.properties()
+	for depth := 0; c.line < len(s.lines); c.line, c.col = c.line+1, 0 {
+		end := s.comment(c.line)
+		if end >= 0 && end == s.indent(c.line) && s.lostText(c.line, end) {
+			errs = append(errs, s.cut(c.line, end))
+		}
+		for ; c.peek() != 0 && c.col != end; c.col++ {
+			switch c.peek() {
+			case '[', '{':
+				depth++
+			case ']', '}':
+				if depth--; depth == 0 {
+					return errs
+				}
+			}
+		}
+	}
+	return errs
+}
+
+// key is the line and column that the value of a key of a block mapping is
+// indented against: those of the key, or of the ":" below "? key".
+func (s *source) key(key *yaml.Node) (line, col int) {
+	line, col = key.Line-1, key.Column-1
+	if line >= len(s.lines) || col > len(s.lines[line]) {
+		return line, col
+	}
+	before := strings.TrimRight(string(s.lines[line][:col]), " \t")
+	if !strings.HasSuffix(before, "?") {
+		return line, col
+	}
+	col = len([]rune(before)) - 1
+	for i := line + 1; i < len(s.lines); i++ {
+		if s.indent(i) == col && s.lines[i][col] == ':' {
+			return i, col
+		}
+	}
+	return line, col
 }
 
 // after finds a comment that looks like text on a line of its own, where the
@@ -130,7 +176,7 @@ func (s *source) after(val *yaml.Node, line, col int) (int, int) {
 		if c < 0 {
 			continue
 		}
-		if c == at && at > col && s.looksLikeText(i, c) && !commentedOut.MatchString(string(s.lines[i][c:])) {
+		if c == at && at > col && s.lostText(i, c) {
 			return i, c
 		}
 		if i >= first {
@@ -138,6 +184,11 @@ func (s *source) after(val *yaml.Node, line, col int) (int, int) {
 		}
 	}
 	return -1, -1
+}
+
+// lostText tells whether a comment on a line of its own looks like text.
+func (s *source) lostText(line, col int) bool {
+	return s.looksLikeText(line, col) && !commentedOut.MatchString(string(s.lines[line][col:]))
 }
 
 // commentedOut matches a list item or a field that was commented out.
@@ -157,7 +208,8 @@ func (s *source) mask(n *yaml.Node, indent int) {
 	switch {
 	case n.Kind == yaml.MappingNode:
 		for i, c := range n.Content {
-			s.mask(c, n.Content[i&^1].Column-1)
+			_, col := s.key(n.Content[i&^1])
+			s.mask(c, col)
 		}
 	case n.Kind == yaml.SequenceNode:
 		dash := s.dash(n)

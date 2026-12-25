@@ -90,6 +90,15 @@ jobs:
           ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body // "" | startswith("<!-- partbook-preview -->"))) | .id')"
           id="${ids%%$'\n'*}"
+          # It may have been merged since this run started, or this is a re-run.
+          # Right before the write, as a merge in between is not noticed; the
+          # summary of each run keeps its own report in any case. On a line of
+          # its own, so that a failing request fails the step.
+          state="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .state)"
+          if [ "$state" != open ]; then
+            echo "The pull request is not open any more: its comment stays as it is."
+            exit 0
+          fi
           if [ -n "$id" ]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" > /dev/null
           else
