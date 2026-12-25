@@ -128,9 +128,9 @@ variant. The other direction is free: what partbook manages may go on referring
 to adopted objects, and objects that are not listed stay as they are, also the
 other manufacturer parts of an adopted part.
 
-The [limits](#limits) within one record hold for adopted objects too, although
-partbook itself does not have them: a category more than 50 deep, or a template
-with more than 1000 choices, must be reshaped in partbook first.
+The [limits](#limits) within one record hold for adopted objects too. Partbook
+itself does not limit the depth of categories, `parameters` and `choices`, so an
+unedited export of a larger object is refused.
 
 If someone changes an object between the export and the apply, the record fails
 with `version_conflict` and nothing is written, so that the change is not
@@ -210,7 +210,7 @@ for good.
   and a part have at most 500 `parameters`, a template at most 1000 `choices`,
   a company at most 20 `aliases`. More is a `too_long` error of that record on
   `parent`, `parameters`, `choices` or `aliases`; the entries beyond the limit
-  are not checked, and the report has no `changes` for the record.
+  are not checked, and the report has no `changes` for a record with such a list.
 - MongoDB ends a transaction after 60 seconds by default. A state that cannot
   be written in that time is 504 `upstream_timeout`; nothing is written. On a
   slow database this can happen below the record limit. A state cannot be sent

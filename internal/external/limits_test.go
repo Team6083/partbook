@@ -65,6 +65,9 @@ func TestNestedListLimits(t *testing.T) {
 	s.Parts[0].Parameters = append(s.Parts[0].Parameters, external.ParameterValue{Template: "nothing"})
 	// A value that only the choices beyond the limit could judge.
 	s.Parts[0].Parameters[0] = external.ParameterValue{Template: "choice", Value: "v1000000"}
+	// A change of its own each, which must not show up beside the error.
+	s.Categories[0].Name, s.ParameterTemplates[0].Name = "renamed", "renamed"
+	s.Companies[0].Name, s.Parts[0].Name = "renamed", "renamed"
 	rep := e.refused(s)
 	last := fmt.Sprint("c", external.MaxCategoryDepth)
 	for _, w := range []struct{ key, field string }{
@@ -75,10 +78,10 @@ func TestNestedListLimits(t *testing.T) {
 			t.Errorf("%s: %+v", w.key, got)
 		}
 	}
-	// The records are cut to the limits, which is not a change anybody asked for.
+	// A cut list is not what was sent, so its record is not compared.
 	for _, it := range rep.Items {
-		if it.Key != last && len(it.Changes) > 0 {
-			t.Errorf("%s: changes %+v", it.Key, it.Changes)
+		if it.Key != last && (it.Action != "update" || len(it.Changes) > 0) {
+			t.Errorf("%s: %s, changes %+v", it.Key, it.Action, it.Changes)
 		}
 	}
 	if rep.Summary.Errors != 5 {

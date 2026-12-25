@@ -2830,7 +2830,7 @@ components:
           type: array
           description: |
             What differs, in the names of the state (keys, not ids). Always empty for a `create`,
-            whose changes would repeat the body. For an `adopt`, only differences in content
+            whose changes would repeat the body, and for a record with a list over its limit. For an `adopt`, only differences in content
             between the object and the record. The audit events hold every field; that of an
             adoption is an `update` whose changes include `managedBy`.
           items: {$ref: "#/components/schemas/Change"}
