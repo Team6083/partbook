@@ -14,8 +14,8 @@ func SetListLimits(s *Service, batchSize, paramSortCap int) {
 // StoreOf returns the store of s.
 func StoreOf(s *Service) *store.Store { return s.st }
 
-// SetBatchRead runs f after each batch of parts that List reads.
-func SetBatchRead(s *Service, f func()) { s.batchRead = f }
+// SetPartRead runs f after each part that List reads.
+func SetPartRead(s *Service, f func()) { s.partRead = f }
 
 // Search runs the q filter of List and returns its error.
 func Search(ctx context.Context, s *Service, q string) error {

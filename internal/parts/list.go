@@ -121,7 +121,8 @@ func (s *Service) run(ctx context.Context, raw *RawQuery) (*Page, error) {
 // sorted parts in batches until enough match.
 //
 // The cursor reads no snapshot, so a part renamed (or updated) between two
-// batches can move ahead and come again; it is listed once. One that moves
+// batches can move ahead and come again; it is listed once, and the page may
+// then be shorter than the limit although a next page exists. One that moves
 // from ahead to behind the position read is missed, as between two pages.
 func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Candidate, *string, error) {
 	if q.Cursor != "" {
@@ -157,22 +158,23 @@ func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Ca
 			found = append(found, p)
 		}
 	}
+	more := false
 	for len(found) <= q.Limit {
-		ps, err := nextParts(ctx, cur, batch)
+		ps, err := s.nextParts(ctx, cur, batch)
 		if err != nil {
 			return nil, nil, err
 		}
 		if len(ps) == 0 {
 			break
 		}
-		if s.batchRead != nil {
-			s.batchRead()
-		}
 		if !q.NeedsEffective() {
 			for _, p := range ps {
 				add(p)
 			}
-			continue
+			// By the rows read, not by those listed: skipping a repeated one
+			// must not end the paging.
+			more = len(ps) == batch
+			break
 		}
 		cands, err := s.candidates(ctx, ps)
 		if err != nil {
@@ -185,8 +187,8 @@ func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Ca
 		}
 	}
 	var next *string
-	if len(found) > q.Limit {
-		found = found[:q.Limit]
+	if more || len(found) > q.Limit {
+		found = found[:min(len(found), q.Limit)]
 		c, err := q.Sorter.cursorAt(found[len(found)-1])
 		if err != nil {
 			return nil, nil, err
@@ -198,7 +200,7 @@ func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Ca
 }
 
 // nextParts reads up to n parts from cur; none means the end.
-func nextParts(ctx context.Context, cur *mongo.Cursor, n int) ([]*Part, error) {
+func (s *Service) nextParts(ctx context.Context, cur *mongo.Cursor, n int) ([]*Part, error) {
 	var ps []*Part
 	for len(ps) < n && cur.Next(ctx) {
 		p := &Part{}
@@ -206,6 +208,9 @@ func nextParts(ctx context.Context, cur *mongo.Cursor, n int) ([]*Part, error) {
 			return nil, err
 		}
 		ps = append(ps, p)
+		if s.partRead != nil {
+			s.partRead()
+		}
 	}
 	return ps, cur.Err()
 }

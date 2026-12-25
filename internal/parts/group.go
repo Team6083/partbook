@@ -75,7 +75,7 @@ func (s *Service) countMatching(ctx context.Context, q *Query, filter bson.D) (m
 
 	n := map[bson.ObjectID]int{}
 	for {
-		ps, err := nextParts(ctx, cur, s.listBatchSize)
+		ps, err := s.nextParts(ctx, cur, s.listBatchSize)
 		if err != nil {
 			return nil, err
 		}
