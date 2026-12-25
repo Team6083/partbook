@@ -33,6 +33,10 @@ const (
 	// jwksMaxAge forces a refresh on use when the cache is older than this,
 	// so that retired keys eventually disappear.
 	jwksMaxAge = time.Hour
+	// jwksIdle is the time without any fetch after which a cached key is not
+	// trusted before a refresh was tried: without traffic nothing has noticed
+	// that a key was withdrawn.
+	jwksIdle = 2 * jwksMaxAge
 	// retryBackoff spaces out attempts while nothing has been loaded yet
 	// (discovery or first JWKS fetch failed).
 	retryBackoff  = 5 * time.Second
@@ -86,6 +90,8 @@ type Verifier struct {
 	keys        map[string]*rsa.PublicKey
 	loaded      bool
 	lastFetch   time.Time // last JWKS fetch attempt (success or failure)
+	loadedAt    time.Time // start of the fetch that keys came from
+	afterIdle   bool      // the last fetch was the first after jwksIdle
 	lastErr     error
 }
 
@@ -173,9 +179,10 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (*Principal, err
 // MinJWKSRefetch (every retryBackoff while nothing is loaded).
 //
 // A cached key is returned at once; if the cache is older than jwksMaxAge it is
-// also refreshed in the background. Otherwise the caller waits for the running
-// fetch, or one it is allowed to start, until ctx ends. Giving up that way is
-// ErrUpstream (the token has not been judged) and does not stop the fetch.
+// also refreshed in the background. Otherwise, and for the first refresh after
+// jwksIdle without one, the caller waits for the running fetch, or one it is
+// allowed to start, until ctx ends. Giving up that way is ErrUpstream (the
+// token has not been judged) and does not stop the fetch.
 //
 // Failure handling: once a usable key set is cached, later refetch failures
 // (network, HTTP status, bad JSON) are logged at WARN and the old cache keeps
@@ -186,14 +193,15 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (*Principal, err
 // exist is a plain invalid token (401).
 func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	v.mu.Lock()
-	if k, found := v.keys[kid]; found {
-		if v.cfg.Now().Sub(v.lastFetch) >= jwksMaxAge {
-			v.refreshLocked()
-		}
+	k, found := v.keys[kid]
+	var done <-chan struct{}
+	if !found || v.cfg.Now().Sub(v.loadedAt) >= jwksMaxAge {
+		done = v.refreshLocked()
+	}
+	if found && (done == nil || !v.afterIdle) {
 		v.mu.Unlock()
 		return k, nil
 	}
-	done := v.refreshLocked()
 	v.mu.Unlock()
 
 	if done != nil {
@@ -209,7 +217,7 @@ func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) 
 	if !v.loaded {
 		return nil, fmt.Errorf("%w: %v", ErrUpstream, v.lastErr)
 	}
-	k, found := v.keys[kid]
+	k, found = v.keys[kid]
 	if !found {
 		return nil, fmt.Errorf("unknown signing key %q", kid)
 	}
@@ -234,6 +242,7 @@ func (v *Verifier) refreshLocked() <-chan struct{} {
 	if !last.IsZero() && now.Sub(last) < gap {
 		return nil
 	}
+	v.afterIdle = v.loaded && now.Sub(v.lastFetch) >= jwksIdle
 	if v.jwksURI != "" {
 		v.lastFetch = now
 	}
@@ -262,7 +271,8 @@ func (v *Verifier) refresh(jwksURI string, started time.Time, done chan struct{}
 			v.cfg.Logger.Error("oidc discovery failed", "issuer", v.cfg.Issuer, "error", err.Error())
 			v.mu.Lock()
 			defer v.mu.Unlock()
-			v.discoveryAt, v.lastErr = started, err
+			// The backoff counts from the end: a timeout takes as long as it.
+			v.discoveryAt, v.lastErr = v.cfg.Now(), err
 			return
 		}
 		jwksURI = uri
@@ -279,18 +289,18 @@ func (v *Verifier) refresh(jwksURI string, started time.Time, done chan struct{}
 	}
 
 	v.mu.Lock()
-	defer v.mu.Unlock()
+	loaded := v.loaded
 	switch {
 	case err == nil:
-		v.keys, v.loaded, v.lastErr = keys, true, nil
-	case !v.loaded:
-		v.lastErr = err
-	default:
-		// Keep serving from the old keys. The empty-set case was already
-		// logged at ERROR above.
-		if !errors.Is(err, errNoUsableKeys) {
-			v.cfg.Logger.Warn("jwks refresh failed", "error", err.Error())
-		}
+		v.keys, v.loaded, v.loadedAt, v.lastErr = keys, true, started, nil
+	case !loaded:
+		v.lastFetch, v.lastErr = v.cfg.Now(), err // from the end, as above
+	}
+	v.mu.Unlock()
+	// Otherwise the old keys keep serving. The empty-set case was already
+	// logged at ERROR above.
+	if err != nil && loaded && !errors.Is(err, errNoUsableKeys) {
+		v.cfg.Logger.Warn("jwks refresh failed", "error", err.Error())
 	}
 }
 

@@ -359,13 +359,8 @@ func TestJWKSRefreshesWhenStale(t *testing.T) {
 	}
 	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
 	c.Advance(2 * time.Hour)
-	// Fresh claims for the new clock time. The first use still answers from the
-	// cache and starts a refresh; after that the retired key must stop working.
+	// Fresh claims for the new clock time; the retired key must stop working.
 	stale := sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))
-	if _, err := v.Verify(context.Background(), stale); err != nil {
-		t.Fatalf("cached key rejected while refreshing: %v", err)
-	}
-	waitFetch(t, v)
 	if _, err := v.Verify(context.Background(), stale); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("retired key accepted after max age: %v", err)
 	}
@@ -849,5 +844,78 @@ func TestPanicInFetchIsAFailure(t *testing.T) {
 				t.Fatalf("after the panic: %v", err)
 			}
 		})
+	}
+}
+
+// Without traffic nothing has noticed that a key was withdrawn, so no caller
+// is answered from the cache before a refresh was tried, whoever started it.
+func TestWithdrawnKeyRefusedAfterIdle(t *testing.T) {
+	f, c, v := loadedVerifier(t)
+	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	c.Advance(72 * time.Hour)
+	g := f.hang(t)
+	unknown := verifyAsync(context.Background(), v, sign(t, jwt.SigningMethodRS256, testKey(t, 1), "other", claimsFor(f, c)))
+	await(t, g.entered, "refresh")
+	old := verifyAsync(context.Background(), v, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c)))
+	select {
+	case err := <-old:
+		t.Fatalf("answered before the refresh ended: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	g.release()
+	for _, ch := range []<-chan error{unknown, old} {
+		if err := await(t, ch, "caller"); !errors.Is(err, ErrInvalidToken) {
+			t.Errorf("err = %v", err)
+		}
+	}
+}
+
+// One failed refresh must not count as a fresh cache.
+func TestFailedRefreshIsRetried(t *testing.T) {
+	f, c, v := loadedVerifier(t)
+	verify := func() error {
+		_, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c)))
+		waitFetch(t, v)
+		return err
+	}
+	f.setJWKS(unusableKeys(t)...) // a failed fetch
+	c.Advance(72 * time.Hour)     // idle, and then the provider is down: keep serving
+	for range 2 {
+		if err := verify(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.jwksHits.Load(); got != 2 {
+		t.Fatalf("jwks hits = %d, want 2", got)
+	}
+	f.setJWKS(jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+	c.Advance(MinJWKSRefetch)
+	if err := verify(); err != nil { // served while refreshing
+		t.Fatal(err)
+	}
+	if err := verify(); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("withdrawn key a minute after a failed refresh: %v", err)
+	}
+}
+
+// A timeout takes as long as the backoff, which therefore counts from its end.
+func TestBackoffCountsFromTheEnd(t *testing.T) {
+	f, c := newFakeIdP(t), newClock()
+	f.setJWKS(unusableKeys(t)...) // a failed fetch
+	v := newVerifier(f, c)
+	g := f.hang(t)
+	ch := verifyAsync(context.Background(), v, sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c)))
+	await(t, g.entered, "fetch")
+	c.Advance(retryBackoff)
+	g.release()
+	if err := await(t, ch, "caller"); !errors.Is(err, ErrUpstream) {
+		t.Fatal(err)
+	}
+	hits := f.jwksHits.Load()
+	if _, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))); !errors.Is(err, ErrUpstream) {
+		t.Fatal(err)
+	}
+	if got := f.jwksHits.Load(); got != hits {
+		t.Fatalf("jwks hits = %d, want %d", got, hits)
 	}
 }
