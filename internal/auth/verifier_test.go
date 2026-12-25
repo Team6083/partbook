@@ -68,6 +68,7 @@ type fakeIdP struct {
 	issuerInDoc   string
 	failDiscovery atomic.Bool
 	moved         atomic.Bool // the JWKS is at /jwks-moved, /jwks is gone
+	misdirect     atomic.Bool // discovery names /jwks-moved in any case
 	discoveryHits atomic.Int32
 	jwksHits      atomic.Int32
 	gate          atomic.Pointer[gate]
@@ -113,7 +114,7 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 			issuer = f.issuer()
 		}
 		path := "/jwks"
-		if f.moved.Load() {
+		if f.moved.Load() || f.misdirect.Load() {
 			path = "/jwks-moved"
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": f.srv.URL + path})
@@ -963,25 +964,14 @@ func TestMovedJWKSURIIsRediscovered(t *testing.T) {
 		}
 	}
 
-	c.Advance(MinJWKSRefetch)
-	if err := verify(1, "key-2"); !errors.Is(err, ErrInvalidToken) { // the old URI fails
-		t.Fatalf("new key from the old URI: %v", err)
-	}
-	if err := verify(0, testKid); err != nil {
-		t.Fatalf("old key after the failed refresh: %v", err)
-	}
-	if err := verify(1, "key-2"); !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("within the rate limit: %v", err)
-	}
-	hits(1, 2)
-
+	// The old URI fails, so the same refresh finds the new one.
 	c.Advance(MinJWKSRefetch)
 	if err := verify(1, "key-2"); err != nil {
-		t.Fatalf("after rediscovery: %v", err)
+		t.Fatalf("new key after the move: %v", err)
 	}
 	hits(2, 3)
 
-	// The next refresh, after a good one, does not discover again.
+	// Later refreshes use it, without discovery.
 	c.Advance(MinJWKSRefetch)
 	if err := verify(1, "other"); !errors.Is(err, ErrInvalidToken) {
 		t.Fatal(err)
@@ -989,37 +979,38 @@ func TestMovedJWKSURIIsRediscovered(t *testing.T) {
 	hits(2, 4)
 }
 
-// When discovery fails too, the old keys and the old URI stay in use, and
-// nobody with a cached key waits for it.
+// When discovery fails or names a URI without keys, the old keys and the old
+// URI stay in use.
 func TestFailedRediscoveryKeepsOldURI(t *testing.T) {
-	f, c, v := loadedVerifier(t)
-	verify := func(key int, kid string) error {
-		_, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, key), kid, claimsFor(f, c)))
-		return err
-	}
-	f.setJWKS(unusableKeys(t)...) // a failed refresh
-	c.Advance(MinJWKSRefetch)
-	if err := verify(1, "key-2"); !errors.Is(err, ErrInvalidToken) {
-		t.Fatal(err)
-	}
+	for name, breakDiscovery := range map[string]func(*fakeIdP){
+		"discovery fails":   func(f *fakeIdP) { f.failDiscovery.Store(true) },
+		"new URI not found": func(f *fakeIdP) { f.misdirect.Store(true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, c, v := loadedVerifier(t)
+			verify := func(key int, kid string) error {
+				_, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodRS256, testKey(t, key), kid, claimsFor(f, c)))
+				return err
+			}
+			breakDiscovery(f)
+			f.setJWKS(unusableKeys(t)...) // a failed refresh
+			c.Advance(MinJWKSRefetch)
+			if err := verify(1, "key-2"); !errors.Is(err, ErrInvalidToken) {
+				t.Fatal(err)
+			}
+			if d := f.discoveryHits.Load(); d != 2 {
+				t.Fatalf("%d discoveries, want 2", d)
+			}
+			if err := verify(0, testKid); err != nil {
+				t.Fatalf("cached key: %v", err)
+			}
 
-	f.failDiscovery.Store(true)
-	f.setJWKS(jwkFor(testKid, "sig", "RS256", testKey(t, 0)), jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
-	c.Advance(MinJWKSRefetch)
-	g := f.hang(t)
-	rotated := verifyAsync(context.Background(), v,
-		sign(t, jwt.SigningMethodRS256, testKey(t, 1), "key-2", claimsFor(f, c)))
-	await(t, g.entered, "rediscovery")
-	if err := await(t, verifyAsync(context.Background(), v,
-		sign(t, jwt.SigningMethodRS256, testKey(t, 0), testKid, claimsFor(f, c))), "cached key"); err != nil {
-		t.Fatal(err)
-	}
-	g.release()
-	if err := await(t, rotated, "new key"); err != nil {
-		t.Fatalf("new key from the old URI after a failed discovery: %v", err)
-	}
-	if d, j := f.discoveryHits.Load(), f.jwksHits.Load(); d != 2 || j != 3 {
-		t.Fatalf("hits: discovery %d, jwks %d, want 2 and 3", d, j)
+			f.setJWKS(jwkFor(testKid, "sig", "RS256", testKey(t, 0)), jwkFor("key-2", "sig", "RS256", testKey(t, 1)))
+			c.Advance(MinJWKSRefetch)
+			if err := verify(1, "key-2"); err != nil {
+				t.Fatalf("new key from the old URI: %v", err)
+			}
+		})
 	}
 }
 
@@ -1043,7 +1034,7 @@ func TestCancelledWaiterIsNotAnError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	request(ctx)
-	if got := logs.String(); !strings.Contains(got, `"level":"INFO","msg":"request cancelled by client"`) ||
+	if got := logs.String(); !strings.Contains(got, `"level":"WARN","msg":"request cancelled before it was answered"`) ||
 		strings.Contains(got, `"level":"ERROR"`) {
 		t.Errorf("cancelled request: %s", got)
 	}

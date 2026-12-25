@@ -240,7 +240,8 @@ func From(err error) *Error {
 // their cause logged with the request id; the client only sees the generic
 // message. A 5xx that only says the client gave up (the request's own context
 // is cancelled and the cause is that cancellation) is not a server error and
-// is logged at INFO. A nil Details is sent as {}.
+// is logged at WARN: during an outage impatient clients may be all that shows.
+// A nil Details is sent as {}.
 func Write(w http.ResponseWriter, r *http.Request, err error) {
 	e := From(err)
 	if e.Status >= 500 {
@@ -252,7 +253,7 @@ func Write(w http.ResponseWriter, r *http.Request, err error) {
 		// has also left, and so does a timeout.
 		level, msg := slog.LevelError, "request failed"
 		if errors.Is(r.Context().Err(), context.Canceled) && errors.Is(e.Cause, context.Canceled) {
-			level, msg = slog.LevelInfo, "request cancelled by client"
+			level, msg = slog.LevelWarn, "request cancelled before it was answered"
 		}
 		slog.Default().Log(r.Context(), level, msg, attrs...)
 	}

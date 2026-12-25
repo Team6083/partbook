@@ -14,7 +14,7 @@ import (
 	"github.com/team6083/partbook/internal/apierr"
 )
 
-// Only a failure that is the client's own cancellation is logged below WARN.
+// Only a failure that is the client's own cancellation is logged below ERROR.
 func TestWriteCancelledRequest(t *testing.T) {
 	var logs bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -32,8 +32,8 @@ func TestWriteCancelledRequest(t *testing.T) {
 		err   error
 		level string
 	}{
-		{"database call of a cancelled request", cancelled, query, "INFO"},
-		{"upstream wait of a cancelled request", cancelled, apierr.UpstreamUnavailable(query), "INFO"},
+		{"database call of a cancelled request", cancelled, query, "WARN"},
+		{"upstream wait of a cancelled request", cancelled, apierr.UpstreamUnavailable(query), "WARN"},
 		{"other failure of a cancelled request", cancelled, io.ErrUnexpectedEOF, "ERROR"},
 		{"upstream failure of a cancelled request", cancelled, apierr.UpstreamUnavailable(errors.New("502")), "ERROR"},
 		{"cancellation inside a live request", context.Background(), query, "ERROR"},

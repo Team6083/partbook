@@ -332,8 +332,8 @@ Deliberate behaviours that may surprise you:
   verification, so partbook starts even when the IdP is down. While the IdP is
   unreachable, authenticated requests answer 503 `upstream_unavailable`
   (never 401). Unknown key ids trigger a JWKS refetch at most once a minute.
-  Once keys are cached, failed refreshes keep the old keys, and the next
-  refresh runs discovery again in case `jwks_uri` changed. A JWKS with no
+  Once keys are cached, failed refreshes keep the old keys, and
+  run discovery again in case `jwks_uri` changed. A JWKS with no
   usable signing key is logged as an error and, while nothing is cached, also
   answers 503.
 - **405 for wrong methods.** A known path with an unsupported method answers 405
