@@ -113,6 +113,15 @@ func TestWorkflowStructure(t *testing.T) {
 	if _, ok := preview.On["pull_request"]; !ok || len(preview.On) != 1 {
 		t.Errorf("preview.yml runs on %v", preview.On)
 	}
+	// edited: the base branch of a pull request can change.
+	on, _ := preview.On["pull_request"].(map[string]any)
+	if types, _ := on["types"].([]any); !slices.Contains(types, any("edited")) {
+		t.Errorf("preview.yml: types %v", types)
+	}
+	// The script test sets HEAD_SHA itself, so look at where it comes from.
+	if !strings.Contains(raw, "HEAD_SHA: ${{ github.event.pull_request.head.sha }}") {
+		t.Error("preview.yml does not pass the head commit to the comment")
+	}
 	if apply.Jobs["apply"].Environment != "partbook-apply" || apply.Jobs["apply"].If != "github.ref == 'refs/heads/main'" {
 		t.Errorf("apply job: %+v", apply.Jobs["apply"])
 	}
@@ -385,6 +394,26 @@ git push --quiet origin main
 	}
 }
 
+// "git fetch origin main" takes a tag named main before the branch, and leaves
+// origin/main behind.
+func TestApplyScriptWithATagNamedMain(t *testing.T) {
+	r := newApplyRepo(t)
+	r.git(r.author, "push", "--quiet", "origin", "refs/heads/main:refs/tags/main")
+	const file = "companies/corner-shop.yaml"
+	put(t, r.author, file, read(t, filepath.Join(r.author, file))+"description: newest\n")
+	r.git(r.author, "commit", "--quiet", "-am", "newest")
+	r.git(r.author, "push", "--quiet", "origin", "refs/heads/main")
+
+	res, _ := r.run("")
+	expect(t, res, exitOK)
+	if head, main := r.git(r.job, "rev-parse", "HEAD"), r.git(r.author, "rev-parse", "refs/heads/main"); head != main {
+		t.Errorf("job at %s, main is %s", head, main)
+	}
+	if got := r.company("Corner Shop"); got != "newest" {
+		t.Errorf("description %q", got)
+	}
+}
+
 func TestApplyScriptFailuresAndMaxRemovals(t *testing.T) {
 	r := newApplyRepo(t)
 	res, _ := r.run("")
@@ -467,6 +496,8 @@ func TestCommentScript(t *testing.T) {
 	const (
 		nasty  = "## partbook preview\n\n`a` \"b\" 'c' $(touch injected) ${HOME} `touch injected` %s \\n\n@"
 		marker = "<!-- partbook-preview -->\n"
+		head   = "0123456789abcdef0123456789abcdef01234567"
+		commit = "Preview of merging commit " + head + ".\n\n"
 		bot    = "github-actions[bot]"
 		list   = "GET repos/o/r/issues/7/comments"
 		post   = "POST repos/o/r/issues/7/comments"
@@ -501,14 +532,14 @@ func TestCommentScript(t *testing.T) {
 			}
 			put(t, temp, "preview.md", nasty)
 			summary := filepath.Join(temp, "summary")
-			env := []string{"PATH=" + stub + ":" + os.Getenv("PATH"), "STUB=" + stub, "RUNNER_TEMP=" + temp,
+			env := []string{"PATH=" + stub + ":" + os.Getenv("PATH"), "STUB=" + stub, "RUNNER_TEMP=" + temp, "HEAD_SHA=" + head,
 				"GITHUB_STEP_SUMMARY=" + summary, "GITHUB_REPOSITORY=o/r", "PR_NUMBER=7", "GH_TOKEN=gh-token"}
 			expect(t, execute(t, temp, env, argv...), 0)
 			if got, want := read(t, filepath.Join(stub, "calls")), list+"\n"+tt.want+"\n"; got != want {
 				t.Errorf("calls %q, want %q", got, want)
 			}
 			for _, file := range []string{filepath.Join(stub, "body"), summary} {
-				if got := read(t, file); got != marker+nasty {
+				if got := read(t, file); got != marker+commit+nasty {
 					t.Errorf("%s: %q", file, got)
 				}
 			}
@@ -521,7 +552,7 @@ func TestCommentScript(t *testing.T) {
 				t.Fatal(err)
 			}
 			expect(t, execute(t, temp, env, argv...), 0)
-			if got := read(t, filepath.Join(stub, "body")); !strings.HasPrefix(got, marker) || !strings.Contains(got, "The preview failed") {
+			if got := read(t, filepath.Join(stub, "body")); !strings.HasPrefix(got, marker+commit) || !strings.Contains(got, "The preview failed") {
 				t.Errorf("body %q", got)
 			}
 		})

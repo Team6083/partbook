@@ -98,6 +98,12 @@ func Load(dir string) (*Repo, error) {
 	for _, f := range folders {
 		r.walk(dir, f)
 	}
+	for _, e := range entries {
+		// A folder such as "Parts" is reported already.
+		if !slices.ContainsFunc(folders, func(f string) bool { return strings.EqualFold(e.Name(), f) }) {
+			r.stray(dir, e.Name())
+		}
+	}
 	return r, nil
 }
 
@@ -203,6 +209,43 @@ func (r *Repo) walk(dir, folder string) {
 				return nil
 			}
 			r.add(folder, rel, data)
+		}
+		return nil
+	})
+}
+
+// stray reports the YAML files of top, an entry of dir beside the four folders:
+// a record in "part/" would otherwise be lost without a word. Files and folders
+// whose names start with a dot, such as .github, are left alone.
+func (r *Repo) stray(dir, top string) {
+	// WalkDir does not follow symlinks, so none is looked into.
+	_ = filepath.WalkDir(filepath.Join(dir, top), func(name string, d fs.DirEntry, err error) error {
+		rel, relErr := filepath.Rel(dir, name)
+		if relErr != nil {
+			rel = name
+		}
+		rel = filepath.ToSlash(rel)
+		if err != nil {
+			var pe *fs.PathError
+			if errors.As(err, &pe) {
+				err = pe.Err
+			}
+			r.drop(rel, "cannot be read: "+err.Error())
+			return nil
+		}
+		hidden := strings.HasPrefix(d.Name(), ".")
+		if d.IsDir() {
+			if hidden {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if hidden {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if (ext == ".yaml" || ext == ".yml") && rel != MarkerFile {
+			r.drop(rel, "YAML files belong in "+strings.Join(folders, "/, ")+"/")
 		}
 		return nil
 	})
