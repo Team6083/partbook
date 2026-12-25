@@ -28,17 +28,19 @@ type ParameterInput struct {
 // trackingMode take the defaults of policy.go; the
 // status of a new part is always active.
 type PartCreate struct {
-	Name           string           `json:"name"`
-	Description    string           `json:"description"`
-	CategoryID     string           `json:"categoryId"`
-	Unit           *string          `json:"unit"`
-	TrackingMode   *string          `json:"trackingMode"`
-	IsTemplate     *bool            `json:"isTemplate"`
-	VariantOfID    *string          `json:"variantOfId"`
-	IsVirtual      *bool            `json:"isVirtual"`
-	IsPurchaseable *bool            `json:"isPurchaseable"`
-	IsAssembly     *bool            `json:"isAssembly"`
-	Parameters     []ParameterInput `json:"parameters"`
+	Name         string  `json:"name"`
+	Description  string  `json:"description"`
+	CategoryID   string  `json:"categoryId"`
+	Unit         *string `json:"unit"`
+	TrackingMode *string `json:"trackingMode"`
+	IsTemplate   *bool   `json:"isTemplate"`
+	VariantOfID  *string `json:"variantOfId"`
+	// VariantParameters are parameter template ids, for a template part only.
+	VariantParameters []string         `json:"variantParameters"`
+	IsVirtual         *bool            `json:"isVirtual"`
+	IsPurchaseable    *bool            `json:"isPurchaseable"`
+	IsAssembly        *bool            `json:"isAssembly"`
+	Parameters        []ParameterInput `json:"parameters"`
 }
 
 // PartPatch is the input of Update (PATCH /parts/{id}): every field except
@@ -46,17 +48,19 @@ type PartCreate struct {
 // rejected by the strict decoder). Only fields that are present change;
 // null clears description, unit and variantOfId and is a 400 for the rest.
 type PartPatch struct {
-	Version        *int                      `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
-	Name           optional.Optional[string] `json:"name"`
-	Description    optional.Optional[string] `json:"description"`
-	CategoryID     optional.Optional[string] `json:"categoryId"`
-	Unit           optional.Optional[string] `json:"unit"`
-	TrackingMode   optional.Optional[string] `json:"trackingMode"`
-	IsTemplate     optional.Optional[bool]   `json:"isTemplate"`
-	VariantOfID    optional.Optional[string] `json:"variantOfId"`
-	IsVirtual      optional.Optional[bool]   `json:"isVirtual"`
-	IsPurchaseable optional.Optional[bool]   `json:"isPurchaseable"`
-	IsAssembly     optional.Optional[bool]   `json:"isAssembly"`
+	Version      *int                      `json:"version"` // ignored by the single-object endpoints (If-Match carries the version); import update items read it
+	Name         optional.Optional[string] `json:"name"`
+	Description  optional.Optional[string] `json:"description"`
+	CategoryID   optional.Optional[string] `json:"categoryId"`
+	Unit         optional.Optional[string] `json:"unit"`
+	TrackingMode optional.Optional[string] `json:"trackingMode"`
+	IsTemplate   optional.Optional[bool]   `json:"isTemplate"`
+	VariantOfID  optional.Optional[string] `json:"variantOfId"`
+	// VariantParameters replaces the whole list.
+	VariantParameters optional.Optional[[]string] `json:"variantParameters"`
+	IsVirtual         optional.Optional[bool]     `json:"isVirtual"`
+	IsPurchaseable    optional.Optional[bool]     `json:"isPurchaseable"`
+	IsAssembly        optional.Optional[bool]     `json:"isAssembly"`
 }
 
 // ParameterPut is the input of SetParameter (PUT /parts/{id}/parameters/{templateId}).
@@ -182,9 +186,19 @@ func BuildPart(in PartCreate) (*Part, []ParameterSpec, error) {
 		}
 		return *v
 	}
+	isTemplate := flag(in.IsTemplate, DefaultIsTemplate)
+	listed := parseList(&f, in.VariantParameters)
+	if len(listed) > 0 && !isTemplate {
+		f.Add("variantParameters", domain.FieldInvalid, msgNotTemplate)
+	}
+	for _, sp := range specs {
+		if isTemplate && slices.Contains(listed, sp.TemplateID) {
+			f.Add(fmt.Sprintf("parameters[%d].templateId", sp.Index), domain.FieldInvalid, msgListedValue)
+		}
+	}
 	p := &Part{
 		Name: in.Name, Description: in.Description, CategoryID: cat, Unit: unit, TrackingMode: tracking,
-		IsTemplate: flag(in.IsTemplate, DefaultIsTemplate), VariantOfID: variantOf,
+		IsTemplate: isTemplate, VariantOfID: variantOf, VariantParameters: listed,
 		IsVirtual: flag(in.IsVirtual, DefaultIsVirtual), IsPurchaseable: flag(in.IsPurchaseable, DefaultIsPurchaseable),
 		IsAssembly: flag(in.IsAssembly, DefaultIsAssembly), Status: StatusActive, Parameters: []Parameter{},
 	}
@@ -227,7 +241,8 @@ func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) 
 		*p = *built
 		p.Parameters = []Parameter{}
 		var rf domain.FieldErrors
-		if _, ok, err := loadRef[*catalog.Category](ctx, s, categoryKind, p.CategoryID); err != nil {
+		category, ok, err := loadRef[*catalog.Category](ctx, s, categoryKind, p.CategoryID)
+		if err != nil {
 			return err
 		} else if !ok {
 			rf.Add("categoryId", domain.FieldNotFound, "no such category")
@@ -260,6 +275,21 @@ func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) 
 		if err := CheckVariant(p, tmpl); err != nil {
 			return err
 		}
+		if tmpl != nil {
+			for _, sp := range specs {
+				if !slices.Contains(tmpl.VariantParameters, sp.TemplateID) {
+					rf.Add(fmt.Sprintf("parameters[%d].templateId", sp.Index), domain.FieldInvalid, msgNotListed)
+				}
+			}
+			if err := rf.Err(); err != nil {
+				return err
+			}
+		}
+		if len(p.VariantParameters) > 0 {
+			if err := s.checkListed(ctx, category, p.VariantParameters); err != nil {
+				return err
+			}
+		}
 		for i, sp := range specs {
 			if err := p.SetValue(sp, templates[i].Spec()); err != nil {
 				return err
@@ -281,6 +311,7 @@ func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) 
 type patchInput struct {
 	category, variantOf *bson.ObjectID
 	unit                *string
+	variantParameters   []bson.ObjectID
 }
 
 func validatePatch(in PartPatch) (patchInput, error) {
@@ -315,6 +346,10 @@ func validatePatch(in PartPatch) (patchInput, error) {
 	notNull("isVirtual", in.IsVirtual.Set, in.IsVirtual.Null)
 	notNull("isPurchaseable", in.IsPurchaseable.Set, in.IsPurchaseable.Null)
 	notNull("isAssembly", in.IsAssembly.Set, in.IsAssembly.Null)
+	notNull("variantParameters", in.VariantParameters.Set, in.VariantParameters.Null)
+	if in.VariantParameters.HasValue() {
+		pi.variantParameters = parseList(&f, in.VariantParameters.Value)
+	}
 	if in.VariantOfID.HasValue() {
 		if id, ok := parseObjectID(&f, "variantOfId", in.VariantOfID.Value, "part"); ok {
 			pi.variantOf = &id
@@ -382,6 +417,9 @@ func (s *Service) applyPatch(ctx context.Context, p *Part, in PartPatch, pi patc
 	if in.VariantOfID.Set {
 		p.VariantOfID = pi.variantOf // nil when null
 	}
+	if in.VariantParameters.HasValue() {
+		p.VariantParameters = pi.variantParameters
+	}
 	if in.IsVirtual.HasValue() {
 		p.IsVirtual = in.IsVirtual.Value
 	}
@@ -395,6 +433,7 @@ func (s *Service) applyPatch(ctx context.Context, p *Part, in PartPatch, pi patc
 	catChanged := p.CategoryID != old.CategoryID
 	variantChanged := !sameID(p.VariantOfID, old.VariantOfID)
 	templateChanged := p.IsTemplate != old.IsTemplate
+	listChanged := !slices.Equal(p.VariantParameters, old.VariantParameters)
 
 	if p.VariantOfID != nil && *p.VariantOfID == p.ID {
 		return apierr.InvalidVariant("a part cannot be a variant of itself")
@@ -447,6 +486,21 @@ func (s *Service) applyPatch(ctx context.Context, p *Part, in PartPatch, pi patc
 			}
 			return ErrTemplateHasVariants("set isTemplate to false")
 		}
+	}
+	if variantChanged && tmpl != nil {
+		for _, q := range p.Parameters {
+			if !slices.Contains(tmpl.VariantParameters, q.TemplateID) {
+				f.Add("variantOfId", domain.FieldInvalid,
+					"the part has a value for parameter template "+q.TemplateID.Hex()+
+						", which the template part does not list in variantParameters; clear the value first")
+			}
+		}
+		if err := f.Err(); err != nil {
+			return err
+		}
+	}
+	if err := s.checkListPatch(ctx, p, &old, listChanged, catChanged || templateChanged); err != nil {
+		return err
 	}
 	if !sameStr(p.Unit, old.Unit) {
 		return s.checkPackUnits(ctx, p.ID, p.Unit)
@@ -515,7 +569,11 @@ func (s *Service) SetParameter(ctx context.Context, actor store.Actor, id, templ
 			if err != nil {
 				return nil, err
 			}
-			p.setParameter(Parameter{TemplateID: tid, Value: *in.Value, Unit: unit})
+			v := Parameter{TemplateID: tid, Value: *in.Value, Unit: unit}
+			if err := s.checkOwnValue(ctx, p, v); err != nil {
+				return nil, err
+			}
+			p.setParameter(v)
 			return nil, nil
 		})
 	if err != nil {

@@ -65,14 +65,46 @@ delete an **inactive** part, manufacturer part or supplier part.
 - The `gtin` (product barcode) of a supplier part is a string of 8, 12, 13 or
   14 digits with a correct check digit and not all zeros, such as
   `"012345678905"`, never a number. It is optional and stored as given.
-- References (`parent`, `category`, `variantOf`, `template`, `company`,
-  `manufacturerPart`) are keys of records in the same state, never ids. You
+- References (`parent`, `category`, `variantOf`, `variantParameters`,
+  `template`, `company`, `manufacturerPart`) are keys of records in the same state, never ids. You
   cannot refer to an object that the source does not own.
 - A record may have `"adopt": {"id": "...", "version": 3}` to
   [take over an existing object](#taking-over-existing-data).
 - `path` says where the record is maintained. Manufacturer and supplier parts
   take the path of their part. If the source has a URL, the file opens at
   `url + "/" + path` (percent-encode each segment of the path).
+
+### Template parts and variants
+
+A template part (`isTemplate`) lists in `variantParameters` the keys of the
+parameter templates that its variants fill in. Each must be effective for its
+category, and the template part has no value of its own for it. A variant
+(`variantOf`) has `parameters` only for the listed ones; every other value
+comes from the template part.
+
+```json
+{"key": "r-0402", "path": "parts/r-0402.yaml", "name": "Resistor 0402", "category": "resistors",
+ "isTemplate": true, "variantParameters": ["resistance"],
+ "parameters": [{"template": "package", "value": "0402"}]}
+```
+
+Every preview and apply checks all records of the state, so files written for a
+version without `variantParameters`, where a variant has values that its
+template part does not list, are refused until they are fixed: add the
+parameter to the template part's `variantParameters`, or remove the variant's
+value. If the template part has its own value for the parameter, move that
+value to every variant that took it from there.
+
+The data partbook manages is checked against the source too, and the apply is
+refused with `blocked_by_dependency` when it would remove an entry that a
+variant outside the state (partbook's, or one the source removed) has a value
+for, or remove a binding that a template part outside the state lists. Inactive
+parts count, so a variant and the entry it needs (or a template part and the
+binding it needs) cannot go in one apply. First apply the variant without the
+value (the template part without the entry), then remove the record and the
+rest.
+
+Leave the field out when it is empty: servers without it reject it.
 
 ### Keys
 

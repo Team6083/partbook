@@ -117,7 +117,7 @@ func fill(s *server) data {
 	s.call("PUT", "/categories/"+d.root+"/parameters", obj{"parameters": []obj{
 		{"templateId": pack, "required": false}, {"templateId": rohs, "required": true}}}, 1)
 	s.call("PUT", "/categories/"+d.resistors+"/parameters", obj{"parameters": []obj{
-		{"templateId": ohm, "required": true}, {"templateId": pack, "required": true}}}, 1)
+		{"templateId": ohm, "required": true}, {"templateId": pack, "required": true}, {"templateId": note, "required": false}}}, 1)
 
 	acme := s.create("/companies", obj{"name": "Acme", "isManufacturer": true, "aliases": []string{"ACME Corp", "艾克米"},
 		"website": "https://acme.example.com", "description": "no", "defaultCurrency": "TWD"})
@@ -125,7 +125,7 @@ func fill(s *server) data {
 	d.shop = s.create("/companies", obj{"name": "商店", "isSupplier": true})
 
 	d.template = s.create("/parts", obj{"name": "Resistor", "categoryId": d.resistors, "isTemplate": true,
-		"parameters": []obj{{"templateId": pack, "value": "0402"}}})
+		"variantParameters": []string{ohm, note, rohs}, "parameters": []obj{{"templateId": pack, "value": "0402"}}})
 	variant := s.create("/parts", obj{"name": "Widget", "categoryId": d.resistors, "variantOfId": d.template, "unit": "m",
 		"description": "0805", "trackingMode": "packaged", "isPurchaseable": false, "isAssembly": true, "isVirtual": true,
 		"parameters": []obj{{"templateId": ohm, "value": "1 1/4", "unit": "kohm"}, {"templateId": note, "value": "1e3"},

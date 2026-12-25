@@ -1,6 +1,7 @@
 package parts
 
 import (
+	"slices"
 	"sort"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -22,6 +23,9 @@ type Env struct {
 	// TemplateParts maps the id of a template part to its own parameters;
 	// variants inherit from it (one level).
 	TemplateParts map[bson.ObjectID][]Parameter
+	// VariantParameters maps the id of a template part to the templates its
+	// variants fill in.
+	VariantParameters map[bson.ObjectID][]bson.ObjectID
 }
 
 // Effective computes the effective and the missing parameters of p.
@@ -32,17 +36,25 @@ type Env struct {
 // effective templates in catalog order, then for all other templates with a
 // value (values outside the category's set are allowed and stay after a
 // category change; they are never required) ordered by templateId.
-// Missing lists the required category templates without an effective value,
-// in catalog order. It is empty for a template part, which may leave required
-// values to its variants; a variant that neither sets nor inherits one lists
-// it. Missing values never block writes (see policy.go).
+// Missing lists, in catalog order, the required category templates without an
+// effective value. A template part does not count those it lists in
+// variantParameters. A variant also lists every template of that list it has
+// no own value for, required or not (those outside the category last).
+// Missing values never block writes (see policy.go).
+//
+// A variant's own value that its template part does not list is still shown,
+// with source "own": only data from before the list existed has such values,
+// and readers must not see it change. New writes cannot create them.
 func Effective(p *Part, env *Env) (eff []EffectiveParameter, missing []MissingParameter) {
 	own := make(map[bson.ObjectID]Parameter, len(p.Parameters))
 	for _, q := range p.Parameters {
 		own[q.TemplateID] = q
 	}
 	inherited := map[bson.ObjectID]Parameter{}
+	// The templates whose values the variant, not its template part, fills in.
+	var toFill []bson.ObjectID
 	if p.VariantOfID != nil {
+		toFill = env.VariantParameters[*p.VariantOfID]
 		for _, q := range env.TemplateParts[*p.VariantOfID] {
 			inherited[q.TemplateID] = q
 		}
@@ -63,10 +75,13 @@ func Effective(p *Part, env *Env) (eff []EffectiveParameter, missing []MissingPa
 	for _, ct := range env.Category[p.CategoryID] {
 		inCategory[ct.ID] = true
 		q, src, ok := lookup(ct.ID)
+		_, isOwn := own[ct.ID]
+		switch {
+		case !isOwn && slices.Contains(toFill, ct.ID),
+			!ok && ct.Required && (!p.IsTemplate || !slices.Contains(p.VariantParameters, ct.ID)):
+			missing = append(missing, MissingParameter{TemplateID: ct.ID.Hex()})
+		}
 		if !ok {
-			if ct.Required && !p.IsTemplate {
-				missing = append(missing, MissingParameter{TemplateID: ct.ID.Hex()})
-			}
 			continue
 		}
 		eff = append(eff, EffectiveParameter{TemplateID: ct.ID.Hex(), Value: q.Value, Unit: q.Unit, Source: src, Required: ct.Required})
@@ -86,6 +101,11 @@ func Effective(p *Part, env *Env) (eff []EffectiveParameter, missing []MissingPa
 	for _, id := range rest {
 		q, src, _ := lookup(id)
 		eff = append(eff, EffectiveParameter{TemplateID: id.Hex(), Value: q.Value, Unit: q.Unit, Source: src})
+	}
+	for _, id := range toFill {
+		if _, isOwn := own[id]; !isOwn && !inCategory[id] {
+			missing = append(missing, MissingParameter{TemplateID: id.Hex()})
+		}
 	}
 	return eff, missing
 }

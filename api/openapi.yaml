@@ -240,7 +240,7 @@ paths:
       operationId: updateCategory
       summary: Update a category
       description: |
-        Maintainer only. `If-Match` must carry the current ETag (else 412 `version_conflict`, `details.version` = current; 428 `if_match_required` when absent). Only fields present change; `parentId: null` moves the category to the root and `description: null` clears it. Moving under itself or a descendant gives 409 `invalid_parent`. Moving rewrites `ancestorIds` of the whole subtree in the same transaction; only the moved category gets a new version and an audit event. A patch that changes nothing writes nothing and returns the current object.
+        Maintainer only. `If-Match` must carry the current ETag (else 412 `version_conflict`, `details.version` = current; 428 `if_match_required` when absent). Only fields present change; `parentId: null` moves the category to the root and `description: null` clears it. Moving under itself or a descendant gives 409 `invalid_parent`. A move after which a template part in the subtree would list a `variantParameters` entry that is no longer effective for its category is 409 `blocked_by_dependency` (blockers: the template parts). Moving rewrites `ancestorIds` of the whole subtree in the same transaction; only the moved category gets a new version and an audit event. A patch that changes nothing writes nothing and returns the current object.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -302,7 +302,7 @@ paths:
       operationId: setCategoryParameters
       summary: Replace the own bindings of a category
       description: |
-        Maintainer only. Replaces this category's own bindings with `parameters` (an empty list removes them). Templates must exist and be listed once (400 field errors on `parameters[i].templateId`). `If-Match` carries the category's ETag (as for PATCH); the category's version is bumped, the response carries the new `ETag`, and one audit event (objectType category, action update) records the changes of `parameters`. Replacing with identical bindings changes nothing. Responds with the effective parameters, like GET.
+        Maintainer only. Replaces this category's own bindings with `parameters` (an empty list removes them). Templates must exist and be listed once (400 field errors on `parameters[i].templateId`). `If-Match` carries the category's ETag (as for PATCH); the category's version is bumped, the response carries the new `ETag`, and one audit event (objectType category, action update) records the changes of `parameters`. Replacing with identical bindings changes nothing. Removing a binding that a template part of this category or a subcategory lists in `variantParameters`, unless another level still binds the template, is 409 `blocked_by_dependency` (blockers: the template parts). Responds with the effective parameters, like GET.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -501,7 +501,7 @@ paths:
       operationId: createPart
       summary: Create a part
       description: |
-        Maintainer only. `name` is 1 to 200 characters without leading or trailing whitespace; `categoryId` is required and must exist (400 field error). `unit` is null or a unit of the unit table (400 `unknown_unit`); the canonical symbol is stored. Absent `trackingMode` is `quantity`, absent `isPurchaseable` is true, other absent flags are false; the status is `active`. `parameters` may carry own values: each template must exist (400 field error on `parameters[i].templateId`), be listed once, and the value is checked like PUT (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); templates outside the category's effective set are allowed. A `variantOfId` must name an existing part (else 400 field error) that is a template part of the same category; a template part cannot be a variant (409 `invalid_variant`). Missing required parameters do not block the write. The response is the part with its computed parameters.
+        Maintainer only. `name` is 1 to 200 characters without leading or trailing whitespace; `categoryId` is required and must exist (400 field error). `unit` is null or a unit of the unit table (400 `unknown_unit`); the canonical symbol is stored. Absent `trackingMode` is `quantity`, absent `isPurchaseable` is true, other absent flags are false; the status is `active`. `parameters` may carry own values: each template must exist (400 field error on `parameters[i].templateId`), be listed once, and the value is checked like PUT (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); templates outside the category's effective set are allowed. A `variantOfId` must name an existing part (else 400 field error) that is a template part of the same category; a template part cannot be a variant (409 `invalid_variant`). `variantParameters` is only for a template part (400 `variantParameters`); each entry is an existing parameter template that is effective for the category, listed once (400 `variantParameters[i]`), and the template part has no own value for it (400 `parameters[i].templateId`). A variant has own values only for the `variantParameters` of its template part (400 `parameters[i].templateId`). Missing required parameters do not block the write. The response is the part with its computed parameters.
       requestBody:
         required: true
         content:
@@ -537,7 +537,7 @@ paths:
       operationId: updatePart
       summary: Update a part
       description: |
-        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `description: null`, `unit: null` and `variantOfId: null` clear them, null is 400 for the other fields. `status` and `parameters` cannot be sent (400): the status changes only through deactivate/activate and parameters through the parameter endpoints. Rules: a variant keeps its template part's category, a part cannot be both a template and a variant, a template part that still has variants cannot set `isTemplate` to false or change category (all 409 `invalid_variant`). Changing `unit` so that the `packUnit` of an existing supplier part becomes incompatible (including setting it to null) is 409 `blocked_by_dependency` (blockers: the supplier parts). A patch that changes nothing writes nothing and returns the current part.
+        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `description: null`, `unit: null` and `variantOfId: null` clear them, null is 400 for the other fields. `status` and `parameters` cannot be sent (400): the status changes only through deactivate/activate and parameters through the parameter endpoints. Rules: a variant keeps its template part's category, a part cannot be both a template and a variant, a template part that still has variants cannot set `isTemplate` to false or change category (all 409 `invalid_variant`). Changing `unit` so that the `packUnit` of an existing supplier part becomes incompatible (including setting it to null) is 409 `blocked_by_dependency` (blockers: the supplier parts). `variantParameters` follows the rules of creation: 400 when the part ends up with a list without being a template part (so `isTemplate: false` must empty the list, in the same PATCH or before), when an entry is not effective for the category (checked again when the category changes), or when the part still has a value for a newly listed parameter (clear it first). Making a part a variant, or moving it to another template part, while it has values the template part does not list is 400 `variantOfId`. Removing an entry while a variant of any status has a value for it is 409 `blocked_by_dependency` (blockers: the variants). These rules are checked when the fields they concern change. A patch that changes nothing writes nothing and returns the current part.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -626,7 +626,7 @@ paths:
       operationId: setPartParameter
       summary: Set the part's own value for a parameter template
       description: |
-        Maintainer only. Sets or replaces the part's own value; `If-Match` carries the part's ETag (428 when absent, 412 when stale) and the response carries the part's new `ETag`. The template must exist (400 field error `templateId`) and the value is checked against it: number values follow the number grammar and carry a unit of the template's category when the template has one (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); text is 1 to 200 characters; choice is one of the choices; boolean is `true` or `false`. The canonical unit symbol is stored. Templates outside the category's effective set are allowed. One audit event (objectType part, action update) records the changes of `parameters` (a list sorted by templateId); setting an identical value writes nothing. Responds with the part.
+        Maintainer only. Sets or replaces the part's own value; `If-Match` carries the part's ETag (428 when absent, 412 when stale) and the response carries the part's new `ETag`. The template must exist (400 field error `templateId`) and the value is checked against it: number values follow the number grammar and carry a unit of the template's category when the template has one (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); text is 1 to 200 characters; choice is one of the choices; boolean is `true` or `false`. The canonical unit symbol is stored. Templates outside the category's effective set are allowed, except on a variant: a variant takes values only for the `variantParameters` of its template part, and a template part none for those it lists (both 400 `templateId`). Deleting a value is always allowed. One audit event (objectType part, action update) records the changes of `parameters` (a list sorted by templateId); setting an identical value writes nothing. Responds with the part.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1226,7 +1226,7 @@ paths:
 
         - An item without `id` creates an object with the fields of the matching `POST` (parts, manufacturer parts and supplier parts additionally name their part with `partId` or `partRef`, because their POST has the part in the path). `ref` is a temporary name, unique in the whole batch, that other items of the batch use to refer to it.
         - An item with `id` updates the object, with the fields of the matching `PATCH` (only the fields given change); `version` is required in the item (the batch is the exception to `If-Match`) and `ref` is not allowed. A missing `version` is an item error `if_match_required` (field `version`); a stale one is an item error `version_conflict` with `details.version`, checked first for every update item (before references, parameters and field validation, and also for an item that has unknown fields), so that other errors of the item never hide it. Right after it, an update item whose object is managed by an external source is `managed_externally` with `details.managedBy`, before any error in its values, and is not checked any further (problems found while reading the item, such as an unknown field or a missing `version`, are listed too). A `version` below 1 (`details.fieldCode` `out_of_range`) or not an integer is `invalid_request`. The part of a manufacturer or supplier part cannot change.
-        - Wherever an object is referenced there is a pair `xxxId` (an existing object) and `xxxRef` (an object created in this batch): exactly one of them. The pairs are `parentId`/`parentRef` and `parameters[].templateId`/`templateRef` (categories); `categoryId`/`categoryRef`, `variantOfId`/`variantOfRef` and `parameters[].templateId`/`templateRef` (parts); `partId`/`partRef`, `companyId`/`companyRef` (manufacturer parts); `partId`/`partRef`, `companyId`/`companyRef` and `manufacturerPartId`/`manufacturerPartRef` (supplier parts). A ref that is unknown, names an object of another kind or names an item that has errors is an error of the referencing item. A `variantOfRef` that can never work is `invalid_variant` instead: the part itself, a cycle of refs, a part that is itself a variant (variants have one level) or is not a template, or a referencing part that is a template. When a ref is used twice, the later item gets the error and the first keeps the name.
+        - Wherever an object is referenced there is a pair `xxxId` (an existing object) and `xxxRef` (an object created in this batch): exactly one of them. The pairs are `parentId`/`parentRef` and `parameters[].templateId`/`templateRef` (categories); `categoryId`/`categoryRef`, `variantOfId`/`variantOfRef`, `parameters[].templateId`/`templateRef` and `variantParameters[].templateId`/`templateRef` (parts); `partId`/`partRef`, `companyId`/`companyRef` (manufacturer parts); `partId`/`partRef`, `companyId`/`companyRef` and `manufacturerPartId`/`manufacturerPartRef` (supplier parts). A ref that is unknown, names an object of another kind or names an item that has errors is an error of the referencing item. A `variantOfRef` that can never work is `invalid_variant` instead: the part itself, a cycle of refs, a part that is itself a variant (variants have one level) or is not a template, or a referencing part that is a template. When a ref is used twice, the later item gets the error and the first keeps the name.
         - A category item with `parameters` replaces the category's own bindings as `PUT /categories/{id}/parameters` does (the list is complete; `[]` removes them all); without `parameters` the bindings are untouched. A part create item sets `parameters` as `POST /parts` does; on a part update item `parameters` sets only the templates listed (as `PUT /parts/{id}/parameters/{templateId}` for each) and leaves the others.
 
         **Order.** Items are processed in the fixed order parameterTemplates, categories (sorted so that a `parentRef` target comes first; a cycle is an error on every category of the cycle), companies, template parts (part items that are templates after the import), other parts, manufacturerParts, supplierParts, and within a kind in request order. Every rule of the single-object endpoints applies to each item, and an item sees the writes of the items before it. Items that would conflict with a unique rule (duplicate name or alias, mpn, sku; a company's name and aliases are also checked against the companies created or renamed by earlier items of the batch) are reported as `duplicate` errors and do not stop the other items from being checked; an item that has a duplicate error is reported with that error first, before any field errors of the same item. For a part update item, "is a template" means `isTemplate` is set to true, or is not given and the part already is a template; for a create item, `isTemplate: true`.
@@ -1836,7 +1836,7 @@ components:
       unevaluatedProperties: false
     PartFields:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, name, description, categoryId, unit, trackingMode, isTemplate, variantOfId, isVirtual, isPurchaseable, isAssembly, status, parameters, effectiveParameters, missingParameters]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, name, description, categoryId, unit, trackingMode, isTemplate, variantOfId, variantParameters, isVirtual, isPurchaseable, isAssembly, status, parameters, effectiveParameters, missingParameters]
       properties:
         id: {$ref: "#/components/schemas/Id"}
         version: {type: integer, minimum: 1, readOnly: true}
@@ -1857,6 +1857,10 @@ components:
         variantOfId:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
           description: The template part this part is a variant of.
+        variantParameters:
+          type: array
+          description: Parameter template ids that the variants of this template part fill in, in the order given; a variant has own values for these only. Non-empty only on a template part.
+          items: {$ref: "#/components/schemas/Id"}
         isVirtual: {type: boolean}
         isPurchaseable: {type: boolean}
         isAssembly: {type: boolean}
@@ -1871,7 +1875,7 @@ components:
           items: {$ref: "#/components/schemas/PartEffectiveParameter"}
         missingParameters:
           type: array
-          description: Required category templates without an effective value. Always empty for a template part (`isTemplate` true), which may leave required values to its variants; a variant that neither sets nor inherits one lists it. Missing values never block writes.
+          description: "Required category templates without an effective value, in catalog order. A template part (`isTemplate` true) does not count those in its `variantParameters`. A variant also lists every parameter of its template part's `variantParameters` that it has no own value for, required or not (those outside the category last). Missing values never block writes."
           items: {$ref: "#/components/schemas/MissingParameter"}
     PartListManufacturerPart:
       type: object
@@ -1911,6 +1915,11 @@ components:
         isTemplate: {type: boolean, default: false}
         variantOfId:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        variantParameters:
+          type: [array, "null"]
+          maxItems: 500
+          description: Parameter template ids that the variants of this template part fill in, in the order given; a variant has own values for these only. Non-empty only on a template part. Each entry an effective parameter template of the category, listed once, without a value of this part in `parameters`.
+          items: {$ref: "#/components/schemas/Id"}
         isVirtual: {type: boolean, default: false}
         isPurchaseable: {type: boolean, default: true}
         isAssembly: {type: boolean, default: false}
@@ -1932,6 +1941,11 @@ components:
         isTemplate: {type: boolean}
         variantOfId:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
+        variantParameters:
+          type: array
+          maxItems: 500
+          description: Replaces the whole list; null is 400.
+          items: {$ref: "#/components/schemas/Id"}
         isVirtual: {type: boolean}
         isPurchaseable: {type: boolean}
         isAssembly: {type: boolean}
@@ -2322,6 +2336,13 @@ components:
         templateRef: {$ref: "#/components/schemas/ImportRef"}
         value: {type: string, minLength: 1, maxLength: 200}
         unit: {type: [string, "null"], description: Symbol or alias; required for numbers of a template with a unit, not allowed otherwise.}
+    ImportListedParameter:
+      type: object
+      additionalProperties: false
+      description: One of `templateId` and `templateRef` is required.
+      properties:
+        templateId: {$ref: "#/components/schemas/Id"}
+        templateRef: {$ref: "#/components/schemas/ImportRef"}
     ImportCategoryCreate:
       type: object
       required: [name]
@@ -2429,6 +2450,10 @@ components:
         variantOfId:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         variantOfRef: {$ref: "#/components/schemas/ImportRef"}
+        variantParameters:
+          type: array
+          maxItems: 500
+          items: {$ref: "#/components/schemas/ImportListedParameter"}
         isVirtual: {type: boolean}
         isPurchaseable: {type: boolean}
         isAssembly: {type: boolean}
@@ -2454,6 +2479,11 @@ components:
         variantOfId:
           oneOf: [{$ref: "#/components/schemas/Id"}, {type: "null"}]
         variantOfRef: {$ref: "#/components/schemas/ImportRef"}
+        variantParameters:
+          type: array
+          maxItems: 500
+          description: Replaces the whole list; left out it changes nothing.
+          items: {$ref: "#/components/schemas/ImportListedParameter"}
         isVirtual: {type: boolean}
         isPurchaseable: {type: boolean}
         isAssembly: {type: boolean}
@@ -2751,6 +2781,11 @@ components:
           oneOf: [{$ref: "#/components/schemas/TrackingMode"}, {type: "null"}]
         isTemplate: {type: [boolean, "null"]}
         variantOf: {type: [string, "null"], description: Key of the template part.}
+        variantParameters:
+          type: array
+          maxItems: 500
+          description: Keys of the parameter templates that the variants fill in; only on a template part. A variant has values for these only.
+          items: {type: string}
         isVirtual: {type: [boolean, "null"]}
         isPurchaseable: {type: [boolean, "null"]}
         isAssembly: {type: [boolean, "null"]}

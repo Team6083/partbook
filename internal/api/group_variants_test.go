@@ -55,7 +55,14 @@ func newGroupData(t *testing.T) groupData {
 		e.setUpdatedAt(p, base.Add(time.Duration(second%4)*time.Second))
 		return p
 	}
-	tmpl := func(name, length string) obj { return part(name, length, obj{"isTemplate": true}) }
+	// A template part without a length leaves it to its variants.
+	tmpl := func(name, length string) obj {
+		list := []any{}
+		if length == "" {
+			list = append(list, d.length["id"])
+		}
+		return part(name, length, obj{"isTemplate": true, "variantParameters": list})
+	}
 	variant := func(of obj, name, length string) obj { return part(name, length, obj{"variantOfId": of["id"]}) }
 
 	d.m3 = tmpl("M3 screw", "")
@@ -71,7 +78,7 @@ func newGroupData(t *testing.T) groupData {
 	tmpl("Nut", "")
 	d.rail = tmpl("Rail", "10")
 	variant(d.rail, "Rail A", "")
-	variant(d.rail, "Rail B", "20")
+	e.oldValue(variant(d.rail, "Rail B", ""), d.length, "20", "mm") // overrides: old data
 	part("Spacer", "", obj{})
 	part("Washer", "10", obj{})
 	return d
@@ -340,7 +347,7 @@ func TestGroupVariantsQueryCount(t *testing.T) {
 		t.Errorf("aggregations: %d (%v)", got, before[""])
 	}
 	for i := range 5 {
-		of := e.newPart(fmt.Sprintf("M3 more %d", i), d.cat, obj{"isTemplate": true})
+		of := e.tmplPart(fmt.Sprintf("M3 more %d", i), d.cat, d.length)
 		for j := range 3 {
 			e.newPart(fmt.Sprintf("M3 more %d-%d", i, j), d.cat, obj{"variantOfId": of["id"],
 				"parameters": []obj{{"templateId": d.length["id"], "value": "10", "unit": "mm"}}})

@@ -66,19 +66,22 @@ func validTrackingMode(s string) bool {
 
 // Part is a document of the parts collection.
 type Part struct {
-	store.Meta     `bson:",inline"`
-	Name           string         `bson:"name"`
-	Description    string         `bson:"description"`
-	CategoryID     bson.ObjectID  `bson:"categoryId"`
-	Unit           *string        `bson:"unit"` // canonical symbol; nil counts in pieces
-	TrackingMode   string         `bson:"trackingMode"`
-	IsTemplate     bool           `bson:"isTemplate"`
-	VariantOfID    *bson.ObjectID `bson:"variantOfId"`
-	IsVirtual      bool           `bson:"isVirtual"`
-	IsPurchaseable bool           `bson:"isPurchaseable"`
-	IsAssembly     bool           `bson:"isAssembly"`
-	Status         string         `bson:"status"`
-	Parameters     []Parameter    `bson:"parameters"` // own values only, sorted by templateId
+	store.Meta   `bson:",inline"`
+	Name         string         `bson:"name"`
+	Description  string         `bson:"description"`
+	CategoryID   bson.ObjectID  `bson:"categoryId"`
+	Unit         *string        `bson:"unit"` // canonical symbol; nil counts in pieces
+	TrackingMode string         `bson:"trackingMode"`
+	IsTemplate   bool           `bson:"isTemplate"`
+	VariantOfID  *bson.ObjectID `bson:"variantOfId"`
+	// VariantParameters are the parameter templates the variants of a template
+	// part fill in. Documents written before the field have none.
+	VariantParameters []bson.ObjectID `bson:"variantParameters"`
+	IsVirtual         bool            `bson:"isVirtual"`
+	IsPurchaseable    bool            `bson:"isPurchaseable"`
+	IsAssembly        bool            `bson:"isAssembly"`
+	Status            string          `bson:"status"`
+	Parameters        []Parameter     `bson:"parameters"` // own values only, sorted by templateId
 }
 
 // Parameter is one own parameter value of a part.
@@ -98,18 +101,20 @@ type ParameterView struct {
 // PartView is the stored part as the API shows it (the audit view).
 type PartView struct {
 	store.MetaView
-	Name           string          `json:"name"`
-	Description    string          `json:"description"`
-	CategoryID     string          `json:"categoryId"`
-	Unit           *string         `json:"unit"`
-	TrackingMode   string          `json:"trackingMode"`
-	IsTemplate     bool            `json:"isTemplate"`
-	VariantOfID    *string         `json:"variantOfId"`
-	IsVirtual      bool            `json:"isVirtual"`
-	IsPurchaseable bool            `json:"isPurchaseable"`
-	IsAssembly     bool            `json:"isAssembly"`
-	Status         string          `json:"status"`
-	Parameters     []ParameterView `json:"parameters"`
+	Name         string  `json:"name"`
+	Description  string  `json:"description"`
+	CategoryID   string  `json:"categoryId"`
+	Unit         *string `json:"unit"`
+	TrackingMode string  `json:"trackingMode"`
+	IsTemplate   bool    `json:"isTemplate"`
+	VariantOfID  *string `json:"variantOfId"`
+	// VariantParameters is never null.
+	VariantParameters []string        `json:"variantParameters"`
+	IsVirtual         bool            `json:"isVirtual"`
+	IsPurchaseable    bool            `json:"isPurchaseable"`
+	IsAssembly        bool            `json:"isAssembly"`
+	Status            string          `json:"status"`
+	Parameters        []ParameterView `json:"parameters"`
 }
 
 // View returns the stored fields in API form.
@@ -118,7 +123,11 @@ func (p *Part) View() PartView {
 		MetaView: p.Meta.View(), Name: p.Name, Description: p.Description, CategoryID: p.CategoryID.Hex(),
 		Unit: p.Unit, TrackingMode: p.TrackingMode, IsTemplate: p.IsTemplate,
 		IsVirtual: p.IsVirtual, IsPurchaseable: p.IsPurchaseable, IsAssembly: p.IsAssembly, Status: p.Status,
-		Parameters: make([]ParameterView, len(p.Parameters)),
+		Parameters:        make([]ParameterView, len(p.Parameters)),
+		VariantParameters: make([]string, len(p.VariantParameters)),
+	}
+	for i, id := range p.VariantParameters {
+		v.VariantParameters[i] = id.Hex()
 	}
 	if p.VariantOfID != nil {
 		s := p.VariantOfID.Hex()

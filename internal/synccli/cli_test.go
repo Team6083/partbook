@@ -54,7 +54,7 @@ func TestConfigurationProblemsAreReportedTogether(t *testing.T) {
 		})
 	}
 	// check needs no configuration.
-	expect(t, run(nil, "check", "--dir", dir), exitOK, "ok: 9 records")
+	expect(t, run(nil, "check", "--dir", dir), exitOK, "ok: 11 records")
 }
 
 func TestPreviewAndApply(t *testing.T) {
@@ -66,8 +66,8 @@ func TestPreviewAndApply(t *testing.T) {
 		t.Fatalf("version: %+v", r)
 	}
 	r := run(env, "preview", "--dir", dir, "--markdown", report)
-	expect(t, r, exitOK, "create 9,", "removals: 0 (maximum 20)", "[r-10k-0402] (part)")
-	if md := read(t, report); !strings.Contains(md, "create 9,") && !strings.Contains(md, "Create 9,") {
+	expect(t, r, exitOK, "create 11,", "removals: 0 (maximum 20)", "[r-10k-0402] (part)")
+	if md := read(t, report); !strings.Contains(md, "create 11,") && !strings.Contains(md, "Create 11,") {
 		t.Errorf("report:\n%s", md)
 	}
 	s.taken()

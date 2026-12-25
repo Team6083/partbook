@@ -151,7 +151,7 @@ func (s *Service) SetBindings(ctx context.Context, actor store.Actor, id string,
 	}
 	updated, err := store.Update(ctx, s.st, categoryKind, actor, oid, version,
 		func(ctx context.Context, c *Category) (store.Extra, error) {
-			return s.replaceRows(ctx, actor, c.ID, *in.Parameters, wants)
+			return s.replaceRows(ctx, actor, c, *in.Parameters, wants)
 		})
 	if err != nil {
 		return nil, err
@@ -206,8 +206,10 @@ func BindingList(rows []CategoryParameter) []any {
 // the audited field "parameters" (nil when nothing differs). Rows that are
 // unchanged are left alone; changed ones get their version bumped. Every
 // template that gets a new or changed row is locked (store.LockReferenced) so
-// a concurrent delete of the template conflicts with this write.
-func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.ObjectID, input []BindingInput, want []Binding) (store.Extra, error) {
+// a concurrent delete of the template conflicts with this write. A template
+// part that would lose a listed template blocks the change.
+func (s *Service) replaceRows(ctx context.Context, actor store.Actor, c *Category, input []BindingInput, want []Binding) (store.Extra, error) {
+	cat := c.ID
 	// Templates must exist (field errors by input position).
 	ids := make([]bson.ObjectID, len(want))
 	for i, w := range want {
@@ -277,10 +279,11 @@ func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.O
 			}
 		}
 	}
-	var drop []bson.ObjectID
+	var drop, lost []bson.ObjectID
 	for _, r := range existing {
 		if !keep[r.TemplateID] {
 			drop = append(drop, r.ID)
+			lost = append(lost, r.TemplateID)
 		}
 	}
 	if len(drop) > 0 {
@@ -290,6 +293,19 @@ func (s *Service) replaceRows(ctx context.Context, actor store.Actor, cat bson.O
 	}
 	if len(insert) > 0 {
 		if _, err := coll.InsertMany(ctx, insert); err != nil {
+			return nil, err
+		}
+	}
+	if len(lost) > 0 {
+		subtree, err := s.subtree(ctx, cat)
+		if err != nil {
+			return nil, err
+		}
+		chains := map[bson.ObjectID][]bson.ObjectID{cat: chainOf(cat, c.AncestorIDs)}
+		for _, d := range subtree {
+			chains[d.ID] = chainOf(d.ID, d.AncestorIDs)
+		}
+		if err := s.checkListed(ctx, chains, lost); err != nil {
 			return nil, err
 		}
 	}

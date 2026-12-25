@@ -83,7 +83,10 @@ func uniqueIDs(ids []bson.ObjectID) []bson.ObjectID {
 // parameters of their template parts.
 func (s *Service) loadEnv(ctx context.Context, ps []*Part) (*Env, error) {
 	db := s.st.DB
-	env := &Env{Category: map[bson.ObjectID][]CategoryTemplate{}, TemplateParts: map[bson.ObjectID][]Parameter{}}
+	env := &Env{
+		Category:      map[bson.ObjectID][]CategoryTemplate{},
+		TemplateParts: map[bson.ObjectID][]Parameter{}, VariantParameters: map[bson.ObjectID][]bson.ObjectID{},
+	}
 
 	var catIDs, tmplPartIDs []bson.ObjectID
 	for _, p := range ps {
@@ -122,7 +125,7 @@ func (s *Service) loadEnv(ctx context.Context, ps []*Part) (*Env, error) {
 	}
 	if len(tmplPartIDs) > 0 {
 		cur, err := db.Collection(store.Parts).Find(ctx, bson.D{{Key: "_id", Value: idsIn(tmplPartIDs)}},
-			options.Find().SetProjection(bson.D{{Key: "parameters", Value: 1}}))
+			options.Find().SetProjection(bson.D{{Key: "parameters", Value: 1}, {Key: "variantParameters", Value: 1}}))
 		if err != nil {
 			return nil, err
 		}
@@ -132,6 +135,7 @@ func (s *Service) loadEnv(ctx context.Context, ps []*Part) (*Env, error) {
 		}
 		for _, tp := range tps {
 			env.TemplateParts[tp.ID] = tp.Parameters
+			env.VariantParameters[tp.ID] = tp.VariantParameters
 		}
 	}
 

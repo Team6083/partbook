@@ -80,6 +80,9 @@ func (n keyNames) record(doc store.Doc, bindings []catalog.CategoryParameter) an
 			IsVirtual: &d.IsVirtual, IsPurchaseable: &d.IsPurchaseable, IsAssembly: &d.IsAssembly,
 			Parameters: []ParameterValue{},
 		}
+		for _, id := range d.VariantParameters {
+			r.VariantParameters = append(r.VariantParameters, n.name(id))
+		}
 		for _, p := range d.Parameters {
 			r.Parameters = append(r.Parameters, ParameterValue{Template: n.name(p.TemplateID), Value: p.Value, Unit: p.Unit})
 		}

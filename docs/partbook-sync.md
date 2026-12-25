@@ -117,7 +117,8 @@ key: r-10k
 name: 10k resistor 0402
 category: resistors
 # unit: m, trackingMode: quantity, isTemplate: false, variantOf: <part key>,
-# isVirtual: false, isPurchaseable: true, isAssembly: false
+# isVirtual: false, isPurchaseable: true, isAssembly: false,
+# variantParameters: [<template key>, ...] (template parts only)
 parameters:
   - template: resistance
     value: 10
@@ -134,6 +135,38 @@ supplierParts:
     gtin: "012345678905"
     packQuantity: 100
 ```
+
+A template part lists in `variantParameters` the parameter templates that its
+variants fill in; a variant has values for those only (see
+[external sources](external-sources.md#template-parts-and-variants)):
+
+```yaml
+key: r-0603
+name: Resistor 0603
+category: resistors
+isTemplate: true
+variantParameters:
+  - resistance
+parameters:
+  - template: package
+    value: "0603"
+```
+
+```yaml
+key: r-0603-1k
+name: 1k resistor 0603
+category: resistors
+variantOf: r-0603
+parameters:
+  - template: resistance
+    value: 1
+    unit: kohm
+```
+
+`check` also reports variants of older files with values that the template part
+does not list, and says how to fix them. It needs a server that knows the
+field when any list is not empty; update the server first. Update
+`partbook-sync` too before you export: older versions leave the field out.
 
 `gtin` is the product barcode of a supplier part (UPC-A, EAN-8, EAN-13 or
 GTIN-14; expand a UPC-E to UPC-A first): 8, 12, 13 or 14 digits with a correct

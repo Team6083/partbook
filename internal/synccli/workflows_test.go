@@ -168,7 +168,7 @@ func TestWorkflowStructure(t *testing.T) {
 		}
 	}
 
-	expect(t, run(nil, "check", "--dir", templateDir), exitOK, "ok: 9 records")
+	expect(t, run(nil, "check", "--dir", templateDir), exitOK, "ok: 11 records")
 }
 
 func TestSetupRefusesAnUnpinnedVersion(t *testing.T) {
@@ -350,7 +350,7 @@ func TestApplyScript(t *testing.T) {
 	r := newApplyRepo(t)
 
 	res, calls := r.run("")
-	expect(t, res, exitOK, "create 9,", "now at version 2")
+	expect(t, res, exitOK, "create 11,", "now at version 2")
 	if len(calls) != 2 || calls[0] != "version" || calls[1] != "apply --version 1" {
 		t.Errorf("calls: %q", calls)
 	}

@@ -73,16 +73,19 @@ type Company struct {
 // Part is one part with its parameter values, manufacturer parts and supplier
 // parts. The absent flags and trackingMode take the defaults of a new part.
 type Part struct {
-	Key               string             `json:"key" yaml:"key,omitempty"`
-	Adopt             *Adopt             `json:"adopt,omitempty" yaml:"adopt,omitempty"`
-	Path              string             `json:"path" yaml:"-"`
-	Name              string             `json:"name" yaml:"name,omitempty"`
-	Description       string             `json:"description" yaml:"description,omitempty"`
-	Category          string             `json:"category" yaml:"category,omitempty"`
-	Unit              *string            `json:"unit" yaml:"unit,omitempty"`
-	TrackingMode      *string            `json:"trackingMode" yaml:"trackingMode,omitempty"`
-	IsTemplate        *bool              `json:"isTemplate" yaml:"isTemplate,omitempty"`
-	VariantOf         *string            `json:"variantOf" yaml:"variantOf,omitempty"`
+	Key          string  `json:"key" yaml:"key,omitempty"`
+	Adopt        *Adopt  `json:"adopt,omitempty" yaml:"adopt,omitempty"`
+	Path         string  `json:"path" yaml:"-"`
+	Name         string  `json:"name" yaml:"name,omitempty"`
+	Description  string  `json:"description" yaml:"description,omitempty"`
+	Category     string  `json:"category" yaml:"category,omitempty"`
+	Unit         *string `json:"unit" yaml:"unit,omitempty"`
+	TrackingMode *string `json:"trackingMode" yaml:"trackingMode,omitempty"`
+	IsTemplate   *bool   `json:"isTemplate" yaml:"isTemplate,omitempty"`
+	VariantOf    *string `json:"variantOf" yaml:"variantOf,omitempty"`
+	// VariantParameters are parameter template keys. Left out when empty:
+	// servers without the field reject it.
+	VariantParameters []string           `json:"variantParameters,omitempty" yaml:"variantParameters,omitempty"`
 	IsVirtual         *bool              `json:"isVirtual" yaml:"isVirtual,omitempty"`
 	IsPurchaseable    *bool              `json:"isPurchaseable" yaml:"isPurchaseable,omitempty"`
 	IsAssembly        *bool              `json:"isAssembly" yaml:"isAssembly,omitempty"`

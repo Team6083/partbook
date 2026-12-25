@@ -148,7 +148,8 @@ func specExampleBatch(parent string) obj {
 		"parameterTemplates": []any{obj{"ref": "t-len", "name": "Length", "type": "number", "unit": "mm"}},
 		"companies":          []any{obj{"ref": "co-1", "name": "Some Hardware Store", "isSupplier": true}},
 		"parts": []any{
-			obj{"ref": "p-m3", "name": "M3 socket screw", "categoryRef": "c-screw", "isTemplate": true},
+			obj{"ref": "p-m3", "name": "M3 socket screw", "categoryRef": "c-screw", "isTemplate": true,
+				"variantParameters": []any{obj{"templateRef": "t-len"}}},
 			obj{"ref": "p-m3-10", "name": "M3 socket screw 10 mm", "categoryRef": "c-screw", "variantOfRef": "p-m3",
 				"parameters": []any{obj{"templateRef": "t-len", "value": "10", "unit": "mm"}}},
 		},

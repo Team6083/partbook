@@ -216,7 +216,8 @@ func TestPartReferencesAreLocked(t *testing.T) {
 	e := newEnv(t)
 	cat := e.category("c", nil)
 	tm := e.template(obj{"name": "t", "type": "text"})
-	tmplPart := e.newPart("tp", cat, obj{"isTemplate": true})
+	e.bind(cat, binding(tm, false))
+	tmplPart := e.tmplPart("tp", cat, tm)
 	e.newPart("v", cat, obj{"variantOfId": tmplPart["id"], "parameters": []obj{{"templateId": tm["id"], "value": "x"}}})
 
 	refLock := func(coll string, id any) int32 {
@@ -229,13 +230,14 @@ func TestPartReferencesAreLocked(t *testing.T) {
 		}
 		return doc.RefLock
 	}
+	// The binding locked the template once, and listing it locked the category.
 	// tmplPart was locked by the variant's creation (then, being a template part
 	// created before, it was not rewritten since).
-	if n := refLock(store.Categories, cat["id"]); n != 2 {
-		t.Errorf("category lock count %d, want 2 (two creates)", n)
+	if n := refLock(store.Categories, cat["id"]); n != 3 {
+		t.Errorf("category lock count %d, want 3 (the list and two creates)", n)
 	}
-	if n := refLock(store.ParameterTemplates, tm["id"]); n != 1 {
-		t.Errorf("template lock count %d, want 1", n)
+	if n := refLock(store.ParameterTemplates, tm["id"]); n != 2 {
+		t.Errorf("template lock count %d, want 2", n)
 	}
 	if n := refLock(store.Parts, tmplPart["id"]); n != 1 {
 		t.Errorf("template part lock count %d, want 1", n)
@@ -427,11 +429,12 @@ func TestVariantFallsBackToTemplateAfterDelete(t *testing.T) {
 	length := e.template(obj{"name": "Length", "type": "number", "unit": "mm"})
 	tmpl := e.newPart("tp", cat, obj{"isTemplate": true, "parameters": []obj{{"templateId": length["id"], "value": "10", "unit": "mm"}}})
 	v := e.newPart("v", cat, obj{"variantOfId": tmpl["id"]})
-	v = e.ok(200, "PUT", paramPath(v, length), obj{"version": 1, "value": "12", "unit": "mm"})
+	e.oldValue(v, length, "12", "mm") // overrides, as old data does
+	v = e.ok(200, "GET", partPath(v), nil)
 	if eff := v["effectiveParameters"].([]any)[0].(obj); eff["value"] != "12" || eff["source"] != "own" {
 		t.Errorf("own value: %v", eff)
 	}
-	v = e.ok(200, "DELETE", paramPath(v, length)+"?version=2", nil)
+	v = e.ok(200, "DELETE", paramPath(v, length)+"?version=1", nil)
 	if eff := v["effectiveParameters"].([]any)[0].(obj); eff["value"] != "10" || eff["source"] != "template" || len(v["parameters"].([]any)) != 0 {
 		t.Errorf("after delete: %v", v)
 	}
@@ -561,7 +564,7 @@ func TestPartSearchPlainFilters(t *testing.T) {
 	e.ok(200, "PUT", "/categories/"+root["id"].(string)+"/parameters", obj{"version": 1, "parameters": []obj{{"templateId": length["id"], "required": true}}})
 
 	pRoot := e.newPart("Root Part", root, obj{"parameters": []obj{{"templateId": length["id"], "value": "5", "unit": "mm"}}})
-	pSub := e.newPart("sub (a.b) part", sub, obj{"isTemplate": true, "trackingMode": "serialized", "isVirtual": true})
+	pSub := e.newPart("sub (a.b) part", sub, obj{"isTemplate": true, "variantParameters": ids(length), "trackingMode": "serialized", "isVirtual": true})
 	e.newPart("other part", other, obj{"isPurchaseable": false})
 	vSub := e.newPart("sub variant", sub, obj{"variantOfId": pSub["id"]})
 	old := e.newPart("retired", other, nil)
@@ -651,7 +654,8 @@ func TestPartPaginationWalk(t *testing.T) {
 	e := newEnv(t)
 	cat := e.category("c", nil)
 	length := e.template(obj{"name": "Length", "type": "number", "unit": "mm"})
-	tmpl := e.newPart("template", cat, obj{"isTemplate": true})
+	e.bind(cat, binding(length, false))
+	tmpl := e.tmplPart("template", cat, length)
 	units := []string{"mm", "in", "cm"}
 	vals := []string{"5", "1/4", "", "1", "0.7", "", "2"}
 	want := map[string]bool{}

@@ -11,8 +11,9 @@ is no web UI yet. The API contract is [`api/openapi.yaml`](api/openapi.yaml)
 - Category tree with parameter templates (number with unit, text, choice,
   boolean) bound to categories; child categories inherit and may tighten the
   bindings of their parents.
-- Parts with parameter values, template/variant relations (a variant inherits
-  the values it does not set from its template part) and search by name or part
+- Parts with parameter values, template/variant relations (a template part
+  lists the parameters its variants fill in; every other value is inherited
+  from it) and search by name or part
   number, category, flags and parameter values (including ranges with unit
   conversion).
 - Companies (manufacturers and suppliers), manufacturer parts (company + MPN)
@@ -65,6 +66,7 @@ The image's entrypoint is `/partbook`; the default command is `serve`.
 | --------- | ------------ |
 | `serve`   | Runs the API server and the ops server (default). |
 | `migrate` | Creates the MongoDB indexes and converts stored data of earlier versions, then exits. Idempotent. |
+| `check-variants` | Lists the variants with values that their template part does not list in `variantParameters`. Read-only; see below. |
 | `help`    | Prints usage. |
 
 `migrate` is a one-off job that uses the same image and the same configuration
@@ -85,6 +87,21 @@ differs and what to do (stop the servers, drop the index, run `migrate` again).
 It drops the indexes that earlier versions created and no longer need, and
 leaves every index it does not know alone. Runs at the same time do not disturb
 each other: while one drops changed indexes, the others wait.
+
+A variant has own values only for the parameters that its template part lists
+in `variantParameters`. Versions without that field let a variant override any
+value, so data they wrote may break the rule. It is still read as before, and
+only writes of such a value are refused. `partbook check-variants` (same image
+and configuration as `serve`, after `migrate`) lists each such variant with its
+template part and the parameter templates. It never writes and exits 0 when
+there are none, 1 when there are some, 2 on failure. For each parameter, either
+keep the variants' own values: clear the template part's value if it has one,
+then add the parameter to its `variantParameters`. Variants that took the
+template part's value lose it that way, so note it first and set it on them
+afterwards. Or clear the variants' values
+so that they take the template part's. Parameters that are not of the category
+cannot be listed: bind them to the category first. Data of an external source is
+fixed in its files.
 
 Any configuration error is printed to stderr, all at once, and the process
 exits with code 1. A server that cannot start (for example, the port is in
@@ -242,11 +259,12 @@ and no roles there, and 403 `missing_role` everywhere else.
   is never stored or returned.
 - **Inheritance is computed when reading.** A category's effective parameters
   are the bindings from the root down to it; a variant part shows its template
-  part's values for parameters it does not set, each marked with its source
+  part's values for the other parameters than its own, each marked with its source
   (`own` or `template`). Nothing inherited is written to the database.
 - **Missing required parameters do not block writes.** A part response lists
   `missingParameters`, and `GET /parts` can filter on them. A template part
-  never lists any, because it may leave required values to its variants.
+  does not list those of its `variantParameters`, which it leaves to its
+  variants; a variant lists every one of them it has no value for.
 - **Optimistic concurrency.** Every object has a `version`. `GET` of one
   object returns it as a strong `ETag` (`"12"`), and so does every write that
   returns the object. PATCH, PUT, DELETE, deactivate and activate must send
