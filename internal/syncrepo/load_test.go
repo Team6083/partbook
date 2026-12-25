@@ -179,6 +179,9 @@ func TestTextCutByComment(t *testing.T) {
 		"after single quotes":  {part + "description: 'it''s #1\n  #2' #8\n", `"#8"`},
 		"ideographic space":    {part + "description: Screw #\u30008\n", `"#\u30008"`},
 		"right after quotes":   {part + "description: \"Screw\"#8\n", `"#8"`},
+		"block header":         {part + "description: >#8 AWG wire\n", `"#8 AWG wire"`},
+		"comment before value": {part + "description: # sizes\n  Screw\n  #8-32\n", `"#8-32"`},
+		"comments and no text": {part + "description:\n  # sizes\n  #8-32\n", `"#8-32"`},
 		"below block text":     {part + "description: |2\n    #1\n  #2\nunit: m #3\n", `"#3"`},
 		"after flow and block": {part + "parameters: [{template: t, value: 1}] # ok\ndescription: x #1\n", `"#1"`},
 	} {
@@ -203,6 +206,9 @@ func TestTextCutByComment(t *testing.T) {
 		"after a comma":     {" [Acme,#1 Supply,\n  Foo]\n", "line 3"},
 		"text between":      {" [Acme, #1 Supply,\n  Foo]\n", "line 3"},
 		"item on next line": {"\n  - #1 Supply\n    Inc\n", "line 4"},
+		"value below dash":  {"\n  -\n    #1 Supply\n    Inc\n", "line 5"},
+		"shallow comment":   {"\n  - &a\n# note\n    #1 Supply\n", "line 6"},
+		"anchored list":     {" &a\n  - Acme\n    #1 Supply\n", "line 5"},
 		"wrapped item":      {"\n  - Acme\n    #1 Supply\n", "line 5"},
 		"block item":        {"\n  - a\n  - b #2\n", "line 5"},
 		"empty item":        {"\n  - #2\n", "line 4"},
@@ -258,8 +264,12 @@ parameters: # list
     value: >- # header
       M #4
 manufacturerParts: [] # none
-supplierParts:
+supplierParts: &list
   #- key: old
+  #  sku: x
+  #unit: mm
+  - description: |
+      Screw #8-32
 `}))
 	if err != nil {
 		t.Fatal(err)
@@ -281,29 +291,30 @@ func TestFileProblems(t *testing.T) {
 		file, content string
 		want          []string // substrings of the only problem
 	}{
-		"unknown field":  {"categories/c.yaml", cat + "nmae: x\n", []string{"categories/c.yaml: [c] nmae:", "line 3", "unknown field"}},
-		"path field":     {"categories/c.yaml", cat + "path: x\n", []string{"path: line 3: unknown field"}},
-		"nested unknown": {"categories/c.yaml", cat + "parameters:\n  - tmpl: x\n    template: ok\n    required: true\n", []string{"parameters[0].tmpl:", "unknown field"}},
-		"duplicate key":  {"categories/c.yaml", cat + "name: D\n", []string{"name:", "line 3", "written twice"}},
-		"two documents":  {"categories/c.yaml", cat + "---\nkey: d\nname: D\n", []string{"several YAML documents"}},
-		"trailing ---":   {"categories/c.yaml", cat + "---\n", []string{"several YAML documents"}},
-		"empty":          {"categories/c.yaml", "", []string{"categories/c.yaml: the file is empty"}},
-		"comment only":   {"categories/c.yaml", "# nothing\n", []string{"the file is empty"}},
-		"syntax":         {"categories/c.yaml", "key: c\nname: a: b\n", []string{"categories/c.yaml:", "line 2"}},
-		"not a mapping":  {"categories/c.yaml", "- a\n", []string{"must be a mapping"}},
-		"yml":            {"categories/c.yml", cat, []string{"categories/c.yml: record files must be named *.yaml"}},
-		"json":           {"companies/c.json", "{}", []string{"must be named *.yaml"}},
-		"upper case":     {"parts/sub/c.YAML", cat, []string{"must be named *.yaml"}},
-		"folder case":    {"Parts/c.yaml", cat, []string{"Parts: the folder must be named parts"}},
-		"folder is file": {"companies", "x", []string{"companies: must be a folder"}},
-		"wrong bool":     {"companies/c.yaml", "key: c\nname: C\nisSupplier: true\nisManufacturer: yes\n", []string{"isManufacturer:", "true or false"}},
-		"wrong list":     {"categories/c.yaml", cat + "parameters: x\n", []string{"parameters:", "must be a list"}},
-		"wrong string":   {"categories/c.yaml", "key: c\nname: [a]\n", []string{"name:", "must be a string"}},
-		"null item":      {"categories/c.yaml", cat + "parameters:\n  - ~\n", []string{"parameters[0]:", "must not be null"}},
-		"null choice":    {"templates/t.yaml", "key: t\nname: T\ntype: choice\nchoices: [a, null]\n", []string{"choices[1]:", "null"}},
-		"tag":            {"categories/c.yaml", "key: c\nname: !!binary aGk=\n", []string{"tags are not supported"}},
-		"merge key":      {"categories/c.yaml", "<<: {name: C}\nkey: c\nname: C\n", []string{"unknown field"}},
-		"rule":           {"categories/c.yaml", "key: c\nname: ' C'\n", []string{"categories/c.yaml: [c] name:", "whitespace"}},
+		"unknown field":   {"categories/c.yaml", cat + "nmae: x\n", []string{"categories/c.yaml: [c] nmae:", "line 3", "unknown field"}},
+		"path field":      {"categories/c.yaml", cat + "path: x\n", []string{"path: line 3: unknown field"}},
+		"nested unknown":  {"categories/c.yaml", cat + "parameters:\n  - tmpl: x\n    template: ok\n    required: true\n", []string{"parameters[0].tmpl:", "unknown field"}},
+		"duplicate key":   {"categories/c.yaml", cat + "name: D\n", []string{"name:", "line 3", "written twice"}},
+		"two documents":   {"categories/c.yaml", cat + "---\nkey: d\nname: D\n", []string{"several YAML documents"}},
+		"quoted # in 2nd": {"categories/c.yaml", cat + "---\nkey: d\nname: \"D #1\"\n", []string{"several YAML documents"}},
+		"trailing ---":    {"categories/c.yaml", cat + "---\n", []string{"several YAML documents"}},
+		"empty":           {"categories/c.yaml", "", []string{"categories/c.yaml: the file is empty"}},
+		"comment only":    {"categories/c.yaml", "# nothing\n", []string{"the file is empty"}},
+		"syntax":          {"categories/c.yaml", "key: c\nname: a: b\n", []string{"categories/c.yaml:", "line 2"}},
+		"not a mapping":   {"categories/c.yaml", "- a\n", []string{"must be a mapping"}},
+		"yml":             {"categories/c.yml", cat, []string{"categories/c.yml: record files must be named *.yaml"}},
+		"json":            {"companies/c.json", "{}", []string{"must be named *.yaml"}},
+		"upper case":      {"parts/sub/c.YAML", cat, []string{"must be named *.yaml"}},
+		"folder case":     {"Parts/c.yaml", cat, []string{"Parts: the folder must be named parts"}},
+		"folder is file":  {"companies", "x", []string{"companies: must be a folder"}},
+		"wrong bool":      {"companies/c.yaml", "key: c\nname: C\nisSupplier: true\nisManufacturer: yes\n", []string{"isManufacturer:", "true or false"}},
+		"wrong list":      {"categories/c.yaml", cat + "parameters: x\n", []string{"parameters:", "must be a list"}},
+		"wrong string":    {"categories/c.yaml", "key: c\nname: [a]\n", []string{"name:", "must be a string"}},
+		"null item":       {"categories/c.yaml", cat + "parameters:\n  - ~\n", []string{"parameters[0]:", "must not be null"}},
+		"null choice":     {"templates/t.yaml", "key: t\nname: T\ntype: choice\nchoices: [a, null]\n", []string{"choices[1]:", "null"}},
+		"tag":             {"categories/c.yaml", "key: c\nname: !!binary aGk=\n", []string{"tags are not supported"}},
+		"merge key":       {"categories/c.yaml", "<<: {name: C}\nkey: c\nname: C\n", []string{"unknown field"}},
+		"rule":            {"categories/c.yaml", "key: c\nname: ' C'\n", []string{"categories/c.yaml: [c] name:", "whitespace"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := problems(t, tree(t, map[string]string{tt.file: tt.content, "templates/ok.yaml": "key: ok\nname: OK\ntype: text\n"}))

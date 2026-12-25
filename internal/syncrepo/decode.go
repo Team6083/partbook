@@ -41,10 +41,13 @@ func decode(data []byte, out any) (parsed bool, errs []fieldError) {
 		return false, []fieldError{{message: strings.TrimPrefix(err.Error(), "yaml: ")}}
 	}
 	d := &decoder{}
+	several := true
 	switch err := dec.Decode(&next); {
 	case err == nil:
 		d.fail(&next, "", "the file holds several YAML documents; write one record per file")
-	case !errors.Is(err, io.EOF):
+	case errors.Is(err, io.EOF):
+		several = false
+	default:
 		d.errs = append(d.errs, fieldError{message: strings.TrimPrefix(err.Error(), "yaml: ")})
 	}
 	root := &doc
@@ -56,6 +59,9 @@ func decode(data []byte, out any) (parsed bool, errs []fieldError) {
 		return false, d.errs
 	}
 	d.value(root, reflect.ValueOf(out).Elem(), "")
+	if several {
+		return true, d.errs // cutText only knows the first document
+	}
 	if cut := cutText(data, &doc); len(cut) > 0 {
 		// The other errors may only follow from the missing text.
 		return true, cut

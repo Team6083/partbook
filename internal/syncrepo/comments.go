@@ -1,7 +1,10 @@
 package syncrepo
 
 import (
+	"cmp"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf16"
 
@@ -26,7 +29,9 @@ func cutText(data []byte, doc *yaml.Node) []fieldError {
 			errs = append(errs, s.cut(i, col))
 		}
 	}
-	return s.continued(doc, errs)
+	errs = s.continued(doc, errs)
+	slices.SortStableFunc(errs, func(a, b fieldError) int { return cmp.Compare(a.line, b.line) })
+	return errs
 }
 
 // source is the text of a file. The text of scalars is overwritten by mask, so
@@ -83,13 +88,19 @@ func (s *source) continued(n *yaml.Node, errs []fieldError) []fieldError {
 			}
 			start = n.Content[i-1]
 		} else {
-			start = &yaml.Node{Line: c.Line, Column: n.Column}
+			// The value may start on a line below its dash.
+			col, line := s.dash(n), c.Line-1
+			for line > 0 && (line >= len(s.lines) || col >= len(s.lines[line]) ||
+				s.lines[line][col] != '-' || s.indent(line) > col) {
+				line--
+			}
+			start = &yaml.Node{Line: line + 1, Column: col + 1}
 		}
 		switch {
 		case c.Kind != yaml.ScalarNode:
 			errs = s.continued(c, errs)
 		case !flow && n.Kind != yaml.DocumentNode && c.Style&^yaml.TaggedStyle == 0:
-			if line, col := s.after(start.Line-1, start.Column-1); line >= 0 {
+			if line, col := s.after(c, start.Line-1, start.Column-1); line >= 0 {
 				errs = append(errs, s.cut(line, col))
 			}
 		}
@@ -97,31 +108,47 @@ func (s *source) continued(n *yaml.Node, errs []fieldError) []fieldError {
 	return errs
 }
 
-// after finds the comment that ends the unquoted value whose key or dash is at
-// line and col, if it is on a line of its own and looks like text.
-func (s *source) after(line, col int) (int, int) {
-	if line >= len(s.lines) || s.comment(line) >= 0 {
-		return -1, -1
+// after finds a comment that looks like text on a line of its own, where the
+// text of the unquoted value val could stand or go on. line and col are those
+// of its key or dash.
+func (s *source) after(val *yaml.Node, line, col int) (int, int) {
+	first := len(s.lines) // the line where the text starts, if there is any
+	if val.Value != "" {
+		c := cursor{s.lines, val.Line - 1, val.Column - 1}
+		c.properties()
+		first = c.line
 	}
-	for i := line + 1; i < len(s.lines); i++ {
+	for i := line; i < len(s.lines); i++ {
 		at := s.indent(i)
 		if at < 0 {
 			continue
 		}
 		c := s.comment(i)
-		if at <= col || c >= 0 && c != at {
-			break
+		if i > line && at <= col && c != at {
+			break // the next field or item
 		}
-		if c == at {
-			// "#- x" is a list item that was commented out.
-			rest := s.lines[i][c+1:]
-			if s.looksLikeText(i, c) && (rest[0] != '-' || len(rest) > 1 && !blank(rest[1])) {
-				return i, c
-			}
-			break
+		if c < 0 {
+			continue
+		}
+		if c == at && at > col && s.looksLikeText(i, c) && !commentedOut.MatchString(string(s.lines[i][c:])) {
+			return i, c
+		}
+		if i >= first {
+			break // the comment ended the value
 		}
 	}
 	return -1, -1
+}
+
+// commentedOut matches a list item or a field that was commented out.
+var commentedOut = regexp.MustCompile(`^#(-|[A-Za-z]+:)([ \t]|$)`)
+
+// dash is the column of the dashes of a block list, which n.Column is not if
+// the list has an anchor.
+func (s *source) dash(n *yaml.Node) int {
+	c := cursor{s.lines, n.Line - 1, n.Column - 1}
+	c.properties()
+	return c.col
 }
 
 // mask overwrites the text of the scalars in and below n. indent
@@ -133,8 +160,9 @@ func (s *source) mask(n *yaml.Node, indent int) {
 			s.mask(c, n.Content[i&^1].Column-1)
 		}
 	case n.Kind == yaml.SequenceNode:
+		dash := s.dash(n)
 		for _, c := range n.Content {
-			s.mask(c, n.Column-1)
+			s.mask(c, dash)
 		}
 	case n.Kind == yaml.DocumentNode:
 		for _, c := range n.Content {
@@ -164,6 +192,7 @@ func (s *source) maskBlock(c cursor, indent int) {
 			width = max(indent, 0) + int(r-'0')
 		}
 	}
+	s.lines[c.line][c.col-1] = quoted // a "#" may follow at once
 	for i := c.line + 1; i < len(s.lines); i++ {
 		at := s.indent(i)
 		if at < 0 {

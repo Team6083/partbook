@@ -64,7 +64,8 @@ parts/            one part per file, with its manufacturer and supplier parts
   after the `#`; without one it is an error. Write `name: "Screw #8-32"`, or
   `name: Screw # a comment`. The same holds for a line of its own that starts
   with `#` where the text of an unquoted value could go on. Other lines of their
-  own may start with `#x`.
+  own may start with `#x`, and so may a field (`#unit: mm`) or list item (`#- x`)
+  that was commented out.
 
 The fields are those of the [state](external-sources.md#the-state); a field
 that is left out is empty or has its default. A working directory is in
