@@ -87,7 +87,9 @@ jobs:
           } > "$body"
           cat "$body" >> "$GITHUB_STEP_SUMMARY"
           # It may have been merged since this run started, or this is a re-run.
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .state)" != open ]; then
+          # On a line of its own, so that a failing request fails the step.
+          state="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .state)"
+          if [ "$state" != open ]; then
             echo "The pull request is not open any more: its comment stays as it is."
             exit 0
           fi

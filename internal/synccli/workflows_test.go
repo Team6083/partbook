@@ -569,6 +569,14 @@ func TestCommentScript(t *testing.T) {
 			if got := read(t, filepath.Join(stub, "calls")); got != pull+"\n" {
 				t.Errorf("calls for a closed pull request: %q", got)
 			}
+
+			// A failing request is not a closed pull request.
+			if err := os.Remove(filepath.Join(stub, "pull.json")); err != nil {
+				t.Fatal(err)
+			}
+			if got := execute(t, temp, env, argv...); got.code == 0 {
+				t.Errorf("the step passes although the state is unknown: %+v", got)
+			}
 		})
 	}
 }
