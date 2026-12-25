@@ -53,7 +53,7 @@ func TestParseQuantity(t *testing.T) {
 
 func TestParseQuantityErrors(t *testing.T) {
 	unknown := map[string]string{ // input -> reported unit
-		"12 MM": "MM", "12 rad": "rad", "12 °C": "°C", "12 AWG": "AWG", "12 ": "", "1 1/4 ": "", "12  mm": " mm",
+		"12 MM": "MM", "12 rad": "rad", "12 °C": "°C", "12 AWG": "AWG",
 		"12abc": "abc", "1 1/4 MM": "MM", "-3 KG": "KG", "5 mm.": "mm.", "1/2 inches": "inches", "1e3 mm": "e3 mm",
 	}
 	for in, u := range unknown {
@@ -67,7 +67,8 @@ func TestParseQuantityErrors(t *testing.T) {
 			t.Errorf("ParseQuantity(%q) unit = %q, want %q", in, uu.Unit, u)
 		}
 	}
-	for _, in := range []string{"", " ", "mm", ".5 mm", "5. mm", "1/0 mm", "1 5/4 in", "1 0/4 in", "+3 mm", "5 -", " 12 mm", "--1 mm", "abc", "1/ mm", "١ mm", "1 2"} {
+	for _, in := range []string{"", " ", "mm", ".5 mm", "5. mm", "1/0 mm", "1 5/4 in", "1 0/4 in", "+3 mm", "5 -", " 12 mm", "--1 mm", "abc", "1/ mm", "١ mm", "1 2",
+		"12 ", "12  mm", "12\tmm", "3 mm ", "1 1/4 "} {
 		_, _, _, err := ParseQuantity(in)
 		if !errors.Is(err, ErrInvalidNumber) {
 			t.Errorf("ParseQuantity(%q) err = %v, want invalid number", in, err)

@@ -8,6 +8,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -70,6 +71,20 @@ func Name(f *FieldErrors, field, v string, max int) {
 		f.Add(field, FieldTooLong, fmt.Sprintf("must be at most %d characters", max))
 	case hasSurroundingSpace(v):
 		f.Add(field, FieldWhitespace, "must not start or end with whitespace")
+	}
+}
+
+// QueryText validates a text query parameter that is passed to MongoDB: valid
+// UTF-8 without NUL, which MongoDB refuses in a regular expression, and at most
+// max runes, as a very long one is refused too.
+func QueryText(f *FieldErrors, field, v string, max int) {
+	switch {
+	case !utf8.ValidString(v):
+		f.Add(field, FieldInvalid, "must be valid UTF-8")
+	case strings.ContainsRune(v, 0):
+		f.Add(field, FieldInvalid, "must not contain a NUL character")
+	case utf8.RuneCountInString(v) > max:
+		f.Add(field, FieldTooLong, fmt.Sprintf("must be at most %d characters", max))
 	}
 }
 

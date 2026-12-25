@@ -115,6 +115,39 @@ func TestListFiltersAcrossBatches(t *testing.T) {
 	}
 }
 
+// A part renamed between two batches moves ahead in the name index, so the
+// cursor returns it again.
+func TestListRenamedPartIsListedOnce(t *testing.T) {
+	svc, _, template := seed(t, []string{"1", "1", "1", "1", "1", "1"})
+	parts.SetListLimits(svc, 2, 20000)
+	renamed := false
+	parts.SetBatchRead(svc, func() {
+		if renamed {
+			return
+		}
+		renamed = true
+		res, err := parts.StoreOf(svc).DB.Collection(store.Parts).UpdateOne(context.Background(),
+			bson.D{{Key: "name", Value: "p00"}}, bson.D{{Key: "$set", Value: bson.D{{Key: "name", Value: "p99"}}}})
+		if err != nil || res.ModifiedCount != 1 {
+			t.Errorf("rename: %+v, %v", res, err)
+		}
+	})
+	got := walk(t, svc, url.Values{"param." + template.Hex(): {"1"}}, 20)
+	if want := [][]string{{"p00", "p01", "p02", "p03", "p04", "p05"}}; !renamed || !reflect.DeepEqual(got, want) {
+		t.Errorf("renamed %v: %v, want %v", renamed, got, want)
+	}
+}
+
+// A search that fails reports the failure, not an error decoding its result.
+func TestSearchFailureKeepsItsCause(t *testing.T) {
+	svc, _, _ := seed(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := parts.Search(ctx, svc, "p"); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the context error", err)
+	}
+}
+
 func TestListParamSortCap(t *testing.T) {
 	svc, category, template := seed(t, []string{"3", "1", "2", "", "4"})
 	sortBy := url.Values{"sort": {"param." + template.Hex()}}

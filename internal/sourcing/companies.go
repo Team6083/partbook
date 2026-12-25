@@ -354,6 +354,8 @@ func (s *Service) ListCompanies(ctx context.Context, v url.Values) (*CompanyPage
 	var f domain.FieldErrors
 	manufacturer := parseBoolParam(&f, v, "isManufacturer")
 	supplier := parseBoolParam(&f, v, "isSupplier")
+	q := v.Get("q")
+	domain.QueryText(&f, "q", q, MaxCompanyNameLen)
 	if err := f.Err(); err != nil {
 		return nil, err
 	}
@@ -362,7 +364,7 @@ func (s *Service) ListCompanies(ctx context.Context, v url.Values) (*CompanyPage
 		return nil, err
 	}
 	filter := bson.D{}
-	if q := v.Get("q"); q != "" {
+	if q != "" {
 		re := bson.D{{Key: "$regex", Value: regexp.QuoteMeta(q)}, {Key: "$options", Value: "i"}}
 		filter = append(filter, bson.E{Key: "$or", Value: bson.A{
 			bson.D{{Key: "name", Value: re}}, bson.D{{Key: "aliases", Value: re}},

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -119,6 +120,7 @@ func parseStatus(f *domain.FieldErrors, v url.Values) string {
 func ParseListQuery(v url.Values) (*RawQuery, error) {
 	var f domain.FieldErrors
 	q := &RawQuery{Q: v.Get("q"), IncludeSubcategories: true, Sort: SortName}
+	domain.QueryText(&f, "q", q.Q, MaxNameLen) // part names are the longest q matches
 	q.CategoryID = parseID(&f, v, "categoryId")
 	if b := parseBool(&f, v, "includeSubcategories"); b != nil {
 		q.IncludeSubcategories = *b
@@ -615,6 +617,14 @@ func (s Sorter) compare(a, b sortKey) int {
 	return strings.Compare(a.id, b.id)
 }
 
+// maxNumericKeyLen is well above the longest numeric key: a value has at most
+// units.MaxNumberLen (64) characters and a unit factor under 20 digits, so
+// numerator and denominator of the converted value stay under 90 digits each.
+const maxNumericKeyLen = 256
+
+// numericKeyRE is the form of (*big.Rat).RatString.
+var numericKeyRE = regexp.MustCompile(`^-?\d+(/[1-9]\d*)?$`)
+
 func (s Sorter) encode(k sortKey) (string, error) {
 	c := cursor{Sort: s.raw, Missing: k.missing, ID: k.id, Key: k.str}
 	if k.num != nil {
@@ -630,6 +640,11 @@ func (s Sorter) decode(raw string) (sortKey, error) {
 	}
 	k := sortKey{missing: c.Missing, id: c.ID, str: c.Key}
 	if s.numeric() && !c.Missing {
+		// SetString also takes exponents and other bases, where a short text
+		// makes a huge number, so only the form of RatString gets to it.
+		if len(c.Key) > maxNumericKeyLen || !numericKeyRE.MatchString(c.Key) {
+			return sortKey{}, badCursor()
+		}
 		r, ok := new(big.Rat).SetString(c.Key)
 		if !ok {
 			return sortKey{}, badCursor()

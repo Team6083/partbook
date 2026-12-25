@@ -465,6 +465,8 @@ func (s *Service) ListSupplierParts(ctx context.Context, v url.Values) (*Supplie
 	company := parseIDParam(&f, v, "companyId")
 	status := parseStatus(&f, v)
 	withPart := domain.Include(&f, v.Get("include"), "part")
+	sku := v.Get("sku")
+	domain.QueryText(&f, "sku", sku, domain.MaxNameLen)
 	gtin := v.Get("gtin")
 	if gtin != "" {
 		domain.GTIN(&f, "gtin", gtin)
@@ -480,7 +482,7 @@ func (s *Service) ListSupplierParts(ctx context.Context, v url.Values) (*Supplie
 	if company != nil {
 		filter = append(filter, bson.E{Key: "companyId", Value: *company})
 	}
-	if sku := v.Get("sku"); sku != "" {
+	if sku != "" {
 		filter = append(filter, bson.E{Key: "sku", Value: sku})
 	}
 	if gtin != "" {
