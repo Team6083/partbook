@@ -23,11 +23,16 @@ func (h *importHandlers) routes() []Route {
 	}
 }
 
-// parseDryRun reads ?dryRun: absent means true, otherwise only true or false.
+// parseDryRun reads ?dryRun: absent means true, otherwise only true or false,
+// once. Guessing which of two values was meant could write data.
 func parseDryRun(r *http.Request) (bool, error) {
 	q := r.URL.Query()
 	if !q.Has("dryRun") {
 		return true, nil
+	}
+	if len(q["dryRun"]) > 1 {
+		return false, apierr.InvalidRequest("dryRun must be given at most once",
+			apierr.FieldError{Field: "dryRun", Code: "invalid", Message: "must be given at most once"})
 	}
 	switch q.Get("dryRun") {
 	case "true":

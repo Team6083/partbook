@@ -2,7 +2,8 @@
 // manufacturer parts and supplier parts in one request, checked completely
 // before anything is written, and then written all or nothing.
 //
-// Execution model. A dry run and a real run take exactly the same path: one
+// Execution model. A dry run and a real run take the same path (a dry run
+// only skips the writes that lock referenced objects): one
 // outer MongoDB transaction (store.Store.WithTransaction), inside it a ctx
 // from store.WithImport, and the items processed in a fixed dependency order
 // by calling the regular service operations (internal/catalog,
@@ -148,6 +149,11 @@ func (s *Service) Run(ctx context.Context, actor store.Actor, dryRun bool, req R
 			WithDetails("items", n).WithDetails("maxItems", s.maxItems)
 	}
 	importID := bson.NewObjectID().Hex()
+	if dryRun {
+		// A preview commits nothing, so it need not make concurrent writers
+		// wait on the objects it only refers to.
+		ctx = store.WithoutRefLocks(ctx)
+	}
 	var rep *Report
 	err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
 		rep = nil

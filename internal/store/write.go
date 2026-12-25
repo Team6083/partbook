@@ -30,6 +30,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/auth"
@@ -456,6 +457,15 @@ func SetStatus[T StatusDoc](ctx context.Context, s *Store, k Kind, actor Actor, 
 // of any entity struct (decoding ignores it; Update's replace drops it).
 const refLockField = "refLock"
 
+type noRefLocksKey struct{}
+
+// WithoutRefLocks returns a ctx in which LockReferenced writes nothing. Only
+// for a transaction that is certain to be aborted (a preview): a commit made
+// without the locks could leave dangling references.
+func WithoutRefLocks(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRefLocksKey{}, true)
+}
+
 // LockReferenced makes the current transaction write to the document that a
 // new reference points at (a parent category, a part's category, a variant's
 // template part, ...). MongoDB detects write conflicts only between writes,
@@ -464,8 +474,17 @@ const refLockField = "refLock"
 // reference to it, or two category moves creating a cycle. With it, one of
 // them fails with a write conflict, the driver retries it, and the retry
 // sees the other's committed result. Returns 404 not_found when the document
-// does not exist. Must run inside a transaction.
+// does not exist. Must run inside a transaction. With WithoutRefLocks in ctx
+// it only checks that the document exists.
 func (s *Store) LockReferenced(ctx context.Context, k Kind, id bson.ObjectID) error {
+	if ctx.Value(noRefLocksKey{}) != nil {
+		err := s.DB.Collection(k.Collection).FindOne(ctx, bson.D{{Key: "_id", Value: id}},
+			options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}})).Err()
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return apierr.NotFound(k.Label + " not found")
+		}
+		return err
+	}
 	res, err := s.DB.Collection(k.Collection).UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: id}},
 		bson.D{{Key: "$inc", Value: bson.D{{Key: refLockField, Value: 1}}}})

@@ -98,11 +98,12 @@ func (r *runner) run(ctx context.Context) error {
 
 func (r *runner) process(ctx context.Context, it *item, f func(context.Context, *item) error) error {
 	defer func() { it.done = true }()
-	// The version comes first for every update item, also one that already
-	// has errors, so that a stale version is always reported (412) and not
-	// hidden behind other problems of the item.
+	// The version and the ownership come first for every update item, also one
+	// that already has errors, so that a stale version (412) and a managed
+	// object are always reported and not hidden behind other problems of the
+	// item.
 	if it.isUpdate {
-		if ok, err := r.checkVersion(ctx, it); err != nil || !ok {
+		if ok, err := r.checkCurrent(ctx, it); err != nil || !ok {
 			return err
 		}
 	}
@@ -118,13 +119,15 @@ var collections = map[string]string{
 	KindParts: store.Parts, KindMPs: store.ManufacturerParts, KindSPs: store.SupplierParts,
 }
 
-// checkVersion compares the version of an update item with the current
-// version of its object. A mismatch adds version_conflict (details.version is
-// the current version) and reports ok false: the item is not processed
-// further. An item without a usable id or version, or whose object does not
-// exist, passes; the item's own processing reports those.
-func (r *runner) checkVersion(ctx context.Context, it *item) (ok bool, err error) {
-	if it.id == "" || it.version < 1 {
+// checkCurrent checks an update item against its current object, in the order
+// of the single-object writes: a version that does not match adds
+// version_conflict (details.version is the current version), then an object of
+// an external source adds managed_externally. Either one reports ok false: the
+// item is not processed further. An item without a usable id, or whose object
+// does not exist, passes; the item's own processing reports those, and a
+// missing or invalid version.
+func (r *runner) checkCurrent(ctx context.Context, it *item) (ok bool, err error) {
+	if it.id == "" {
 		return true, nil
 	}
 	oid, valid := catalog.ParseID(it.id)
@@ -132,21 +135,26 @@ func (r *runner) checkVersion(ctx context.Context, it *item) (ok bool, err error
 		return true, nil
 	}
 	var cur struct {
-		Version int `bson:"version"`
+		Version   int              `bson:"version"`
+		ManagedBy *store.ManagedBy `bson:"managedBy"`
 	}
 	err = r.s.st.DB.Collection(collections[it.kind]).FindOne(ctx, bson.D{{Key: "_id", Value: oid}},
-		options.FindOne().SetProjection(bson.D{{Key: "version", Value: 1}})).Decode(&cur)
+		options.FindOne().SetProjection(bson.D{{Key: "version", Value: 1}, {Key: "managedBy", Value: 1}})).Decode(&cur)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if cur.Version != it.version {
+	switch {
+	case it.version >= 1 && cur.Version != it.version:
 		it.addAPI(apierr.VersionConflict(cur.Version), nil)
-		return false, nil
+	case cur.ManagedBy != nil:
+		it.addAPI(apierr.ManagedExternally(kindLabel[it.kind], cur.ManagedBy), nil)
+	default:
+		return true, nil
 	}
-	return true, nil
+	return false, nil
 }
 
 // handle records a business error of a service call on the item and returns
@@ -364,6 +372,7 @@ func (r *runner) splitParts(ctx context.Context) (templates, others []*item, err
 				isTemplate = gerr == nil && cur.IsTemplate
 			}
 		}
+		it.template = isTemplate
 		if isTemplate {
 			templates = append(templates, it)
 		} else {
@@ -371,6 +380,54 @@ func (r *runner) splitParts(ctx context.Context) (templates, others []*item, err
 		}
 	}
 	return templates, others, nil
+}
+
+// variantTarget is the create item of this import that the variantOfRef of a
+// new part names, nil when there is none.
+func (r *runner) variantTarget(it *item) *item {
+	p, ok := it.payload.(*partCreate)
+	if !ok || p.VariantOfRef == nil {
+		return nil
+	}
+	if t := r.refs[*p.VariantOfRef]; t != nil && t.kind == KindParts {
+		return t
+	}
+	return nil
+}
+
+// badVariantRef records invalid_variant on a part item whose variantOfRef can
+// never work, and reports whether it did. These are decided from the items as
+// given, so that the message does not depend on their order (lookup would say
+// that the target is processed later). Refs that name no part are left to
+// lookup.
+func (r *runner) badVariantRef(it *item, ref *string) bool {
+	if ref == nil {
+		return false
+	}
+	t := r.refs[*ref]
+	if t == nil || t.kind != KindParts {
+		return false
+	}
+	var msg string
+	p, isCreate := t.payload.(*partCreate)
+	switch {
+	case t == it:
+		msg = "a part cannot be a variant of itself"
+	case onCycle(it, r.variantTarget, len(r.items[KindParts])):
+		msg = "variantOfRef forms a cycle with other parts of this import (variants have one level)"
+	case it.template:
+		msg = "a template part cannot itself be a variant (variants have one level)"
+	case !isCreate || t.undecoded: // its fields are not all known
+		return false
+	case p.VariantOfRef != nil || p.VariantOfID != nil:
+		msg = fmt.Sprintf("ref %q names a part that is itself a variant (variants have one level)", *ref)
+	case p.IsTemplate == nil || !*p.IsTemplate:
+		msg = fmt.Sprintf("ref %q names a part that is not a template (isTemplate is not true)", *ref)
+	default:
+		return false
+	}
+	it.addErr(apierr.CodeInvalidVariant, "variantOfRef", msg)
+	return true
 }
 
 // possibleDuplicates adds the possible_duplicate warning to every created part

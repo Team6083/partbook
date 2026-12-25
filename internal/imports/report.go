@@ -180,8 +180,10 @@ type item struct {
 	// For possible_duplicate: name and category of a created part.
 	name, categoryID string
 
-	cycle   bool              // categories: part of a parentRef cycle
-	renames map[string]string // service field name -> field the item used
+	cycle     bool              // categories: part of a parentRef cycle
+	template  bool              // parts: a template in its final state
+	undecoded bool              // the payload was not decoded completely
+	renames   map[string]string // service field name -> field the item used
 }
 
 func newItem(kind string, index int) *item {

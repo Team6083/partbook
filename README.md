@@ -278,9 +278,11 @@ and no roles there, and 403 `missing_role` everywhere else.
 request (maintainer or admin). CSV-to-JSON conversion is the caller's job.
 
 1. Send the batch with `dryRun=true`. This is the default, so a forgotten
-   parameter never writes. The server checks everything as the real run would
-   and returns a report per item (what it would do, errors, warnings). Nothing
-   is written.
+   parameter never writes (giving `dryRun` more than once is 400). The server
+   checks everything as the real run would and returns a report per item (what
+   it would do, errors, warnings). Nothing is written. Only when there is no
+   report to give (409 `duplicate` after losing a race with another writer, or
+   500) is the answer not 200.
 2. Fix the errors in the report; check the warnings (for example
    `possible_duplicate`, which never blocks).
 3. Send the same body with `dryRun=false`. The server checks again and writes
@@ -298,6 +300,13 @@ name, unique in the batch): wherever an object is referenced you give either
 `xxxId` (an existing object) or `xxxRef` (an item of this batch). A batch may
 hold at most `IMPORT_MAX_ITEMS` items (default 1000); more is 413
 `payload_too_large`.
+
+Kinds are processed in a fixed order, and items of one kind in the order given
+(categories after the parent their `parentRef` names), so the order can matter:
+creating a name before the item that renames its current holder is
+`duplicate`, and two objects cannot swap names directly. Put the rename first,
+go through a temporary name, or send two imports. The same holds for mpn and
+sku.
 
 ## Audit
 
