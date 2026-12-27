@@ -62,3 +62,14 @@ func TestMarshal(t *testing.T) {
 		t.Errorf("got %s", b)
 	}
 }
+
+func TestOptionalRejectsUnknownFields(t *testing.T) {
+	var v struct {
+		List optional.Optional[[]struct {
+			A int `json:"a"`
+		}] `json:"list"`
+	}
+	if err := json.Unmarshal([]byte(`{"list":[{"a":1,"b":2}]}`), &v); err == nil {
+		t.Error("accepted")
+	}
+}

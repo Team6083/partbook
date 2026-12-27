@@ -418,6 +418,12 @@ type Candidate struct {
 	Part    *Part
 	Eff     []EffectiveParameter
 	Missing []MissingParameter
+	Images  []EffectiveImage
+}
+
+// read returns the read model of the part.
+func (c Candidate) read() PartRead {
+	return PartRead{PartView: c.Part.View(), EffectiveParameters: c.Eff, MissingParameters: c.Missing, EffectiveImages: c.Images}
 }
 
 func effOf(c Candidate, id bson.ObjectID) (EffectiveParameter, bool) {

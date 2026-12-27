@@ -59,6 +59,7 @@ func TestPartCreateDefaultsGetPatchAndAudit(t *testing.T) {
 		"name": "M3 screw", "description": "", "categoryId": cat["id"], "unit": nil, "trackingMode": "quantity",
 		"isTemplate": false, "variantOfId": nil, "isVirtual": false, "isPurchaseable": true, "isAssembly": false,
 		"status": "active", "parameters": []any{}, "effectiveParameters": []any{}, "missingParameters": []any{},
+		"images": []any{}, "effectiveImages": []any{},
 	}
 	for k, v := range want {
 		if !reflect.DeepEqual(p[k], v) {

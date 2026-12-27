@@ -6,6 +6,7 @@ package optional
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 )
 
 // Optional is a JSON value that may be absent, null, or a T. The zero value
@@ -31,15 +32,21 @@ func NullValue[T any]() Optional[T] { return Optional[T]{Set: true, Null: true} 
 // HasValue reports whether the field was sent with a non-null value.
 func (o Optional[T]) HasValue() bool { return o.Set && !o.Null }
 
-// UnmarshalJSON implements json.Unmarshaler.
+// JSONValueType is the type of Value, for code that walks JSON by type.
+func (Optional[T]) JSONValueType() reflect.Type { return reflect.TypeFor[T]() }
+
+// UnmarshalJSON implements json.Unmarshaler. Fields unknown to T are errors.
 func (o *Optional[T]) UnmarshalJSON(b []byte) error {
 	var zero T
 	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
 		*o = Optional[T]{Set: true, Null: true, Value: zero}
 		return nil
 	}
+	// The strictness of the outer decoder does not reach here.
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
 	var v T
-	if err := json.Unmarshal(b, &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		return err
 	}
 	*o = Optional[T]{Set: true, Value: v}

@@ -43,7 +43,7 @@ func (s *Service) readModels(ctx context.Context, ps []*Part) ([]PartRead, error
 	}
 	out := make([]PartRead, len(cands))
 	for i, c := range cands {
-		out[i] = PartRead{PartView: c.Part.View(), EffectiveParameters: c.Eff, MissingParameters: c.Missing}
+		out[i] = c.read()
 	}
 	return out, nil
 }
@@ -56,7 +56,7 @@ func (s *Service) candidates(ctx context.Context, ps []*Part) ([]Candidate, erro
 	out := make([]Candidate, len(ps))
 	for i, p := range ps {
 		eff, missing := Effective(p, env)
-		out[i] = Candidate{Part: p, Eff: eff, Missing: missing}
+		out[i] = Candidate{Part: p, Eff: eff, Missing: missing, Images: effectiveImages(p, env)}
 	}
 	return out, nil
 }
@@ -80,12 +80,13 @@ func uniqueIDs(ids []bson.ObjectID) []bson.ObjectID {
 // loadEnv loads, for all parts at once, the effective templates of their
 // categories (bindings of each ancestor chain combined by
 // domain.EffectiveParameters, ordered as in the catalog) and the own
-// parameters of their template parts.
+// parameters and images of their template parts.
 func (s *Service) loadEnv(ctx context.Context, ps []*Part) (*Env, error) {
 	db := s.st.DB
 	env := &Env{
 		Category:      map[bson.ObjectID][]CategoryTemplate{},
 		TemplateParts: map[bson.ObjectID][]Parameter{}, VariantParameters: map[bson.ObjectID][]bson.ObjectID{},
+		TemplateImages: map[bson.ObjectID][]Image{},
 	}
 
 	var catIDs, tmplPartIDs []bson.ObjectID
@@ -125,7 +126,7 @@ func (s *Service) loadEnv(ctx context.Context, ps []*Part) (*Env, error) {
 	}
 	if len(tmplPartIDs) > 0 {
 		cur, err := db.Collection(store.Parts).Find(ctx, bson.D{{Key: "_id", Value: idsIn(tmplPartIDs)}},
-			options.Find().SetProjection(bson.D{{Key: "parameters", Value: 1}, {Key: "variantParameters", Value: 1}}))
+			options.Find().SetProjection(bson.D{{Key: "parameters", Value: 1}, {Key: "variantParameters", Value: 1}, {Key: "images", Value: 1}}))
 		if err != nil {
 			return nil, err
 		}
@@ -136,6 +137,7 @@ func (s *Service) loadEnv(ctx context.Context, ps []*Part) (*Env, error) {
 		for _, tp := range tps {
 			env.TemplateParts[tp.ID] = tp.Parameters
 			env.VariantParameters[tp.ID] = tp.VariantParameters
+			env.TemplateImages[tp.ID] = tp.Images
 		}
 	}
 

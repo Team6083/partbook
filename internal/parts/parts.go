@@ -80,8 +80,11 @@ type Part struct {
 	IsVirtual         bool            `bson:"isVirtual"`
 	IsPurchaseable    bool            `bson:"isPurchaseable"`
 	IsAssembly        bool            `bson:"isAssembly"`
-	Status            string          `bson:"status"`
-	Parameters        []Parameter     `bson:"parameters"` // own values only, sorted by templateId
+	// Images are the part's own; read models add those a variant inherits.
+	// Documents written before the field have none.
+	Images     []Image     `bson:"images"`
+	Status     string      `bson:"status"`
+	Parameters []Parameter `bson:"parameters"` // own values only, sorted by templateId
 }
 
 // Parameter is one own parameter value of a part.
@@ -109,12 +112,14 @@ type PartView struct {
 	IsTemplate   bool    `json:"isTemplate"`
 	VariantOfID  *string `json:"variantOfId"`
 	// VariantParameters is never null.
-	VariantParameters []string        `json:"variantParameters"`
-	IsVirtual         bool            `json:"isVirtual"`
-	IsPurchaseable    bool            `json:"isPurchaseable"`
-	IsAssembly        bool            `json:"isAssembly"`
-	Status            string          `json:"status"`
-	Parameters        []ParameterView `json:"parameters"`
+	VariantParameters []string `json:"variantParameters"`
+	IsVirtual         bool     `json:"isVirtual"`
+	IsPurchaseable    bool     `json:"isPurchaseable"`
+	IsAssembly        bool     `json:"isAssembly"`
+	// Images is never null.
+	Images     []Image         `json:"images"`
+	Status     string          `json:"status"`
+	Parameters []ParameterView `json:"parameters"`
 }
 
 // View returns the stored fields in API form.
@@ -123,6 +128,7 @@ func (p *Part) View() PartView {
 		MetaView: p.Meta.View(), Name: p.Name, Description: p.Description, CategoryID: p.CategoryID.Hex(),
 		Unit: p.Unit, TrackingMode: p.TrackingMode, IsTemplate: p.IsTemplate,
 		IsVirtual: p.IsVirtual, IsPurchaseable: p.IsPurchaseable, IsAssembly: p.IsAssembly, Status: p.Status,
+		Images:            copyImages(p.Images),
 		Parameters:        make([]ParameterView, len(p.Parameters)),
 		VariantParameters: make([]string, len(p.VariantParameters)),
 	}
@@ -173,11 +179,12 @@ type MissingParameter struct {
 }
 
 // PartRead is the read model of a part: every stored field plus the computed
-// effectiveParameters and missingParameters.
+// effectiveParameters, missingParameters and effectiveImages.
 type PartRead struct {
 	PartView
 	EffectiveParameters []EffectiveParameter `json:"effectiveParameters"`
 	MissingParameters   []MissingParameter   `json:"missingParameters"`
+	EffectiveImages     []EffectiveImage     `json:"effectiveImages"`
 }
 
 // Page is one page of a part list.
