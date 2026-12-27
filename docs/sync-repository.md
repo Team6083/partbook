@@ -36,7 +36,8 @@ One that can only preview and one that can apply, as in
 Copy everything in `examples/sync-repo`, including `.github/`, into the new
 repository. Before the first push:
 
-- set your source name in `partbook.yaml`;
+- set your source name in `partbook.yaml`, and `imageUrl` if parts will have
+  [images](partbook-sync.md#images) in a public repository;
 - **delete the sample records** (`categories/`, `templates/`, `companies/`,
   `parts/`), or they are written to your server;
 - set the version of the tool in

@@ -36,6 +36,8 @@ var folders = []string{Categories, Templates, Companies, Parts}
 type marker struct {
 	FormatVersion int    `yaml:"formatVersion"`
 	Source        string `yaml:"source"`
+	// ImageURL is the URL of a file of the repository, with {commit} and {path}.
+	ImageURL string `yaml:"imageUrl"`
 }
 
 // Problem is one thing that is wrong with the files.
@@ -70,16 +72,19 @@ type Repo struct {
 	Problems []Problem
 	// incomplete means that the state lacks records that could not be read.
 	incomplete bool
+
+	dir, imageURL string
+	images        []imageRef // those with a path that is usable
 }
 
 // Load reads the data directory dir. An error means that dir is not a usable
 // data directory at all; everything else is in Repo.Problems.
 func Load(dir string) (*Repo, error) {
-	source, err := loadMarker(dir)
+	m, err := loadMarker(dir)
 	if err != nil {
 		return nil, err
 	}
-	r := &Repo{Source: source, State: external.State{
+	r := &Repo{Source: m.Source, dir: dir, imageURL: m.ImageURL, State: external.State{
 		Categories: []external.Category{}, ParameterTemplates: []external.ParameterTemplate{},
 		Companies: []external.Company{}, Parts: []external.Part{},
 	}}
@@ -112,33 +117,37 @@ func Load(dir string) (*Repo, error) {
 	return r, nil
 }
 
-func loadMarker(dir string) (string, error) {
+func loadMarker(dir string) (m marker, err error) {
 	name := filepath.Join(dir, MarkerFile)
 	info, err := os.Lstat(name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("%s not found in %s: not a data directory (use --dir)", MarkerFile, dir)
+		return m, fmt.Errorf("%s not found in %s: not a data directory (use --dir)", MarkerFile, dir)
 	case err != nil:
-		return "", err
+		return m, err
 	case !info.Mode().IsRegular():
-		return "", fmt.Errorf("%s must be a regular file", name)
+		return m, fmt.Errorf("%s must be a regular file", name)
 	}
 	data, err := os.ReadFile(name)
 	if err != nil {
-		return "", err
+		return m, err
 	}
-	var m marker
 	if _, errs := decode(data, &m); len(errs) > 0 {
-		return "", fmt.Errorf("%s: %s", MarkerFile, errs[0].text())
+		return m, fmt.Errorf("%s: %s", MarkerFile, errs[0].text())
 	}
 	switch {
 	case m.FormatVersion != FormatVersion:
-		return "", fmt.Errorf("%s: formatVersion must be %d", MarkerFile, FormatVersion)
+		return m, fmt.Errorf("%s: formatVersion must be %d", MarkerFile, FormatVersion)
 	case !external.ValidSourceName(m.Source):
-		return "", fmt.Errorf("%s: source must be a source name: at most %d lowercase letters and digits, separated by . _ or -",
+		return m, fmt.Errorf("%s: source must be a source name: at most %d lowercase letters and digits, separated by . _ or -",
 			MarkerFile, external.MaxSourceLen)
 	}
-	return m.Source, nil
+	if m.ImageURL != "" {
+		if err := checkImageURL(m.ImageURL); err != nil {
+			return m, fmt.Errorf("%s: %w", MarkerFile, err)
+		}
+	}
+	return m, nil
 }
 
 func (e fieldError) text() string {
@@ -296,6 +305,7 @@ func (r *Repo) add(folder, path string, data []byte) {
 			p.Path, key = path, p.Key
 			p.Parameters = nonNil(p.Parameters)
 			r.State.Parts = append(r.State.Parts, p)
+			r.addImages()
 		}
 	}
 	if !parsed {

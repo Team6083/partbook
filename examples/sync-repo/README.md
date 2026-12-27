@@ -10,7 +10,7 @@ Setting the repository up is described in
 ## Folders
 
 ```
-partbook.yaml     names the source; do not change it
+partbook.yaml     names the source and where images are; do not change it
 categories/       one category per file
 templates/        one parameter template per file
 companies/        one company per file
@@ -20,6 +20,20 @@ parts/            one part per file, with its manufacturer and supplier parts
 A record is one `*.yaml` file. Subfolders and file names are free. The fields
 of each kind are described in
 [partbook-sync.md](https://github.com/Team6083/partbook/blob/main/docs/partbook-sync.md#files).
+
+### Images
+
+Put the image next to the file of the part (PNG, JPEG, GIF or WebP, up to
+5 MiB; about 800 pixels wide is plenty) and name it in the file:
+
+```yaml
+images:
+  - path: ./r-10k.jpg
+    alt: Resistor on tape
+```
+
+Anybody can see it, so use only pictures that may be published.
+[More](https://github.com/Team6083/partbook/blob/main/docs/partbook-sync.md#images)
 
 ## Changing data
 

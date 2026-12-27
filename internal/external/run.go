@@ -506,7 +506,12 @@ func (r *run) build(ctx context.Context, state State) error {
 			id, _ := v.id(p.object, field, imports.KindTemplates, key, "parameter template")
 			listed[j] = id.Hex()
 		}
+		images := make([]parts.Image, len(in.Images))
+		for j, im := range in.Images {
+			images[j] = parts.Image{URL: im.URL, Alt: im.Alt}
+		}
 		doc, specs, err := parts.BuildPart(parts.PartCreate{
+			Images:            images,
 			VariantParameters: listed,
 			Name:              in.Name, Description: in.Description, CategoryID: category, Unit: in.Unit,
 			TrackingMode: in.TrackingMode, IsTemplate: in.IsTemplate, VariantOfID: variantOf,
@@ -516,10 +521,6 @@ func (r *run) build(ctx context.Context, state State) error {
 		p.badUnit = in.Unit != nil && doc.Unit == nil
 		p.old = lookup(r.stored.parts, p.id)
 		doc.Meta = r.meta(p.object, oldMeta(p.old))
-		if p.old != nil {
-			// The state has no images: keep those of an adopted part.
-			doc.Images = p.old.Images
-		}
 		p.doc, p.specs = doc, specs
 		partsByID[p.id] = p
 	}

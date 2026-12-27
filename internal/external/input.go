@@ -85,13 +85,24 @@ type Part struct {
 	VariantOf    *string `json:"variantOf" yaml:"variantOf,omitempty"`
 	// VariantParameters are parameter template keys. Left out when empty:
 	// servers without the field reject it.
-	VariantParameters []string           `json:"variantParameters,omitempty" yaml:"variantParameters,omitempty"`
-	IsVirtual         *bool              `json:"isVirtual" yaml:"isVirtual,omitempty"`
-	IsPurchaseable    *bool              `json:"isPurchaseable" yaml:"isPurchaseable,omitempty"`
-	IsAssembly        *bool              `json:"isAssembly" yaml:"isAssembly,omitempty"`
+	VariantParameters []string `json:"variantParameters,omitempty" yaml:"variantParameters,omitempty"`
+	IsVirtual         *bool    `json:"isVirtual" yaml:"isVirtual,omitempty"`
+	IsPurchaseable    *bool    `json:"isPurchaseable" yaml:"isPurchaseable,omitempty"`
+	IsAssembly        *bool    `json:"isAssembly" yaml:"isAssembly,omitempty"`
+	// Images are left out when empty: servers without the field reject it.
+	Images            []Image            `json:"images,omitempty" yaml:"images,omitempty"`
 	Parameters        []ParameterValue   `json:"parameters" yaml:"parameters,omitempty"`
 	ManufacturerParts []ManufacturerPart `json:"manufacturerParts,omitempty" yaml:"manufacturerParts,omitempty"`
 	SupplierParts     []SupplierPart     `json:"supplierParts,omitempty" yaml:"supplierParts,omitempty"`
+}
+
+// Image is an image of a part. A file may give the path of an image in its
+// repository instead of the URL; partbook-sync makes the URL of it, and the
+// state has URLs only.
+type Image struct {
+	Path string  `json:"-" yaml:"path,omitempty"`
+	URL  string  `json:"url" yaml:"url,omitempty"`
+	Alt  *string `json:"alt" yaml:"alt,omitempty"`
 }
 
 // ParameterValue is a part's own value for a parameter template.

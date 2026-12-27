@@ -129,6 +129,10 @@ func TestWorkflowStructure(t *testing.T) {
 			t.Errorf("preview.yml: %q is there %d times", part, n)
 		}
 	}
+	// The URLs of images need the whole history.
+	if s := read(t, filepath.Join(templateDir, ".github/workflows/apply.yml")); strings.Count(s, "fetch-depth: 0") != 1 {
+		t.Error("apply.yml has no fetch-depth: 0")
+	}
 	if apply.Jobs["apply"].Environment != "partbook-apply" || apply.Jobs["apply"].If != "github.ref == 'refs/heads/main'" {
 		t.Errorf("apply job: %+v", apply.Jobs["apply"])
 	}
@@ -229,7 +233,7 @@ func requireToken(h http.Handler) http.Handler {
 }
 
 // applyRepo is a data repository as the apply job sees it: a remote that wants
-// the token, an author's clone to push from, and the job's shallow clone.
+// the token, an author's clone to push from, and the job's clone.
 type applyRepo struct {
 	t                *testing.T
 	s                *server
@@ -284,7 +288,7 @@ exec "$REAL" "$@"
 		Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(bare), "GIT_HTTP_EXPORT_ALL=1"}}
 	ts := httptest.NewServer(requireToken(backend))
 	t.Cleanup(ts.Close)
-	r.git(root, "clone", "--quiet", "--depth=1", "file://"+bare, r.job)
+	r.git(root, "clone", "--quiet", "file://"+bare, r.job)
 	r.git(r.job, "remote", "set-url", "origin", ts.URL+"/data.git")
 	return r
 }
@@ -398,6 +402,48 @@ git push --quiet origin main
 	expect(t, res, exitConflict, "version_conflict")
 	if len(calls) != 10 || r.version() != before+5 {
 		t.Errorf("calls: %q, version %d, was %d", calls, r.version(), before)
+	}
+}
+
+// An image is applied with the URL of the commit that changed it, and a later
+// commit does not change the part.
+func TestApplyScriptWithAnImage(t *testing.T) {
+	r := newApplyRepo(t)
+	put(t, r.author, "partbook.yaml", "formatVersion: 1\nsource: sample\nimageUrl: https://raw.example.com/{commit}/{path}\n")
+	put(t, r.author, samplePart, read(t, filepath.Join(r.author, samplePart))+"\nimages:\n  - path: ./r.png\n")
+	put(t, r.author, filepath.Join(filepath.Dir(samplePart), "r.png"), "\x89PNG\r\n\x1a\n")
+	r.push("image")
+	commit := r.git(r.author, "rev-parse", "HEAD")
+	res, _ := r.run("")
+	expect(t, res, exitOK)
+	image := func() any {
+		t.Helper()
+		for _, p := range r.s.items("/parts") {
+			if list := p["images"].([]any); len(list) > 0 {
+				return list[0].(obj)["url"]
+			}
+		}
+		return nil
+	}
+	want := "https://raw.example.com/" + commit + "/" + filepath.ToSlash(filepath.Dir(samplePart)) + "/r.png"
+	if got := image(); got != want {
+		t.Errorf("url %v, want %s", got, want)
+	}
+	put(t, r.author, "README.md", "changed")
+	r.push("other")
+	res, _ = r.run("")
+	expect(t, res, exitOK)
+	if got := image(); got != want {
+		t.Errorf("after another commit: %v", got)
+	}
+
+	// Not committed: nothing is sent.
+	put(t, r.author, filepath.Join(filepath.Dir(samplePart), "r.png"), "\x89PNG\r\n\x1a\nnew")
+	r.s.taken()
+	report := filepath.Join(t.TempDir(), "report.md")
+	expect(t, run(r.s.env(), "preview", "--dir", r.author, "--markdown", report), exitData, "images[0].path: the image is not committed", "nothing was sent")
+	if got := r.s.taken(); len(got) > 0 || !strings.Contains(read(t, report), "not committed") {
+		t.Errorf("requests %v, report %s", got, read(t, report))
 	}
 }
 

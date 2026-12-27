@@ -1,2 +1,4 @@
 formatVersion: 1
 source: sample
+# For images of parts, in a public repository:
+# imageUrl: https://raw.githubusercontent.com/<owner>/<repository>/{commit}/{path}

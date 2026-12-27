@@ -229,12 +229,14 @@ func (c *cli) send(method, suffix string, header map[string]string) (*external.R
 		return nil, exitFailed
 	}
 	if problems := repo.Check(); len(problems) > 0 {
-		printProblems(c.stderr, problems)
-		printf(c.stderr, "%d problems; nothing was sent\n", len(problems))
-		if !c.writeMarkdown(checkMarkdown(repo.Source, problems)) {
-			return nil, exitFailed
-		}
-		return nil, exitData
+		return nil, c.refuse(repo.Source, problems)
+	}
+	problems, err := repo.PinImages(c.ctx)
+	if err != nil {
+		return nil, c.fail(err)
+	}
+	if len(problems) > 0 {
+		return nil, c.refuse(repo.Source, problems)
 	}
 	client, err := newClient(c.getenv, c.redactor)
 	if err != nil {
@@ -264,6 +266,16 @@ func (c *cli) send(method, suffix string, header map[string]string) (*external.R
 		return nil, c.fail(errors.New("the server did not answer with a report"))
 	}
 	return &rep, exitOK
+}
+
+// refuse reports problems of the files, which are then not sent.
+func (c *cli) refuse(source string, problems []syncrepo.Problem) int {
+	printProblems(c.stderr, problems)
+	printf(c.stderr, "%d problems; nothing was sent\n", len(problems))
+	if !c.writeMarkdown(checkMarkdown(source, problems)) {
+		return exitFailed
+	}
+	return exitData
 }
 
 // writeMarkdown writes the report file, if one is wanted.

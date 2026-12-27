@@ -2842,6 +2842,11 @@ components:
         isVirtual: {type: [boolean, "null"]}
         isPurchaseable: {type: [boolean, "null"]}
         isAssembly: {type: [boolean, "null"]}
+        images:
+          type: [array, "null"]
+          maxItems: 1
+          description: The part's own images; left out it has none.
+          items: {$ref: "#/components/schemas/PartImageInput"}
         parameters:
           type: array
           maxItems: 500
