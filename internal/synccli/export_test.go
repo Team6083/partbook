@@ -127,10 +127,11 @@ func fill(s *server) data {
 	d.template = s.create("/parts", obj{"name": "Resistor", "categoryId": d.resistors, "isTemplate": true,
 		"variantParameters": []string{ohm, note, rohs}, "parameters": []obj{{"templateId": pack, "value": "0402"}}})
 	variant := s.create("/parts", obj{"name": "Widget", "categoryId": d.resistors, "variantOfId": d.template, "unit": "m",
+		"images":      []obj{{"url": "https://acme.example.com/w.png", "alt": "0805"}},
 		"description": "0805", "trackingMode": "packaged", "isPurchaseable": false, "isAssembly": true, "isVirtual": true,
 		"parameters": []obj{{"templateId": ohm, "value": "1 1/4", "unit": "kohm"}, {"templateId": note, "value": "1e3"},
 			{"templateId": rohs, "value": "true"}}})
-	s.create("/parts", obj{"name": "widget", "categoryId": d.resistors})
+	s.create("/parts", obj{"name": "widget", "categoryId": d.resistors, "images": []obj{{"url": "https://acme.example.com/v.png"}}})
 	d.chinese = s.create("/parts", obj{"name": "電容", "categoryId": d.lower})
 
 	mp := s.create("/parts/"+variant+"/manufacturer-parts", obj{"companyId": acme, "mpn": "0805", "url": "https://acme.example.com/p",

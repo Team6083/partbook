@@ -586,7 +586,7 @@ func TestExternalAdoption(t *testing.T) {
 	adopting := func(o obj, version int) obj { return obj{"id": o["id"], "version": version} }
 	state["categories"] = []any{obj{"key": "cat", "path": "c.yaml", "name": "Cat", "adopt": adopting(cat, 1)}}
 	state["companies"] = []any{obj{"key": "co", "path": "co.yaml", "name": "Co", "isSupplier": true, "adopt": adopting(co, 1)}}
-	state["parts"] = []any{obj{"key": "part", "path": "p.yaml", "name": "Renamed", "category": "cat", "adopt": adopting(part, 1)}}
+	state["parts"] = []any{obj{"key": "part", "path": "p.yaml", "name": "Renamed", "category": "cat", "images": images, "adopt": adopting(part, 1)}}
 
 	before := e.dump()
 	rep := e.preview("?maxRemovals=0", state)
@@ -617,7 +617,7 @@ func TestExternalAdoption(t *testing.T) {
 			!reflect.DeepEqual(now["createdBy"], was["createdBy"]) || now["version"] != float64(2) || now["managedBy"] == nil {
 			t.Errorf("%s: %d %v", path, code, now)
 		}
-		// A record has no images: the part keeps its own.
+		// Images go through the state.
 		if path == "/parts/" && !reflect.DeepEqual(now["images"], images) {
 			t.Errorf("images after adoption: %v", now["images"])
 		}

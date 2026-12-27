@@ -533,6 +533,9 @@ func (s *selection) records(bindings map[string][]catalog.EffectiveParameterView
 		for _, id := range p.VariantParameters {
 			r.VariantParameters = append(r.VariantParameters, keys[id])
 		}
+		for _, im := range p.Images {
+			r.Images = append(r.Images, external.Image{URL: im.URL, Alt: im.Alt})
+		}
 		for _, v := range p.Parameters {
 			r.Parameters = append(r.Parameters, external.ParameterValue{Template: keys[v.TemplateID], Value: v.Value, Unit: v.Unit})
 		}
@@ -652,8 +655,7 @@ const (
 	takeoverNote = "Note: the next apply of these files takes the objects over for good: from then on\n" +
 		"they are changed only in the files, and there is no way back. Preview first.\n"
 	noAdoptNote = "Note: without adopt these files are for a server that does not have this data;\n" +
-		"applying them where they came from fails with \"duplicate\" errors.\n" +
-		"Images of parts are not written: the other server will not have them.\n"
+		"applying them where they came from fails with \"duplicate\" errors.\n"
 )
 
 func (c *cli) export() int {

@@ -83,6 +83,9 @@ func (n keyNames) record(doc store.Doc, bindings []catalog.CategoryParameter) an
 		for _, id := range d.VariantParameters {
 			r.VariantParameters = append(r.VariantParameters, n.name(id))
 		}
+		for _, im := range d.Images {
+			r.Images = append(r.Images, Image{URL: im.URL, Alt: im.Alt})
+		}
 		for _, p := range d.Parameters {
 			r.Parameters = append(r.Parameters, ParameterValue{Template: n.name(p.TemplateID), Value: p.Value, Unit: p.Unit})
 		}

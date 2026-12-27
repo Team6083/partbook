@@ -42,6 +42,8 @@ parts/            one part per file, with its manufacturer and supplier parts
   source: sample
   ```
 
+  `imageUrl` is optional, for [images](#images) in the repository.
+
 - A record is one `*.yaml` file. The top folder says what it is. Subfolders are
   free and mean nothing; for example, parts foldered by category let you set
   code owners per folder. A missing folder is an empty list.
@@ -174,6 +176,47 @@ check digit, not all zeros. It needs a server and a `partbook-sync` that both kn
 update the server first. Quote it. `partbook-sync` reads the text as
 written either way, but other YAML tools read an unquoted barcode as a number
 and drop its leading zeros.
+
+### Images
+
+A part can have one image, a file in the repository or an address elsewhere:
+
+```yaml
+images:
+  - path: ./r-10k.jpg     # relative to this file
+    alt: Resistor on tape # optional, up to 200 characters
+```
+
+```yaml
+images:
+  - url: https://example.com/r-10k.jpg
+```
+
+- partbook stores addresses only, so `path` needs a pattern for them in
+  `partbook.yaml`. On GitHub:
+
+  ```yaml
+  imageUrl: https://raw.githubusercontent.com/<owner>/<repository>/{commit}/{path}
+  ```
+
+  `{commit}` becomes the last commit that changed the image and `{path}` its
+  path in the repository. So the part changes when its image does, not with
+  every commit.
+- **Anybody can see the image.** Browsers load it without signing in, so this
+  works for a public repository only; mind the rights to pictures of
+  manufacturers and shops. For a private one use `url`.
+- The file is a PNG, JPEG, GIF or WebP image of at most 5 MiB inside the data
+  directory. Git LFS, conversions by
+  `.gitattributes` and symbolic links are not supported. Small images load
+  faster in lists: about 800 pixels wide is plenty.
+- A variant without `images` shows the image of its template part.
+- `check` looks at the files only. `preview` and `apply` need `git`, the image
+  committed, and the whole history (`fetch-depth: 0` with `actions/checkout`).
+  A repository made from an older template needs that added to its `apply.yml`
+  first: otherwise the pull request passes and the apply fails.
+  The address works once the commit is pushed.
+- `images` needs a server and a `partbook-sync` that both know the field; update
+  the server first. `export` writes the images of parts as `url`.
 
 ## Commands
 
@@ -312,8 +355,7 @@ for good: they keep their ids, are changed only in the files from then on, and
 cannot be handed back to partbook. Preview before merging. With `--no-adopt`
 the field is left out, to load the files into **another** server that does not
 have this data; applying them where they came from would fail with `duplicate`
-errors. Files have no `images`, so the other server will not have those of the
-parts.
+errors.
 
 - Keys are made from names, and for manufacturer and supplier parts from the
   part's key and the MPN or SKU. Where nothing is left (a name in Chinese, a
