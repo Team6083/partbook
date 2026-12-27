@@ -29,6 +29,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # All branches, for the merge.
+          fetch-depth: 0
+      # GitHub's own merge commit can still be the one with the old base branch
+      # after the base branch of the pull request was changed.
+      - name: Merge into the current base branch
+        shell: bash
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git checkout --quiet --detach "refs/remotes/origin/$BASE_REF"
+          if ! git -c user.name=preview -c user.email=preview@localhost merge --no-edit "$HEAD_SHA"; then
+            echo "::error::The pull request cannot be merged into $BASE_REF."
+            exit 1
+          fi
       - uses: ./.github/actions/setup-partbook-sync
       - name: Check the files
         run: partbook-sync check
@@ -48,6 +63,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # All branches, for the merge.
+          fetch-depth: 0
+      # GitHub's own merge commit can still be the one with the old base branch
+      # after the base branch of the pull request was changed.
+      - name: Merge into the current base branch
+        shell: bash
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git checkout --quiet --detach "refs/remotes/origin/$BASE_REF"
+          if ! git -c user.name=preview -c user.email=preview@localhost merge --no-edit "$HEAD_SHA"; then
+            echo "::error::The pull request cannot be merged into $BASE_REF."
+            exit 1
+          fi
       - uses: ./.github/actions/setup-partbook-sync
       - name: Preview
         shell: bash
@@ -72,13 +102,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           report="$RUNNER_TEMP/preview.md"
           body="$RUNNER_TEMP/comment.md"
+          # Unknown when the checkout failed.
+          base="$(git rev-parse --verify --quiet "refs/remotes/origin/$BASE_REF" || echo unknown)"
           {
             echo '<!-- partbook-preview -->'
-            printf 'Preview of merging commit %s.\n\n' "$HEAD_SHA"
+            printf 'Preview of merging commit %s into %s (%s).\n\n' "$HEAD_SHA" "$BASE_REF" "$base"
             if [ -f "$report" ]; then
               cat "$report"
             else
