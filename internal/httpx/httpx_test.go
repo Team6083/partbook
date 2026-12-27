@@ -278,9 +278,9 @@ type unknownTarget struct {
 	Items []*struct {
 		Value string `json:"value"`
 	} `json:"items"` // shadows unknownEmbedded.Hidden
-	Opaque optional.Optional[unknownLeaf] `json:"opaque"`
-	Ptr    *unknownLeaf                   `json:"ptr"`
-	ByKey  map[string]unknownLeaf         `json:"byKey"`
+	Opt   optional.Optional[unknownLeaf] `json:"opt"`
+	Ptr   *unknownLeaf                   `json:"ptr"`
+	ByKey map[string]unknownLeaf         `json:"byKey"`
 }
 
 func TestDecodeJSONUnknownFieldPaths(t *testing.T) {
@@ -292,7 +292,7 @@ func TestDecodeJSONUnknownFieldPaths(t *testing.T) {
 		{`{"NAME":"n","Items":[{"VALUE":"v"}]}`, nil}, // case-insensitive, like encoding/json
 		{`{"z":1,"items":[{"value":"a"},{"old":1,"b":2}],"ptr":{"old":1,"new":2},"a":3}`,
 			[]string{"z", "items[1].old", "items[1].b", "ptr.new", "a"}},
-		{`{"byKey":{"k":{"q":1}},"opaque":{"old":1,"whatever":2},"x":null}`, []string{"byKey.k.q", "x"}},
+		{`{"byKey":{"k":{"q":1}},"opt":{"old":1,"whatever":2},"x":null}`, []string{"byKey.k.q", "opt.whatever", "x"}},
 		{`{"unknownEmbedded":{}}`, []string{"unknownEmbedded"}},
 	}
 	for _, tt := range tests {

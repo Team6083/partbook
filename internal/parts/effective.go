@@ -26,6 +26,8 @@ type Env struct {
 	// VariantParameters maps the id of a template part to the templates its
 	// variants fill in.
 	VariantParameters map[bson.ObjectID][]bson.ObjectID
+	// TemplateImages maps the id of a template part to its images.
+	TemplateImages map[bson.ObjectID][]Image
 }
 
 // Effective computes the effective and the missing parameters of p.

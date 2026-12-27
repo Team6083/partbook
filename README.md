@@ -261,6 +261,11 @@ and no roles there, and 403 `missing_role` everywhere else.
   are the bindings from the root down to it; a variant part shows its template
   part's values for the other parameters than its own, each marked with its source
   (`own` or `template`). Nothing inherited is written to the database.
+- **Images are links.** A part's `images` (at most one for now) hold an https
+  URL and an optional text. partbook checks the form of the URL only; it stores
+  no files and never fetches the image. `effectiveImages` is what to show: the
+  part's own images, or those of its template part for a variant that has none.
+  Unlike parameter values, a variant may have its own in place of those.
 - **Missing required parameters do not block writes.** A part response lists
   `missingParameters`, and `GET /parts` can filter on them. A template part
   does not list those of its `variantParameters`, which it leaves to its

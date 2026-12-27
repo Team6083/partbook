@@ -107,7 +107,7 @@ func (s *Service) run(ctx context.Context, raw *RawQuery) (*Page, error) {
 	out := &Page{Items: make([]PartListItem, len(page)), NextCursor: next}
 	for i, c := range page {
 		out.Items[i] = PartListItem{
-			PartRead:          PartRead{PartView: c.Part.View(), EffectiveParameters: c.Eff, MissingParameters: c.Missing},
+			PartRead:          c.read(),
 			ManufacturerParts: mps[c.Part.ID],
 			VariantCounts:     counts[c.Part.ID],
 		}

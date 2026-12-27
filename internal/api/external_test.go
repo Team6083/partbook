@@ -579,7 +579,8 @@ func TestExternalAdoption(t *testing.T) {
 	}
 	cat := create("/categories", obj{"name": "Cat"})
 	co := create("/companies", obj{"name": "Co", "isSupplier": true})
-	part := create("/parts", obj{"name": "Part", "categoryId": cat["id"]})
+	images := []any{obj{"url": "https://example.com/p.png", "alt": "front"}}
+	part := create("/parts", obj{"name": "Part", "categoryId": cat["id"], "images": images})
 
 	state := emptyState()
 	adopting := func(o obj, version int) obj { return obj{"id": o["id"], "version": version} }
@@ -615,6 +616,10 @@ func TestExternalAdoption(t *testing.T) {
 		if code != 200 || now["id"] != was["id"] || now["createdAt"] != was["createdAt"] ||
 			!reflect.DeepEqual(now["createdBy"], was["createdBy"]) || now["version"] != float64(2) || now["managedBy"] == nil {
 			t.Errorf("%s: %d %v", path, code, now)
+		}
+		// A record has no images: the part keeps its own.
+		if path == "/parts/" && !reflect.DeepEqual(now["images"], images) {
+			t.Errorf("images after adoption: %v", now["images"])
 		}
 		code, out := e.callH("PATCH", path+was["id"].(string), "carol", obj{"name": "x"}, map[string]string{"If-Match": `"2"`})
 		errBody(t, code, 409, "managed_externally", out)

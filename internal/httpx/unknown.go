@@ -38,10 +38,14 @@ var unmarshalerType = reflect.TypeFor[json.Unmarshaler]()
 
 // findUnknown appends to out the paths of the keys in raw that a value of
 // type t has no field for. A value of another shape than t is left alone, and
-// so is a type that decodes itself.
+// so is a type that decodes itself, optional.Optional excepted.
 func findUnknown(raw json.RawMessage, t reflect.Type, path string, out *[]string) {
 	for t.Kind() == reflect.Pointer && !t.Implements(unmarshalerType) {
 		t = t.Elem()
+	}
+	if o, ok := reflect.Zero(t).Interface().(interface{ JSONValueType() reflect.Type }); ok {
+		findUnknown(raw, o.JSONValueType(), path, out) // optional.Optional
+		return
 	}
 	if t.Implements(unmarshalerType) || reflect.PointerTo(t).Implements(unmarshalerType) {
 		return

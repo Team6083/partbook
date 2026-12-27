@@ -15,6 +15,15 @@ const MaxURLLen = 2000
 // or control characters, a host, and scheme https (or http as well when
 // allowHTTP). The URL is never fetched, so any host is accepted.
 func URL(f *FieldErrors, field, v string, allowHTTP bool) {
+	checkURL(f, field, v, allowHTTP, MaxURLLen)
+}
+
+// HTTPSURL is URL for https only, with at most max runes.
+func HTTPSURL(f *FieldErrors, field, v string, max int) {
+	checkURL(f, field, v, false, max)
+}
+
+func checkURL(f *FieldErrors, field, v string, allowHTTP bool, max int) {
 	allowed := "https"
 	if allowHTTP {
 		allowed = "http or https"
@@ -24,8 +33,8 @@ func URL(f *FieldErrors, field, v string, allowHTTP bool) {
 	case v == "":
 		f.Add(field, FieldRequired, "must not be empty; use null for no value")
 		return
-	case utf8.RuneCountInString(v) > MaxURLLen:
-		f.Add(field, FieldTooLong, fmt.Sprintf("must be at most %d characters", MaxURLLen))
+	case utf8.RuneCountInString(v) > max:
+		f.Add(field, FieldTooLong, fmt.Sprintf("must be at most %d characters", max))
 		return
 	case strings.IndexFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
 		bad("must not contain whitespace or control characters")

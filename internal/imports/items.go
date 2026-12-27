@@ -121,7 +121,7 @@ type partUpdate struct {
 	VariantOfRef *string      `json:"variantOfRef"`
 	Parameters   *[]paramItem `json:"parameters"`
 	// VariantParameters shadows PartPatch.VariantParameters. It is decoded
-	// later: optional.Optional would ignore unknown fields of the entries.
+	// later, by listPatch, which tells null from a list.
 	VariantParameters json.RawMessage `json:"variantParameters"`
 }
 

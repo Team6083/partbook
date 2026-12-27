@@ -40,6 +40,7 @@ type PartCreate struct {
 	IsVirtual         *bool            `json:"isVirtual"`
 	IsPurchaseable    *bool            `json:"isPurchaseable"`
 	IsAssembly        *bool            `json:"isAssembly"`
+	Images            []Image          `json:"images"`
 	Parameters        []ParameterInput `json:"parameters"`
 }
 
@@ -61,6 +62,8 @@ type PartPatch struct {
 	IsVirtual         optional.Optional[bool]     `json:"isVirtual"`
 	IsPurchaseable    optional.Optional[bool]     `json:"isPurchaseable"`
 	IsAssembly        optional.Optional[bool]     `json:"isAssembly"`
+	// Images replaces the whole list.
+	Images optional.Optional[[]Image] `json:"images"`
 }
 
 // ParameterPut is the input of SetParameter (PUT /parts/{id}/parameters/{templateId}).
@@ -180,6 +183,7 @@ func BuildPart(in PartCreate) (*Part, []ParameterSpec, error) {
 		seen[tid] = true
 		specs = append(specs, ParameterSpec{i, tid, p.Value, p.Unit})
 	}
+	checkImages(&f, in.Images)
 	flag := func(v *bool, def bool) bool {
 		if v == nil {
 			return def
@@ -201,6 +205,7 @@ func BuildPart(in PartCreate) (*Part, []ParameterSpec, error) {
 		IsTemplate: isTemplate, VariantOfID: variantOf, VariantParameters: listed,
 		IsVirtual: flag(in.IsVirtual, DefaultIsVirtual), IsPurchaseable: flag(in.IsPurchaseable, DefaultIsPurchaseable),
 		IsAssembly: flag(in.IsAssembly, DefaultIsAssembly), Status: StatusActive, Parameters: []Parameter{},
+		Images: copyImages(in.Images),
 	}
 	if err := f.Err(); err != nil {
 		return p, specs, err
@@ -350,6 +355,10 @@ func validatePatch(in PartPatch) (patchInput, error) {
 	if in.VariantParameters.HasValue() {
 		pi.variantParameters = parseList(&f, in.VariantParameters.Value)
 	}
+	notNull("images", in.Images.Set, in.Images.Null)
+	if in.Images.HasValue() {
+		checkImages(&f, in.Images.Value)
+	}
 	if in.VariantOfID.HasValue() {
 		if id, ok := parseObjectID(&f, "variantOfId", in.VariantOfID.Value, "part"); ok {
 			pi.variantOf = &id
@@ -428,6 +437,9 @@ func (s *Service) applyPatch(ctx context.Context, p *Part, in PartPatch, pi patc
 	}
 	if in.IsAssembly.HasValue() {
 		p.IsAssembly = in.IsAssembly.Value
+	}
+	if in.Images.HasValue() {
+		p.Images = copyImages(in.Images.Value)
 	}
 
 	catChanged := p.CategoryID != old.CategoryID
