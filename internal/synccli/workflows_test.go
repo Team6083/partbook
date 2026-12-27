@@ -122,6 +122,13 @@ func TestWorkflowStructure(t *testing.T) {
 	if !strings.Contains(raw, "HEAD_SHA: ${{ github.event.pull_request.head.sha }}") {
 		t.Error("preview.yml does not pass the head commit to the comment")
 	}
+	// The merge needs the branches, and the script test sets BASE_REF itself.
+	// The comment names the base branch too.
+	for part, want := range map[string]int{"fetch-depth: 0": 2, "BASE_REF: ${{ github.event.pull_request.base.ref }}": 3} {
+		if n := strings.Count(raw, part); n != want {
+			t.Errorf("preview.yml: %q is there %d times", part, n)
+		}
+	}
 	if apply.Jobs["apply"].Environment != "partbook-apply" || apply.Jobs["apply"].If != "github.ref == 'refs/heads/main'" {
 		t.Errorf("apply job: %+v", apply.Jobs["apply"])
 	}
@@ -493,18 +500,32 @@ fi
 `
 
 func TestCommentScript(t *testing.T) {
-	need(t, "bash", "jq")
+	need(t, "bash", "git", "jq")
 	argv := script(t, "preview.yml", "preview", "Comment on the pull request")
 	const (
 		nasty  = "## partbook preview\n\n`a` \"b\" 'c' $(touch injected) ${HOME} `touch injected` %s \\n\n@"
 		marker = "<!-- partbook-preview -->\n"
 		head   = "0123456789abcdef0123456789abcdef01234567"
-		commit = "Preview of merging commit " + head + ".\n\n"
 		bot    = "github-actions[bot]"
 		pull   = "GET repos/o/r/pulls/7"
 		list   = "GET repos/o/r/issues/7/comments"
 		post   = "POST repos/o/r/issues/7/comments"
 	)
+	// The job's checkout, for the commit of the base branch.
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		res := execute(t, repo, []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"},
+			append([]string{"git", "-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...)
+		if res.code != 0 {
+			t.Fatalf("git %v: %s", args, res.stderr)
+		}
+		return strings.TrimSpace(res.stdout)
+	}
+	git("init", "--quiet")
+	git("commit", "--quiet", "--allow-empty", "-m", "base")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	commit := "Preview of merging commit " + head + " into main (" + git("rev-parse", "HEAD") + ").\n\n"
 	comment := func(id int, login, body string) obj {
 		return obj{"id": id, "user": obj{"login": login}, "body": body}
 	}
@@ -536,9 +557,9 @@ func TestCommentScript(t *testing.T) {
 			put(t, stub, "pull.json", `{"state": "open"}`)
 			put(t, temp, "preview.md", nasty)
 			summary := filepath.Join(temp, "summary")
-			env := []string{"PATH=" + stub + ":" + os.Getenv("PATH"), "STUB=" + stub, "RUNNER_TEMP=" + temp, "HEAD_SHA=" + head,
+			env := []string{"PATH=" + stub + ":" + os.Getenv("PATH"), "STUB=" + stub, "RUNNER_TEMP=" + temp, "HEAD_SHA=" + head, "BASE_REF=main",
 				"GITHUB_STEP_SUMMARY=" + summary, "GITHUB_REPOSITORY=o/r", "PR_NUMBER=7", "GH_TOKEN=gh-token"}
-			expect(t, execute(t, temp, env, argv...), 0)
+			expect(t, execute(t, repo, env, argv...), 0)
 			if got, want := read(t, filepath.Join(stub, "calls")), list+"\n"+pull+"\n"+tt.want+"\n"; got != want {
 				t.Errorf("calls %q, want %q", got, want)
 			}
@@ -547,15 +568,21 @@ func TestCommentScript(t *testing.T) {
 					t.Errorf("%s: %q", file, got)
 				}
 			}
-			if _, err := os.Stat(filepath.Join(temp, "injected")); err == nil {
+			if _, err := os.Stat(filepath.Join(repo, "injected")); err == nil {
 				t.Error("the report was run")
+			}
+
+			// The checkout failed.
+			expect(t, execute(t, temp, env, argv...), 0)
+			if got := read(t, filepath.Join(stub, "body")); !strings.Contains(got, " into main (unknown).\n") {
+				t.Errorf("body %q", got)
 			}
 
 			// Without a report the preview failed before writing one.
 			if err := os.Remove(filepath.Join(temp, "preview.md")); err != nil {
 				t.Fatal(err)
 			}
-			expect(t, execute(t, temp, env, argv...), 0)
+			expect(t, execute(t, repo, env, argv...), 0)
 			if got := read(t, filepath.Join(stub, "body")); !strings.HasPrefix(got, marker+commit) || !strings.Contains(got, "The preview failed") {
 				t.Errorf("body %q", got)
 			}
@@ -565,7 +592,7 @@ func TestCommentScript(t *testing.T) {
 			if err := os.Remove(filepath.Join(stub, "calls")); err != nil {
 				t.Fatal(err)
 			}
-			expect(t, execute(t, temp, env, argv...), 0)
+			expect(t, execute(t, repo, env, argv...), 0)
 			if got := read(t, filepath.Join(stub, "calls")); got != list+"\n"+pull+"\n" {
 				t.Errorf("calls for a closed pull request: %q", got)
 			}
@@ -574,8 +601,61 @@ func TestCommentScript(t *testing.T) {
 			if err := os.Remove(filepath.Join(stub, "pull.json")); err != nil {
 				t.Fatal(err)
 			}
-			if got := execute(t, temp, env, argv...); got.code == 0 {
+			if got := execute(t, repo, env, argv...); got.code == 0 {
 				t.Errorf("the step passes although the state is unknown: %+v", got)
+			}
+		})
+	}
+}
+
+// The job starts at a merge commit with the old base branch, as GitHub leaves it
+// after the base branch of a pull request was changed.
+func TestMergeScript(t *testing.T) {
+	need(t, "bash", "git")
+	for _, jobName := range []string{"check", "preview"} {
+		t.Run(jobName, func(t *testing.T) {
+			argv := script(t, "preview.yml", jobName, "Merge into the current base branch")
+			root := t.TempDir()
+			remote, checkout := filepath.Join(root, "remote"), filepath.Join(root, "job")
+			base := []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+			git := func(dir string, args ...string) string {
+				t.Helper()
+				args = append([]string{"git", "-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)
+				res := execute(t, dir, base, args...)
+				if res.code != 0 {
+					t.Fatalf("%v: %s", args, res.stderr)
+				}
+				return strings.TrimSpace(res.stdout)
+			}
+			commit := func(branch, from, file, content string) {
+				t.Helper()
+				git(remote, "checkout", "--quiet", "-B", branch, from)
+				put(t, remote, file, content)
+				git(remote, "add", "-A")
+				git(remote, "commit", "--quiet", "-m", branch)
+			}
+			git(root, "init", "--quiet", "--initial-branch=main", remote)
+			put(t, remote, "first", "first")
+			git(remote, "add", "-A")
+			git(remote, "commit", "--quiet", "-m", "first")
+			commit("old-base", "main", "old", "old")
+			commit("head", "main", "change", "change")
+			commit("conflict", "main", "change", "other")
+			git(remote, "checkout", "--quiet", "-B", "stale", "old-base")
+			git(remote, "merge", "--quiet", "--no-edit", "head")
+			commit("main", "main", "newest", "newest")
+			env := append(slices.Clone(base), "HEAD_SHA="+git(remote, "rev-parse", "head"))
+			// As with a fork: the head is only in the history of the merge commit.
+			git(remote, "branch", "--quiet", "-D", "head")
+			git(root, "clone", "--quiet", "--branch=stale", remote, checkout)
+
+			expect(t, execute(t, checkout, append(env, "BASE_REF=main"), argv...), 0)
+			if got := git(checkout, "ls-files"); got != "change\nfirst\nnewest" {
+				t.Errorf("files: %q", got)
+			}
+			res := execute(t, checkout, append(env, "BASE_REF=conflict"), argv...)
+			if res.code == 0 || !strings.Contains(res.stdout, "::error::The pull request cannot be merged into conflict.") {
+				t.Errorf("conflict: %+v", res)
 			}
 		})
 	}
