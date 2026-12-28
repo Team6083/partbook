@@ -140,7 +140,7 @@ func TestGTINLookup(t *testing.T) {
 	}
 
 	for q, want := range map[string][]string{
-		upcA:             {"box", "named 012345678905", "one"}, // box by its inactive supplier part
+		upcA:             {"named 012345678905", "box", "one"}, // box by its inactive supplier part
 		ean13:            {"box", "one"},
 		gtin14:           {"box", "one"},
 		ean8:             {"eight"},

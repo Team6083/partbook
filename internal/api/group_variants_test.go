@@ -337,8 +337,13 @@ func TestGroupVariantsQueryCount(t *testing.T) {
 		if got := e.operations("/parts?groupVariants=false" + q); !reflect.DeepEqual(got, plain) {
 			t.Errorf("%s: groupVariants=false: %v, want %v", q, got, plain)
 		}
-		if n := plain["command "+store.Parts]; n != 0 {
-			t.Errorf("%s: the plain list aggregates %d times", q, n)
+		// Only the relevance sort, the default with q, takes an aggregation.
+		want := 0
+		if strings.Contains(q, "q=") {
+			want = 1
+		}
+		if n := plain["command "+store.Parts]; n != want {
+			t.Errorf("%s: the plain list aggregates %d times, want %d", q, n, want)
 		}
 		before[q] = e.operations("/parts?groupVariants=true" + q)
 	}

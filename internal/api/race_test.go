@@ -610,3 +610,49 @@ func TestConcurrentTemplateValueAndList(t *testing.T) {
 		}
 	}
 }
+
+// A company renamed while an mpn of its changes: both compute the text of the
+// part from the other's old data, so they must conflict on the part.
+func TestConcurrentCompanyRenameAndMPNChange(t *testing.T) {
+	e := newEnv(t)
+	cat := e.category("c", nil)
+	for round := range 16 {
+		co := e.company(fmt.Sprintf("maker %d", round), true, false)
+		part := e.newPart(fmt.Sprintf("p%d", round), cat, nil)
+		mp := e.mpart(part, co, fmt.Sprintf("old %d", round), nil)
+		rename, change := e.race(round,
+			func() (int, obj) {
+				return e.callQuiet("PATCH", path("/companies", co), obj{"version": 1, "name": fmt.Sprintf("renamed %d", round)})
+			},
+			func() (int, obj) {
+				return e.callQuiet("PATCH", path("/manufacturer-parts", mp), obj{"version": 1, "mpn": fmt.Sprintf("new %d", round)})
+			})
+		if rename.code != 200 || change.code != 200 {
+			t.Fatalf("round %d: %d %v / %d %v", round, rename.code, rename.body, change.code, change.body)
+		}
+		e.requireFresh()
+	}
+}
+
+// A template part's value changes while a variant of it is created: the variant
+// must not keep the old value in its text.
+func TestConcurrentTemplateValueAndNewVariant(t *testing.T) {
+	e := newEnv(t)
+	cat := e.category("c", nil)
+	material := e.template(obj{"name": "Material", "type": "text"})
+	for round := range 16 {
+		tmpl := e.newPart(fmt.Sprintf("t%d", round), cat, obj{"isTemplate": true,
+			"parameters": []obj{{"templateId": material["id"], "value": "old"}}})
+		put, create := e.race(round,
+			func() (int, obj) {
+				return e.callQuiet("PUT", paramPath(tmpl, material), obj{"version": 1, "value": "new"})
+			},
+			func() (int, obj) {
+				return e.callQuiet("POST", "/parts", obj{"name": fmt.Sprintf("v%d", round), "categoryId": cat["id"], "variantOfId": tmpl["id"]})
+			})
+		if put.code != 200 || create.code != 201 {
+			t.Fatalf("round %d: %d %v / %d %v", round, put.code, put.body, create.code, create.body)
+		}
+		e.requireFresh()
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/team6083/partbook/internal/domain"
 	"github.com/team6083/partbook/internal/optional"
 	"github.com/team6083/partbook/internal/pagination"
+	"github.com/team6083/partbook/internal/search"
 	"github.com/team6083/partbook/internal/store"
 	"github.com/team6083/partbook/internal/units"
 )
@@ -263,7 +264,10 @@ func (s *Service) CreateSupplierPart(ctx context.Context, actor store.Actor, par
 				return err
 			}
 		}
-		return s.st.Insert(ctx, supplierPartKind, actor, p)
+		if err := s.st.Insert(ctx, supplierPartKind, actor, p); err != nil {
+			return err
+		}
+		return search.Refresh(ctx, s.st, pid)
 	})
 	if err != nil {
 		return nil, err
@@ -337,7 +341,8 @@ func (s *Service) UpdateSupplierPart(ctx context.Context, actor store.Actor, id 
 	if unitErr != nil {
 		return nil, unitErr
 	}
-	return store.Update(ctx, s.st, supplierPartKind, actor, oid, version,
+	partOf := func(p *SupplierPart) bson.ObjectID { return p.PartID }
+	return updatePartNumber(ctx, s, supplierPartKind, actor, oid, version, partOf,
 		func(ctx context.Context, p *SupplierPart) (store.Extra, error) {
 			old := *p
 			if in.SKU.Set {
@@ -527,5 +532,6 @@ func (s *Service) DeleteSupplierPart(ctx context.Context, actor store.Actor, id 
 	if !ok {
 		return apierr.NotFound("supplier part not found")
 	}
-	return store.Delete(ctx, s.st, supplierPartKind, actor, oid, version, store.DeleteHooks[*SupplierPart]{})
+	partOf := func(p *SupplierPart) bson.ObjectID { return p.PartID }
+	return deletePartNumber(ctx, s, supplierPartKind, actor, oid, version, partOf, nil)
 }

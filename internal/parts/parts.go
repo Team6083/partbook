@@ -88,6 +88,10 @@ type Part struct {
 	Links      []Link      `bson:"links"`
 	Status     string      `bson:"status"`
 	Parameters []Parameter `bson:"parameters"` // own values only, sorted by templateId
+	// SearchText is what q searches, kept by package search. It is here so
+	// that a write, which replaces the whole document, keeps it. Never in the
+	// API (not in PartView).
+	SearchText string `bson:"searchText"`
 }
 
 // Parameter is one own parameter value of a part.

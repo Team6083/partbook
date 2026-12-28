@@ -31,6 +31,7 @@ import (
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/domain"
 	"github.com/team6083/partbook/internal/pagination"
+	"github.com/team6083/partbook/internal/search"
 	"github.com/team6083/partbook/internal/store"
 )
 
@@ -97,6 +98,53 @@ func loadRef[T any](ctx context.Context, s *Service, k store.Kind, id bson.Objec
 		return zero, false, err
 	}
 	return doc, true, nil
+}
+
+// updatePartNumber is store.Update of a manufacturer or supplier part that also
+// brings the search text of its part up to date.
+func updatePartNumber[T store.Doc](ctx context.Context, s *Service, k store.Kind, actor store.Actor, id bson.ObjectID, version int,
+	partOf func(T) bson.ObjectID, mutate func(ctx context.Context, doc T) (store.Extra, error)) (T, error) {
+	var updated T
+	err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
+		var err error
+		updated, err = store.Update(ctx, s.st, k, actor, id, version, mutate)
+		if err != nil || updated.Common().Version == version { // failed, or nothing changed
+			return err
+		}
+		// The text can stay as it is, and then only this write of the part
+		// conflicts with another transaction computing it from the old number.
+		if err := s.st.LockReferenced(ctx, partKind, partOf(updated)); err != nil {
+			return err
+		}
+		return search.Refresh(ctx, s.st, partOf(updated))
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return updated, nil
+}
+
+// deletePartNumber is store.Delete of a manufacturer or supplier part that also
+// brings the search text of its part up to date. blocked may be nil.
+func deletePartNumber[T store.Doc](ctx context.Context, s *Service, k store.Kind, actor store.Actor, id bson.ObjectID, version int,
+	partOf func(T) bson.ObjectID, blocked func(ctx context.Context, doc T) error) error {
+	return s.st.WithTransaction(ctx, func(ctx context.Context) error {
+		var part bson.ObjectID
+		err := store.Delete(ctx, s.st, k, actor, id, version, store.DeleteHooks[T]{
+			Blocked: func(ctx context.Context, doc T) error {
+				part = partOf(doc)
+				if blocked == nil {
+					return nil
+				}
+				return blocked(ctx, doc)
+			},
+		})
+		if err != nil {
+			return err
+		}
+		return search.Refresh(ctx, s.st, part)
+	})
 }
 
 // loadPart loads and locks the part a manufacturer or supplier part belongs

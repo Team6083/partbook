@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/team6083/partbook/internal/config"
+	"github.com/team6083/partbook/internal/search"
 	"github.com/team6083/partbook/internal/store"
 )
 
@@ -19,7 +20,8 @@ const usage = `usage: partbook [command]
 
 commands:
   serve     run the API server (default)
-  migrate   create the MongoDB indexes and upgrade stored data (idempotent), then exit
+  migrate   create the MongoDB indexes, upgrade stored data and rebuild the
+            search text of parts (idempotent), then exit
   check-variants
             list the variants with values their template part does not list in
             variantParameters; read-only; exit 0 none, 1 some, 2 failure
@@ -90,7 +92,8 @@ func Main(args []string, getenv func(string) (string, bool), stdout, stderr io.W
 // OSLookup is os.LookupEnv.
 func OSLookup(key string) (string, bool) { return os.LookupEnv(key) }
 
-// Migrate creates the MongoDB indexes. It is idempotent.
+// Migrate creates the MongoDB indexes, upgrades stored data and brings the
+// search text of every part up to date. It is idempotent.
 func Migrate(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	st, err := store.Open(ctx, cfg.MongoURI)
 	if err != nil {
@@ -100,6 +103,11 @@ func Migrate(ctx context.Context, cfg config.Config, logger *slog.Logger) error 
 	if err := store.Migrate(ctx, st.DB); err != nil {
 		return err
 	}
+	changed, err := search.Rebuild(ctx, st)
+	if err != nil {
+		return fmt.Errorf("rebuild the search text of parts: %w", err)
+	}
+	logger.Info("rebuilt the search text of parts", "changed", changed)
 	logger.Info("migration complete", "database", cfg.MongoDatabase)
 	return nil
 }

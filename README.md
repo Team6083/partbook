@@ -13,9 +13,9 @@ is no web UI yet. The API contract is [`api/openapi.yaml`](api/openapi.yaml)
   bindings of their parents.
 - Parts with parameter values, template/variant relations (a template part
   lists the parameters its variants fill in; every other value is inherited
-  from it) and search by name or part
-  number, category, flags and parameter values (including ranges with unit
-  conversion).
+  from it) and search by words (in names, descriptions, parameter values, part
+  numbers and company names, ranked by how well the name matches), category,
+  flags and parameter values (including ranges with unit conversion).
 - Companies (manufacturers and suppliers), manufacturer parts (company + MPN)
   and supplier parts (company + SKU or URL, pack size, optional product barcode
   as `gtin`).
@@ -65,7 +65,7 @@ The image's entrypoint is `/partbook`; the default command is `serve`.
 | Command   | What it does |
 | --------- | ------------ |
 | `serve`   | Runs the API server and the ops server (default). |
-| `migrate` | Creates the MongoDB indexes and converts stored data of earlier versions, then exits. Idempotent. |
+| `migrate` | Creates the MongoDB indexes, converts stored data of earlier versions and rebuilds the search text of parts, then exits. Idempotent. |
 | `check-variants` | Lists the variants with values that their template part does not list in `variantParameters`. Read-only; see below. |
 | `help`    | Prints usage. |
 
@@ -78,6 +78,13 @@ versions, whose `changes` was an object of `{before, after}` pairs, into the
 current list form. The server reads both, so nothing breaks before it has run,
 and running it again (for example after a rolling upgrade, during which the old
 version may still have written events) is safe.
+
+As its last step `migrate` recomputes the text that `GET /parts?q=` searches,
+for every part, and writes the ones that differ (the log says how many). It
+works in batches and is safe with servers running. Until it has run, `q` does
+not find parts written by an earlier version. **After a rolling upgrade, run it
+again:** a server of the previous version drops that text from every part it
+writes, and does not update it when a company or part number changes.
 
 When a new version changes the definition of an index that keeps its name,
 `migrate` drops and creates it again and logs a line. It does not do this to a
@@ -149,6 +156,7 @@ internal/ops/       /healthz, /readyz, /metrics
 internal/store/     MongoDB access, transactions, indexes (migrate)
 internal/catalog/   categories, parameter templates, bindings
 internal/parts/     parts, parameter values, inheritance, search, lifecycle
+internal/search/    the searchable text of parts and its normalization
 internal/sourcing/  companies, manufacturer parts, supplier parts
 internal/units/     unit table and exact number/quantity arithmetic
 internal/imports/   batch import
@@ -402,8 +410,10 @@ Deliberate behaviours that may surprise you:
 - **MongoDB must be a replica set.** Writes, the audit log and imports use
   transactions, which MongoDB only supports on a replica set (a single-node
   one is enough).
-- **In-memory filtering and sorting.** `GET /parts` sorts and pages by name or
-  update time in the database, but filters on parameter values in memory, reading
+- **Search scans.** `q` is matched against a stored text of each part without a
+  full-text index, and the relevance sort is computed per matching part.
+- **In-memory filtering and sorting.** `GET /parts` sorts and pages by
+  relevance, name or update time in the database, but filters on parameter values in memory, reading
   the parts in batches. A parameter sort holds every part that passes the plain
   filters in memory and is refused above 20000 of them. The company and
   part-number lists sort and page in memory. Categories and parameter

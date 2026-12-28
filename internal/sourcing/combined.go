@@ -8,6 +8,7 @@ import (
 
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/domain"
+	"github.com/team6083/partbook/internal/search"
 	"github.com/team6083/partbook/internal/store"
 )
 
@@ -87,11 +88,13 @@ func (s *Service) CreateManufacturerPartWithSupplierPart(ctx context.Context, ac
 		if err := s.st.Insert(ctx, manufacturerPartKind, actor, m); err != nil {
 			return err
 		}
-		if sp == nil {
-			return nil
+		if sp != nil {
+			sp.ManufacturerPartID = &m.ID
+			if err := s.st.Insert(ctx, supplierPartKind, actor, sp); err != nil {
+				return inSupplierPart(err)
+			}
 		}
-		sp.ManufacturerPartID = &m.ID
-		return inSupplierPart(s.st.Insert(ctx, supplierPartKind, actor, sp))
+		return search.Refresh(ctx, s.st, pid)
 	})
 	if err != nil {
 		return nil, nil, err

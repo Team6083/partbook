@@ -42,6 +42,7 @@ func seed(t *testing.T, values []string) (svc *parts.Service, category, template
 	insert(store.CategoryParameters, bson.D{{Key: "categoryId", Value: category}, {Key: "templateId", Value: template}, {Key: "required", Value: true}})
 	for i, v := range values {
 		p := &parts.Part{Name: fmt.Sprintf("p%02d", i), CategoryID: category, Status: parts.StatusActive}
+		p.SearchText = p.Name
 		p.ID, p.UpdatedAt = bson.NewObjectID(), time.UnixMilli(int64(1000-i))
 		if v != "" {
 			p.Parameters = []parts.Parameter{{TemplateID: template, Value: v}}
@@ -176,7 +177,8 @@ func TestSearchFailureKeepsItsCause(t *testing.T) {
 	svc, _, _ := seed(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := parts.Search(ctx, svc, "p"); !errors.Is(err, context.Canceled) {
+	// Only the barcode lookup of a GTIN queries the database by itself.
+	if err := parts.Search(ctx, svc, "012345678905"); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want the context error", err)
 	}
 }

@@ -26,11 +26,11 @@ const (
 	paramSortCap = 20000
 )
 
-// List implements GET /parts: a MongoDB prefilter on plain fields (name,
-// manufacturer and supplier part numbers, category subtree, status, flags,
+// List implements GET /parts: a MongoDB prefilter on plain fields (the search
+// text for q, category subtree, status, flags,
 // trackingMode, variantOf), the param and missingParameters filters on the
 // effective parameters, the sort and the keyset page. MongoDB sorts and pages
-// by name and updatedAt (see listSorted); a param sort happens in memory (see
+// by relevance, name and updatedAt (see listSorted); a param sort happens in memory (see
 // listByParam). include=manufacturerParts adds those of the parts of the page.
 // groupVariants=true leaves variants without rows of their own (see
 // groupVariants) and adds variantCounts to the template parts.
@@ -125,26 +125,18 @@ func (s *Service) run(ctx context.Context, raw *RawQuery) (*Page, error) {
 // then be shorter than the limit although a next page exists. One that moves
 // from ahead to behind the position read is missed, as between two pages.
 func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Candidate, *string, error) {
+	var after bson.D
 	if q.Cursor != "" {
-		after, err := q.Sorter.after(q.Cursor)
-		if err != nil {
+		var err error
+		if after, err = q.Sorter.after(q.Cursor); err != nil {
 			return nil, nil, err
 		}
-		filter = bson.D{{Key: "$and", Value: bson.A{filter, after}}}
-	}
-	opts := options.Find().SetSort(q.Sorter.order())
-	if q.Sorter.kind == sortName {
-		opts.SetCollation(store.CICollation())
 	}
 	batch := s.listBatchSize
-	if q.NeedsEffective() {
-		// No limit, so a sort without an index may outgrow its memory.
-		opts.SetBatchSize(int32(batch)).SetAllowDiskUse(true)
-	} else {
+	if !q.NeedsEffective() {
 		batch = q.Limit + 1
-		opts.SetLimit(int64(batch))
 	}
-	cur, err := s.st.DB.Collection(store.Parts).Find(ctx, filter, opts)
+	cur, err := s.sorted(ctx, q, filter, after, batch)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -197,6 +189,42 @@ func (s *Service) listSorted(ctx context.Context, q *Query, filter bson.D) ([]Ca
 	}
 	page, err := s.candidates(ctx, found)
 	return page, next, err
+}
+
+// sorted returns a cursor on the parts that filter keeps, in the order of the
+// sort, from after on (nil from the start). Without filters on effective
+// parameters it ends after batch parts.
+func (s *Service) sorted(ctx context.Context, q *Query, filter, after bson.D, batch int) (*mongo.Cursor, error) {
+	coll := s.st.DB.Collection(store.Parts)
+	if q.Sorter.kind == sortRelevance {
+		// The level is computed, so it takes an aggregation.
+		pipeline := mongo.Pipeline{{{Key: "$match", Value: filter}}, q.Sorter.levelStage()}
+		if after != nil {
+			pipeline = append(pipeline, bson.D{{Key: "$match", Value: after}})
+		}
+		pipeline = append(pipeline, bson.D{{Key: "$sort", Value: q.Sorter.order()}})
+		opts := options.Aggregate().SetCollation(store.CICollation()).SetBatchSize(int32(batch))
+		if q.NeedsEffective() {
+			opts.SetAllowDiskUse(true)
+		} else {
+			pipeline = append(pipeline, bson.D{{Key: "$limit", Value: batch}})
+		}
+		return coll.Aggregate(ctx, pipeline, opts)
+	}
+	if after != nil {
+		filter = bson.D{{Key: "$and", Value: bson.A{filter, after}}}
+	}
+	opts := options.Find().SetSort(q.Sorter.order())
+	if q.Sorter.kind == sortName {
+		opts.SetCollation(store.CICollation())
+	}
+	if q.NeedsEffective() {
+		// No limit, so a sort without an index may outgrow its memory.
+		opts.SetBatchSize(int32(batch)).SetAllowDiskUse(true)
+	} else {
+		opts.SetLimit(int64(batch))
+	}
+	return coll.Find(ctx, filter, opts)
 }
 
 // nextParts reads up to n parts from cur; none means the end.
@@ -280,49 +308,42 @@ func (s *Service) findParts(ctx context.Context, filter bson.D, opts *options.Fi
 	return ps, nil
 }
 
-// searchFilter matches the parts whose name, or the mpn of a manufacturer part
-// or the sku of a supplier part (of any status, as old labels carry
-// deactivated numbers), contains q, ignoring case. A q that is a GTIN also
-// matches the supplier parts with that barcode, in any of its lengths; never a
-// part of a gtin.
-func (s *Service) searchFilter(ctx context.Context, q string) (bson.E, error) {
-	re := bson.D{{Key: "$regex", Value: regexp.QuoteMeta(q)}, {Key: "$options", Value: "i"}}
-	ids := []bson.ObjectID{}
-	supplier := bson.D{{Key: "sku", Value: re}}
-	if gtins := domain.GTINSpellings(q); gtins != nil {
-		supplier = bson.D{{Key: "$or", Value: bson.A{
-			supplier, bson.D{{Key: "gtin", Value: bson.D{{Key: "$in", Value: gtins}}}},
-		}}}
+// searchFilter matches the parts whose search text (see package search)
+// contains every word, anywhere. A q that is as a whole a GTIN also matches the
+// parts with a supplier part, of any status, with that barcode, in any of its
+// lengths; never a part of a gtin.
+func (s *Service) searchFilter(ctx context.Context, q string, words []string) (bson.E, error) {
+	all := make(bson.A, len(words))
+	for i, w := range words {
+		all[i] = bson.D{{Key: "searchText", Value: bson.D{{Key: "$regex", Value: regexp.QuoteMeta(w)}}}}
 	}
-	for _, c := range []struct {
-		collection string
-		filter     bson.D
-	}{
-		{store.ManufacturerParts, bson.D{{Key: "mpn", Value: re}}}, {store.SupplierParts, supplier},
-	} {
-		var found []bson.ObjectID
-		res := s.st.DB.Collection(c.collection).Distinct(ctx, "partId", c.filter)
-		// Decode of a failed result reports a decoding error, not the cause.
-		err := res.Err()
-		if err == nil {
-			err = res.Decode(&found)
-		}
-		if err != nil {
-			return bson.E{}, fmt.Errorf("search %s: %w", c.collection, err)
-		}
-		ids = append(ids, found...)
+	text := bson.E{Key: "$and", Value: all}
+	gtins := domain.GTINSpellings(q)
+	if gtins == nil {
+		return text, nil
+	}
+	ids := []bson.ObjectID{}
+	res := s.st.DB.Collection(store.SupplierParts).Distinct(ctx, "partId",
+		bson.D{{Key: "gtin", Value: bson.D{{Key: "$in", Value: gtins}}}})
+	// Decode of a failed result reports a decoding error, not the cause.
+	err := res.Err()
+	if err == nil {
+		err = res.Decode(&ids)
+	}
+	if err != nil {
+		return bson.E{}, fmt.Errorf("search %s: %w", store.SupplierParts, err)
 	}
 	return bson.E{Key: "$or", Value: bson.A{
-		bson.D{{Key: "name", Value: re}},
-		bson.D{{Key: "_id", Value: idsIn(uniqueIDs(ids))}},
+		bson.D{text},
+		bson.D{{Key: "_id", Value: idsIn(ids)}},
 	}}, nil
 }
 
 // prefilter builds the MongoDB filter for the plain-field conditions.
 func (s *Service) prefilter(ctx context.Context, r *RawQuery) (bson.D, error) {
 	f := bson.D{}
-	if r.Q != "" {
-		e, err := s.searchFilter(ctx, r.Q)
+	if len(r.words) > 0 {
+		e, err := s.searchFilter(ctx, r.Q, r.words)
 		if err != nil {
 			return nil, err
 		}
