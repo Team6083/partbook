@@ -355,7 +355,8 @@ for good: they keep their ids, are changed only in the files from then on, and
 cannot be handed back to partbook. Preview before merging. With `--no-adopt`
 the field is left out, to load the files into **another** server that does not
 have this data; applying them where they came from would fail with `duplicate`
-errors.
+errors. Files have no `links`, so the other server will not have those of the
+parts.
 
 - Keys are made from names, and for manufacturer and supplier parts from the
   part's key and the MPN or SKU. Where nothing is left (a name in Chinese, a

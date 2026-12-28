@@ -266,6 +266,11 @@ and no roles there, and 403 `missing_role` everywhere else.
   no files and never fetches the image. `effectiveImages` is what to show: the
   part's own images, or those of its template part for a variant that has none.
   Unlike parameter values, a variant may have its own in place of those.
+- **Related resources.** A part's `links` (at most 20) point to CAD files,
+  drawings, datasheets, guides and the like: a `kind`, an http or https URL and a
+  title, optional except for kind `other`. As with images, partbook checks the
+  form of the URL only and never fetches it. `effectiveLinks` is what to show:
+  for a variant the links of its template part, then its own.
 - **Missing required parameters do not block writes.** A part response lists
   `missingParameters`, and `GET /parts` can filter on them. A template part
   does not list those of its `variantParameters`, which it leaves to its

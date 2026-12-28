@@ -41,6 +41,7 @@ type PartCreate struct {
 	IsPurchaseable    *bool            `json:"isPurchaseable"`
 	IsAssembly        *bool            `json:"isAssembly"`
 	Images            []Image          `json:"images"`
+	Links             []Link           `json:"links"`
 	Parameters        []ParameterInput `json:"parameters"`
 }
 
@@ -64,6 +65,8 @@ type PartPatch struct {
 	IsAssembly        optional.Optional[bool]     `json:"isAssembly"`
 	// Images replaces the whole list.
 	Images optional.Optional[[]Image] `json:"images"`
+	// Links replaces the whole list.
+	Links optional.Optional[[]Link] `json:"links"`
 }
 
 // ParameterPut is the input of SetParameter (PUT /parts/{id}/parameters/{templateId}).
@@ -184,6 +187,7 @@ func BuildPart(in PartCreate) (*Part, []ParameterSpec, error) {
 		specs = append(specs, ParameterSpec{i, tid, p.Value, p.Unit})
 	}
 	checkImages(&f, in.Images)
+	checkLinks(&f, in.Links)
 	flag := func(v *bool, def bool) bool {
 		if v == nil {
 			return def
@@ -205,7 +209,7 @@ func BuildPart(in PartCreate) (*Part, []ParameterSpec, error) {
 		IsTemplate: isTemplate, VariantOfID: variantOf, VariantParameters: listed,
 		IsVirtual: flag(in.IsVirtual, DefaultIsVirtual), IsPurchaseable: flag(in.IsPurchaseable, DefaultIsPurchaseable),
 		IsAssembly: flag(in.IsAssembly, DefaultIsAssembly), Status: StatusActive, Parameters: []Parameter{},
-		Images: copyImages(in.Images),
+		Images: copyImages(in.Images), Links: copyLinks(in.Links),
 	}
 	if err := f.Err(); err != nil {
 		return p, specs, err
@@ -359,6 +363,10 @@ func validatePatch(in PartPatch) (patchInput, error) {
 	if in.Images.HasValue() {
 		checkImages(&f, in.Images.Value)
 	}
+	notNull("links", in.Links.Set, in.Links.Null)
+	if in.Links.HasValue() {
+		checkLinks(&f, in.Links.Value)
+	}
 	if in.VariantOfID.HasValue() {
 		if id, ok := parseObjectID(&f, "variantOfId", in.VariantOfID.Value, "part"); ok {
 			pi.variantOf = &id
@@ -440,6 +448,9 @@ func (s *Service) applyPatch(ctx context.Context, p *Part, in PartPatch, pi patc
 	}
 	if in.Images.HasValue() {
 		p.Images = copyImages(in.Images.Value)
+	}
+	if in.Links.HasValue() {
+		p.Links = copyLinks(in.Links.Value)
 	}
 
 	catChanged := p.CategoryID != old.CategoryID

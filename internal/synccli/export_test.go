@@ -182,7 +182,7 @@ func TestExportRoundTrip(t *testing.T) {
 	d := fill(from)
 	dir := emptyDir(t)
 	r := run(from.env(), "export", "--dir", dir, "--no-adopt")
-	expect(t, r, exitOK, "inactive part: 1 parts, 1 manufacturer parts, 1 supplier parts", `"duplicate" errors`, "check: ok")
+	expect(t, r, exitOK, "inactive part: 1 parts, 1 manufacturer parts, 1 supplier parts", `"duplicate" errors`, "Links of parts are not written", "check: ok")
 	expect(t, run(nil, "check", "--dir", dir), exitOK)
 
 	got := files(t, dir)

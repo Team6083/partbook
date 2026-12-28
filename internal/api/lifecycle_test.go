@@ -327,7 +327,7 @@ func TestDeletePartCascade(t *testing.T) {
 		t.Errorf("remaining mps %d sps %d", n, n2)
 	}
 
-	ev := e.deleteEvent("part", part, "effectiveParameters", "missingParameters", "effectiveImages")
+	ev := e.deleteEvent("part", part, "effectiveParameters", "missingParameters", "effectiveImages", "effectiveLinks")
 	params := byField(ev.Changes)
 	if params["parameters[0].templateId"].From != tpl["id"] || params["parameters[0].value"].From != "hello" {
 		t.Errorf("part parameters change: %+v", ev.Changes)
@@ -357,7 +357,7 @@ func TestDeletePartWithVariantsBlocked(t *testing.T) {
 	e.get("/parts", tmpl)
 	e.delOK("/parts", e.get("/parts", v))
 	e.delOK("/parts", tmpl)
-	e.deleteEvent("part", tmpl, "effectiveParameters", "missingParameters", "effectiveImages")
+	e.deleteEvent("part", tmpl, "effectiveParameters", "missingParameters", "effectiveImages", "effectiveLinks")
 }
 
 func TestDeleteCategory(t *testing.T) {

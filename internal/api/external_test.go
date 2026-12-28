@@ -580,7 +580,8 @@ func TestExternalAdoption(t *testing.T) {
 	cat := create("/categories", obj{"name": "Cat"})
 	co := create("/companies", obj{"name": "Co", "isSupplier": true})
 	images := []any{obj{"url": "https://example.com/p.png", "alt": "front"}}
-	part := create("/parts", obj{"name": "Part", "categoryId": cat["id"], "images": images})
+	links := []any{obj{"kind": "cad", "url": "https://example.com/p.step", "title": nil}}
+	part := create("/parts", obj{"name": "Part", "categoryId": cat["id"], "images": images, "links": links})
 
 	state := emptyState()
 	adopting := func(o obj, version int) obj { return obj{"id": o["id"], "version": version} }
@@ -617,9 +618,9 @@ func TestExternalAdoption(t *testing.T) {
 			!reflect.DeepEqual(now["createdBy"], was["createdBy"]) || now["version"] != float64(2) || now["managedBy"] == nil {
 			t.Errorf("%s: %d %v", path, code, now)
 		}
-		// Images go through the state.
-		if path == "/parts/" && !reflect.DeepEqual(now["images"], images) {
-			t.Errorf("images after adoption: %v", now["images"])
+		// Images go through the state; it has no links, so the part keeps its own.
+		if path == "/parts/" && (!reflect.DeepEqual(now["images"], images) || !reflect.DeepEqual(now["links"], links)) {
+			t.Errorf("images and links after adoption: %v %v", now["images"], now["links"])
 		}
 		code, out := e.callH("PATCH", path+was["id"].(string), "carol", obj{"name": "x"}, map[string]string{"If-Match": `"2"`})
 		errBody(t, code, 409, "managed_externally", out)
@@ -636,5 +637,21 @@ func TestExternalAdoption(t *testing.T) {
 		if ev.Action != store.ActionUpdate || !owner {
 			t.Errorf("event %+v", ev)
 		}
+		for _, c := range ev.Changes {
+			if strings.HasPrefix(c.Field, "links") {
+				t.Errorf("adoption changed %+v", c)
+			}
+		}
+	}
+
+	// A later change of the record keeps them too.
+	state["parts"].([]any)[0].(obj)["name"] = "Renamed again"
+	rep, _ = e.applyOK(etag, state)
+	if s := rep["summary"].(obj); s["update"] != float64(1) || strings.Contains(fmt.Sprint(rep["items"]), "links") {
+		t.Errorf("report %v", rep)
+	}
+	if _, now := e.call("GET", "/parts/"+part["id"].(string), "alice", nil); now["name"] != "Renamed again" ||
+		!reflect.DeepEqual(now["links"], links) {
+		t.Errorf("after the next apply: %v %v", now["name"], now["links"])
 	}
 }

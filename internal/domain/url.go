@@ -18,6 +18,11 @@ func URL(f *FieldErrors, field, v string, allowHTTP bool) {
 	checkURL(f, field, v, allowHTTP, MaxURLLen)
 }
 
+// WebURL is URL for http or https, with at most max runes.
+func WebURL(f *FieldErrors, field, v string, max int) {
+	checkURL(f, field, v, true, max)
+}
+
 // HTTPSURL is URL for https only, with at most max runes.
 func HTTPSURL(f *FieldErrors, field, v string, max int) {
 	checkURL(f, field, v, false, max)

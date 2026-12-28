@@ -82,7 +82,10 @@ type Part struct {
 	IsAssembly        bool            `bson:"isAssembly"`
 	// Images are the part's own; read models add those a variant inherits.
 	// Documents written before the field have none.
-	Images     []Image     `bson:"images"`
+	Images []Image `bson:"images"`
+	// Links are the part's own; read models add those of the template part.
+	// Documents written before the field have none.
+	Links      []Link      `bson:"links"`
 	Status     string      `bson:"status"`
 	Parameters []Parameter `bson:"parameters"` // own values only, sorted by templateId
 }
@@ -117,7 +120,9 @@ type PartView struct {
 	IsPurchaseable    bool     `json:"isPurchaseable"`
 	IsAssembly        bool     `json:"isAssembly"`
 	// Images is never null.
-	Images     []Image         `json:"images"`
+	Images []Image `json:"images"`
+	// Links is never null.
+	Links      []Link          `json:"links"`
 	Status     string          `json:"status"`
 	Parameters []ParameterView `json:"parameters"`
 }
@@ -129,6 +134,7 @@ func (p *Part) View() PartView {
 		Unit: p.Unit, TrackingMode: p.TrackingMode, IsTemplate: p.IsTemplate,
 		IsVirtual: p.IsVirtual, IsPurchaseable: p.IsPurchaseable, IsAssembly: p.IsAssembly, Status: p.Status,
 		Images:            copyImages(p.Images),
+		Links:             copyLinks(p.Links),
 		Parameters:        make([]ParameterView, len(p.Parameters)),
 		VariantParameters: make([]string, len(p.VariantParameters)),
 	}
@@ -179,12 +185,13 @@ type MissingParameter struct {
 }
 
 // PartRead is the read model of a part: every stored field plus the computed
-// effectiveParameters, missingParameters and effectiveImages.
+// effectiveParameters, missingParameters, effectiveImages and effectiveLinks.
 type PartRead struct {
 	PartView
 	EffectiveParameters []EffectiveParameter `json:"effectiveParameters"`
 	MissingParameters   []MissingParameter   `json:"missingParameters"`
 	EffectiveImages     []EffectiveImage     `json:"effectiveImages"`
+	EffectiveLinks      []EffectiveLink      `json:"effectiveLinks"`
 }
 
 // Page is one page of a part list.

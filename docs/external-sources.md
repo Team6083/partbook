@@ -171,6 +171,10 @@ variant. The other direction is free: what partbook manages may go on referring
 to adopted objects, and objects that are not listed stay as they are, also the
 other manufacturer parts of an adopted part.
 
+Records have no `links`, so a part that a source creates has none of its own and
+cannot be given any. An adopted part keeps the links it has, but they can no
+longer be changed or removed. `partbook-sync export` does not write them.
+
 The [limits](#limits) within one record hold for adopted objects too. Partbook
 itself does not limit the depth of categories, `parameters` and `choices`, so an
 unedited export of a larger object is refused.

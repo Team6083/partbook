@@ -655,7 +655,8 @@ const (
 	takeoverNote = "Note: the next apply of these files takes the objects over for good: from then on\n" +
 		"they are changed only in the files, and there is no way back. Preview first.\n"
 	noAdoptNote = "Note: without adopt these files are for a server that does not have this data;\n" +
-		"applying them where they came from fails with \"duplicate\" errors.\n"
+		"applying them where they came from fails with \"duplicate\" errors.\n" +
+		"Links of parts are not written: the other server will not have them.\n"
 )
 
 func (c *cli) export() int {

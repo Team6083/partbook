@@ -224,7 +224,7 @@ func TestManagedDeleteInactive(t *testing.T) {
 		views[m.prefix] = e.get(m.prefix, m.o)
 	}
 	e.delOK(part.prefix, views[part.prefix])
-	e.deleteEvent(store.TypePart, views[part.prefix], "effectiveParameters", "missingParameters", "effectiveImages")
+	e.deleteEvent(store.TypePart, views[part.prefix], "effectiveParameters", "missingParameters", "effectiveImages", "effectiveLinks")
 	e.deleteEvent(store.TypeManufacturerPart, views[mp.prefix])
 	ev := e.deleteEvent(store.TypeSupplierPart, views[sp.prefix])
 	got := byField(ev.Changes)
