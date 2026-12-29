@@ -36,9 +36,9 @@ info:
       malformed or unknown in the path is 404 `not_found`; a malformed id in a body or query
       is 400 `invalid_request`, and a well-formed id that names nothing is a 400 field error
       with code `not_found`.
-    - Names, `mpn`, `sku` and choices must not start or end with whitespace. Every
-      `description` is at most 2000 characters. A URL is at most 2000 characters, has a host
-      and contains no whitespace; an empty string is rejected (send null for no URL).
+    - Names, `mpn`, `sku`, choices and the `title` of a part link must not start or end with
+      whitespace. Every `description` is at most 2000 characters. A URL is at most 2000
+      characters, has a host and contains no whitespace; an empty string is rejected (send null for no URL).
       The `url` of a part image or link is required and has at most 2048 characters.
     - Optimistic concurrency: a GET of one object (category, parameter template, part,
       company, manufacturer part, supplier part) returns a strong `ETag` that is its version
@@ -502,7 +502,7 @@ paths:
       operationId: createPart
       summary: Create a part
       description: |
-        Maintainer only. `name` is 1 to 200 characters without leading or trailing whitespace; `categoryId` is required and must exist (400 field error). `unit` is null or a unit of the unit table (400 `unknown_unit`); the canonical symbol is stored. Absent `trackingMode` is `quantity`, absent `isPurchaseable` is true, other absent flags are false; the status is `active`. `parameters` may carry own values: each template must exist (400 field error on `parameters[i].templateId`), be listed once, and the value is checked like PUT (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); templates outside the category's effective set are allowed. A `variantOfId` must name an existing part (else 400 field error) that is a template part of the same category; a template part cannot be a variant (409 `invalid_variant`). `variantParameters` is only for a template part (400 `variantParameters`); each entry is an existing parameter template that is effective for the category, listed once (400 `variantParameters[i]`), and the template part has no own value for it (400 `parameters[i].templateId`). A variant has own values only for the `variantParameters` of its template part (400 `parameters[i].templateId`). `images` has at most one entry; its `url` must be https (400 `images[0].url`) and is not fetched. `links` has at most 20 entries (400 `links`); each has a `kind` (400 `links[i].kind`), an http or https `url`, which is not fetched (400 `links[i].url`), and optionally a `title`, required and not blank for kind `other` (400 `links[i].title`). Missing required parameters do not block the write. The response is the part with its computed parameters.
+        Maintainer only. `name` is 1 to 200 characters without leading or trailing whitespace; `categoryId` is required and must exist (400 field error). `unit` is null or a unit of the unit table (400 `unknown_unit`); the canonical symbol is stored. Absent `trackingMode` is `quantity`, absent `isPurchaseable` is true, other absent flags are false; the status is `active`. `parameters` may carry own values: each template must exist (400 field error on `parameters[i].templateId`), be listed once, and the value is checked like PUT (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); templates outside the category's effective set are allowed. A `variantOfId` must name an existing part (else 400 field error) that is a template part of the same category; a template part cannot be a variant (409 `invalid_variant`). `variantParameters` is only for a template part (400 `variantParameters`); each entry is an existing parameter template that is effective for the category, listed once (400 `variantParameters[i]`), and the template part has no own value for it (400 `parameters[i].templateId`). A variant has own values only for the `variantParameters` of its template part (400 `parameters[i].templateId`). `images` has at most one entry; its `url` must be https (400 `images[0].url`) and is not fetched. `links` has at most 20 entries (400 `links`); each has a `kind` (400 `links[i].kind`), an http or https `url`, which is not fetched (400 `links[i].url`), and optionally a `title` without leading or trailing whitespace, required for kind `other` (400 `links[i].title`). Missing required parameters do not block the write. The response is the part with its computed parameters.
       requestBody:
         required: true
         content:
@@ -1925,7 +1925,7 @@ components:
       properties:
         kind: {$ref: "#/components/schemas/PartLinkKind"}
         url: {type: string, minLength: 1, maxLength: 2048, description: Absolute http or https URL. Only its form is checked; it is never fetched.}
-        title: {type: [string, "null"], minLength: 1, maxLength: 200, description: "Text shown for the link; null or left out for none. Required, and not only whitespace, when `kind` is other."}
+        title: {type: [string, "null"], minLength: 1, maxLength: 200, description: "Text shown for the link; null or left out for none. No leading or trailing whitespace. Required when `kind` is other."}
     PartImage:
       type: object
       required: [url, alt]

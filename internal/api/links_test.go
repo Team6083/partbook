@@ -105,6 +105,9 @@ func TestLinksValidation(t *testing.T) {
 		"other, null":    {[]any{link("other", ok, nil)}, "links[0].title"},
 		"other, empty":   {[]any{link("other", ok, "")}, "links[0].title"},
 		"other, blank":   {[]any{link("other", ok, " \t　")}, "links[0].title"},
+		"blank title":    {[]any{link("cad", ok, "  ")}, "links[0].title"},
+		"leading space":  {[]any{link("cad", ok, " a")}, "links[0].title"},
+		"trailing space": {[]any{link("cad", ok, "a　")}, "links[0].title"},
 		"unknown field":  {[]any{obj{"kind": "cad", "url": ok, "size": 3}}, "links[0].size"},
 		"computed field": {[]any{obj{"kind": "cad", "url": ok, "source": "own"}}, "links[0].source"},
 		"not a list":     {link("cad", ok, nil), "links"},
@@ -126,6 +129,26 @@ func TestLinksValidation(t *testing.T) {
 			}
 		})
 	}
+	// The code tells surrounding whitespace, also of a blank title, from none.
+	for _, c := range []struct {
+		kind  string
+		title any
+		code  string
+	}{
+		{"cad", " a", "surrounding_whitespace"},
+		{"cad", "a\t", "surrounding_whitespace"},
+		{"cad", "  ", "surrounding_whitespace"},
+		{"other", "  ", "surrounding_whitespace"},
+		{"other", nil, "required"},
+		{"cad", "", "required"},
+	} {
+		got := fieldCodes(e.expectErr("PATCH", partPath(p), obj{"version": p["version"], "links": []any{link(c.kind, ok, c.title)}}, 400, "invalid_request"))
+		if len(got) != 1 || got["links[0].title"] != c.code {
+			t.Errorf("%s %q: %v, want %s", c.kind, c.title, got, c.code)
+		}
+	}
+	patchOK(t, e, p, obj{"links": []any{link("cad", ok, "a b")}}) // inside is fine
+	p = e.part(p)
 	e.fieldErr("PATCH", partPath(p), obj{"version": p["version"], "links": nil}, "links")
 	e.fieldErr("PATCH", partPath(p), obj{"version": p["version"], "effectiveLinks": []any{}}, "effectiveLinks")
 }

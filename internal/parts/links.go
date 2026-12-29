@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/team6083/partbook/internal/domain"
 )
@@ -56,12 +55,15 @@ func checkLinks(f *domain.FieldErrors, list []Link) {
 			domain.WebURL(f, field+".url", l.URL, MaxLinkURLLen)
 		}
 		switch {
-		case l.Title != nil && *l.Title == "":
+		case l.Title == nil:
+			if l.Kind == LinkKindOther {
+				f.Add(field+".title", domain.FieldRequired, "a link of kind other needs a title")
+			}
+		case *l.Title == "":
 			f.Add(field+".title", domain.FieldRequired, "must not be empty; use null for no title")
-		case l.Title != nil && utf8.RuneCountInString(*l.Title) > MaxLinkTitleLen:
-			f.Add(field+".title", domain.FieldTooLong, fmt.Sprintf("must be at most %d characters", MaxLinkTitleLen))
-		case l.Kind == LinkKindOther && (l.Title == nil || strings.TrimSpace(*l.Title) == ""):
-			f.Add(field+".title", domain.FieldRequired, "a link of kind other needs a title")
+		default:
+			// As a name: a blank title has surrounding whitespace too.
+			domain.Name(f, field+".title", *l.Title, MaxLinkTitleLen)
 		}
 	}
 }
