@@ -84,6 +84,7 @@ func TestSearchMatching(t *testing.T) {
 	e.newPart("pin 15 mm", cat, nil)
 	e.newPart("x (1+2) [a]^$", cat, nil)
 	e.newPart("alpha", cat, obj{"description": "beta"})
+	e.newPart("cap 10 \u00B5F", cat, nil) // MICRO SIGN
 
 	screw := []string{"M3 內六角螺絲 10 mm"}
 	e.wantFound(map[string][]string{
@@ -96,8 +97,11 @@ func TestSearchMatching(t *testing.T) {
 		"am4121":   {"am-4121"},
 		"ＡＭ４１２１":   {"am-4121"},
 		"AM 41/21": {"am-4121"},
-		"1.5":      {"pin 1.5 mm"},
-		"15":       {"pin 15 mm"},
+		// The Greek letter for the micro sign, and an en dash for the hyphen.
+		"10\u03BCF":    {"cap 10 \u00B5F"},
+		"AM\u20134121": {"am-4121"},
+		"1.5":          {"pin 1.5 mm"},
+		"15":           {"pin 15 mm"},
 		// Words may be in any field, but none spans two.
 		"alpha beta": {"alpha"},
 		"alphabeta":  {},

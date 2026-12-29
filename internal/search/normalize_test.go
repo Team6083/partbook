@@ -23,8 +23,20 @@ func TestNormalize(t *testing.T) {
 		{"3×10", "3x10"},      // multiplication sign
 		{"3 X 10", "3x10"},    // the letter
 		{"M3 內六角螺絲 10 mm", "m3內六角螺絲10mm"}, // Chinese is kept
-		{"10 kΩ", "10kω"},      // GREEK CAPITAL LETTER OMEGA
-		{"10 k\u2126", "10kω"}, // OHM SIGN
+		{"10 kΩ", "10kω"},           // GREEK CAPITAL LETTER OMEGA
+		{"10 k\u2126", "10kω"},      // OHM SIGN
+		{"10 \u00B5F", "10\u03BCf"}, // MICRO SIGN
+		{"10 \u03BCF", "10\u03BCf"}, // GREEK SMALL LETTER MU
+		{"5 ㎜", "5mm"},
+		{"\u00E9", "\u00E9"},       // composed
+		{"e\u0301", "\u00E9"},      // decomposed
+		{"AM\u20104121", "am4121"}, // hyphen
+		{"AM\u20114121", "am4121"}, // non-breaking hyphen
+		{"AM\u20134121", "am4121"}, // en dash
+		{"AM\u20144121", "am4121"}, // em dash
+		{"AM\u22124121", "am4121"}, // minus sign
+		{"AM\u00AD4121", "am4121"}, // soft hyphen
+		{"½ in", "12in"},           // as 1/2 in
 		{"- _ /", ""},
 	} {
 		if got := search.Normalize(tc.in); got != tc.want {

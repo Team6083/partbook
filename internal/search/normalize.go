@@ -14,25 +14,32 @@ import (
 	"strings"
 	"unicode"
 
-	"golang.org/x/text/width"
+	"golang.org/x/text/unicode/norm"
 )
 
-// Normalize is the form in which queries and search texts are compared:
-// half-width, lowercase, "×" as "x", and without white space, "-", "_" and
-// "/". Decimal points stay, so that 1.5 does not match 15.
+// Normalize is the form in which queries and search texts are compared: Unicode
+// NFKC (full-width letters as half-width, "㎜" as "mm", the micro sign as the
+// Greek letter), lowercase, "×" as "x", and without white space, dashes of any
+// kind, "_" and "/". Decimal points stay, so that 1.5 does not match 15.
 func Normalize(s string) string {
-	// Folding first, so that the full-width forms of the removed characters go
-	// too.
-	s = strings.ToLower(width.Fold.String(s))
+	// NFKC first, so that the other forms of the removed characters go too.
+	s = strings.ToLower(norm.NFKC.String(s))
 	return strings.Map(func(r rune) rune {
 		switch {
 		case r == '×':
 			return 'x'
-		case r == '-' || r == '_' || r == '/' || unicode.IsSpace(r):
-			return -1
+		case r == '_' || r == '/' || r == '\u2044' || isDash(r) || unicode.IsSpace(r):
+			return -1 // U+2044 is the slash that NFKC puts in "½"
 		}
 		return r
 	}, s)
+}
+
+// isDash reports whether r is written for a hyphen, as in text copied from web
+// pages and PDFs: the hyphen itself, U+2010 to U+2015 (hyphens, en and em dash),
+// the minus sign and the soft hyphen.
+func isDash(r rune) bool {
+	return r == '-' || r >= '\u2010' && r <= '\u2015' || r == '\u2212' || r == '\u00AD'
 }
 
 // Words splits a query at white space into its normalized words, without the
