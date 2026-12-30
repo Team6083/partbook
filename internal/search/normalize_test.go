@@ -36,6 +36,8 @@ func TestNormalize(t *testing.T) {
 		{"AM\u20144121", "am4121"}, // em dash
 		{"AM\u22124121", "am4121"}, // minus sign
 		{"AM\u00AD4121", "am4121"}, // soft hyphen
+		{"ガスケット", "ガスケット"},         // voiced kana, full width
+		{"ｶﾞｽｹｯﾄ", "ガスケット"},        // and half width
 		{"½ in", "12in"},           // as 1/2 in
 		{"- _ /", ""},
 	} {

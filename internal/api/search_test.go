@@ -37,7 +37,7 @@ func (e *env) wantFound(want map[string][]string) {
 // were computed now.
 func (e *env) requireFresh() {
 	e.t.Helper()
-	n, err := search.Rebuild(context.Background(), e.st)
+	n, _, err := search.Rebuild(context.Background(), e.st)
 	if err != nil {
 		e.t.Fatal(err)
 	}

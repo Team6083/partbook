@@ -103,9 +103,12 @@ func Migrate(ctx context.Context, cfg config.Config, logger *slog.Logger) error 
 	if err := store.Migrate(ctx, st.DB); err != nil {
 		return err
 	}
-	changed, err := search.Rebuild(ctx, st)
+	changed, truncated, err := search.Rebuild(ctx, st)
 	if err != nil {
 		return fmt.Errorf("rebuild the search text of parts: %w", err)
+	}
+	for _, id := range truncated {
+		logger.Warn("the search text of a part is too long and was cut; q does not find the part by the rest", "partId", id.Hex())
 	}
 	logger.Info("rebuilt the search text of parts", "changed", changed)
 	logger.Info("migration complete", "database", cfg.MongoDatabase)

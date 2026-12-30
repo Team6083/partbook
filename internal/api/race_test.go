@@ -656,3 +656,33 @@ func TestConcurrentTemplateValueAndNewVariant(t *testing.T) {
 		e.requireFresh()
 	}
 }
+
+// Two numbers of one company without a sku are deleted, or one deleted and one
+// moved to another company: the names of the company are in the text once, so
+// each write alone leaves it as it is, and they must conflict all the same.
+func TestConcurrentChangesOfNumbersOfOneCompany(t *testing.T) {
+	e := newEnv(t)
+	cat := e.category("c", nil)
+	for round := range 32 {
+		co := e.company(fmt.Sprintf("shop %d", round), false, true)
+		part := e.newPart(fmt.Sprintf("p%d", round), cat, nil)
+		one, two := e.spart(part, co, obj{"url": "https://example.com/1"}), e.spart(part, co, obj{"url": "https://example.com/2"})
+		remove := func(sp obj) func() (int, obj) {
+			return func() (int, obj) {
+				return e.callQuietAs("carol", "DELETE", path("/supplier-parts", sp)+"?version=1", nil)
+			}
+		}
+		second, want := remove(two), 204
+		if round%4 >= 2 {
+			other := e.company(fmt.Sprintf("other %d", round), false, true)
+			second, want = func() (int, obj) {
+				return e.callQuiet("PATCH", path("/supplier-parts", two), obj{"version": 1, "companyId": other["id"]})
+			}, 200
+		}
+		a, b := e.race(round, remove(one), second)
+		if a.code != 204 || b.code != want {
+			t.Fatalf("round %d: %d %v / %d %v", round, a.code, a.body, b.code, b.body)
+		}
+		e.requireFresh()
+	}
+}

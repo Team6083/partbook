@@ -84,7 +84,9 @@ for every part, and writes the ones that differ (the log says how many). It
 works in batches and is safe with servers running. Until it has run, `q` does
 not find parts written by an earlier version. **After a rolling upgrade, run it
 again:** a server of the previous version drops that text from every part it
-writes, and does not update it when a company or part number changes.
+writes, and does not update it when a company or part number changes. The text
+of one part is at most 4 MiB; `migrate` logs a warning with the id of each part
+whose text it had to cut, and `q` does not find such a part by the rest.
 
 When a new version changes the definition of an index that keeps its name,
 `migrate` drops and creates it again and logs a line. It does not do this to a

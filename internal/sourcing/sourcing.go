@@ -111,11 +111,6 @@ func updatePartNumber[T store.Doc](ctx context.Context, s *Service, k store.Kind
 		if err != nil || updated.Common().Version == version { // failed, or nothing changed
 			return err
 		}
-		// The text can stay as it is, and then only this write of the part
-		// conflicts with another transaction computing it from the old number.
-		if err := s.st.LockReferenced(ctx, partKind, partOf(updated)); err != nil {
-			return err
-		}
 		return search.Refresh(ctx, s.st, partOf(updated))
 	})
 	if err != nil {
