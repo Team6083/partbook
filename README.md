@@ -88,6 +88,13 @@ It drops the indexes that earlier versions created and no longer need, and
 leaves every index it does not know alone. Runs at the same time do not disturb
 each other: while one drops changed indexes, the others wait.
 
+**Upgrading to the version that adds `links` to parts:** stop every server of an
+earlier version before anyone writes links, also through the batch import. An
+earlier version replaces the whole part when it changes one, without the fields
+it does not know, so any change of a part, such as a new name, erases its links.
+`migrate` cannot bring them back. The same goes for going back to an earlier
+version later. In a rolling upgrade, wait until the last old server has stopped.
+
 A variant has own values only for the parameters that its template part lists
 in `variantParameters`. Versions without that field let a variant override any
 value, so data they wrote may break the rule. It is still read as before, and
