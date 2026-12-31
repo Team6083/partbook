@@ -50,6 +50,9 @@ func Main(m *testing.M) int {
 		return m.Run()
 	}
 	ctr, err := tcmongo.Run(ctx, Image, tcmongo.WithReplicaSet("rs0"),
+		// Every test creates and drops a database, which is slow on a disk. The
+		// data does not outlive the container, so keep it in memory.
+		testcontainers.WithTmpfs(map[string]string{"/data/db": "rw"}),
 		// Every test creates a database (8 collections, ~25 index files). With
 		// Docker's default soft limit of 1024 open files, WiredTiger panics
 		// ("Too many open files") after a few dozen tests. MongoDB recommends
