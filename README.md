@@ -88,6 +88,13 @@ It drops the indexes that earlier versions created and no longer need, and
 leaves every index it does not know alone. Runs at the same time do not disturb
 each other: while one drops changed indexes, the others wait.
 
+**Upgrading to the version that adds `links` to parts:** stop every server of an
+earlier version before anyone writes links, also through the batch import. An
+earlier version replaces the whole part when it changes one, without the fields
+it does not know, so any change of a part, such as a new name, erases its links.
+`migrate` cannot bring them back. The same goes for going back to an earlier
+version later. In a rolling upgrade, wait until the last old server has stopped.
+
 A variant has own values only for the parameters that its template part lists
 in `variantParameters`. Versions without that field let a variant override any
 value, so data they wrote may break the rule. It is still read as before, and
@@ -266,6 +273,11 @@ and no roles there, and 403 `missing_role` everywhere else.
   no files and never fetches the image. `effectiveImages` is what to show: the
   part's own images, or those of its template part for a variant that has none.
   Unlike parameter values, a variant may have its own in place of those.
+- **Related resources.** A part's `links` (at most 20) point to CAD files,
+  drawings, datasheets, guides and the like: a `kind`, an http or https URL and a
+  title, optional except for kind `other`. As with images, partbook checks the
+  form of the URL only and never fetches it. `effectiveLinks` is what to show:
+  for a variant the links of its template part, then its own.
 - **Missing required parameters do not block writes.** A part response lists
   `missingParameters`, and `GET /parts` can filter on them. A template part
   does not list those of its `variantParameters`, which it leaves to its

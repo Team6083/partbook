@@ -36,10 +36,10 @@ info:
       malformed or unknown in the path is 404 `not_found`; a malformed id in a body or query
       is 400 `invalid_request`, and a well-formed id that names nothing is a 400 field error
       with code `not_found`.
-    - Names, `mpn`, `sku` and choices must not start or end with whitespace. Every
-      `description` is at most 2000 characters. A URL is at most 2000 characters, has a host
-      and contains no whitespace; an empty string is rejected (send null for no URL).
-      The `url` of a part image is required and has at most 2048 characters.
+    - Names, `mpn`, `sku`, choices and the `title` of a part link must not start or end with
+      whitespace. Every `description` is at most 2000 characters. A URL is at most 2000
+      characters, has a host and contains no whitespace; an empty string is rejected (send null for no URL).
+      The `url` of a part image or link is required and has at most 2048 characters.
     - Optimistic concurrency: a GET of one object (category, parameter template, part,
       company, manufacturer part, supplier part) returns a strong `ETag` that is its version
       in quotes, for example `"12"`; so does every successful response that returns the
@@ -502,7 +502,7 @@ paths:
       operationId: createPart
       summary: Create a part
       description: |
-        Maintainer only. `name` is 1 to 200 characters without leading or trailing whitespace; `categoryId` is required and must exist (400 field error). `unit` is null or a unit of the unit table (400 `unknown_unit`); the canonical symbol is stored. Absent `trackingMode` is `quantity`, absent `isPurchaseable` is true, other absent flags are false; the status is `active`. `parameters` may carry own values: each template must exist (400 field error on `parameters[i].templateId`), be listed once, and the value is checked like PUT (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); templates outside the category's effective set are allowed. A `variantOfId` must name an existing part (else 400 field error) that is a template part of the same category; a template part cannot be a variant (409 `invalid_variant`). `variantParameters` is only for a template part (400 `variantParameters`); each entry is an existing parameter template that is effective for the category, listed once (400 `variantParameters[i]`), and the template part has no own value for it (400 `parameters[i].templateId`). A variant has own values only for the `variantParameters` of its template part (400 `parameters[i].templateId`). `images` has at most one entry; its `url` must be https (400 `images[0].url`) and is not fetched. Missing required parameters do not block the write. The response is the part with its computed parameters.
+        Maintainer only. `name` is 1 to 200 characters without leading or trailing whitespace; `categoryId` is required and must exist (400 field error). `unit` is null or a unit of the unit table (400 `unknown_unit`); the canonical symbol is stored. Absent `trackingMode` is `quantity`, absent `isPurchaseable` is true, other absent flags are false; the status is `active`. `parameters` may carry own values: each template must exist (400 field error on `parameters[i].templateId`), be listed once, and the value is checked like PUT (400 `invalid_value`, `incompatible_unit`, `unknown_unit`); templates outside the category's effective set are allowed. A `variantOfId` must name an existing part (else 400 field error) that is a template part of the same category; a template part cannot be a variant (409 `invalid_variant`). `variantParameters` is only for a template part (400 `variantParameters`); each entry is an existing parameter template that is effective for the category, listed once (400 `variantParameters[i]`), and the template part has no own value for it (400 `parameters[i].templateId`). A variant has own values only for the `variantParameters` of its template part (400 `parameters[i].templateId`). `images` has at most one entry; its `url` must be https (400 `images[0].url`) and is not fetched. `links` has at most 20 entries (400 `links`); each has a `kind` (400 `links[i].kind`), an http or https `url`, which is not fetched (400 `links[i].url`), and optionally a `title` without leading or trailing whitespace, required for kind `other` (400 `links[i].title`). Missing required parameters do not block the write. The response is the part with its computed parameters.
       requestBody:
         required: true
         content:
@@ -538,7 +538,7 @@ paths:
       operationId: updatePart
       summary: Update a part
       description: |
-        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `description: null`, `unit: null` and `variantOfId: null` clear them, null is 400 for the other fields. `status` and `parameters` cannot be sent (400): the status changes only through deactivate/activate and parameters through the parameter endpoints. Rules: a variant keeps its template part's category, a part cannot be both a template and a variant, a template part that still has variants cannot set `isTemplate` to false or change category (all 409 `invalid_variant`). Changing `unit` so that the `packUnit` of an existing supplier part becomes incompatible (including setting it to null) is 409 `blocked_by_dependency` (blockers: the supplier parts). `variantParameters` follows the rules of creation: 400 when the part ends up with a list without being a template part (so `isTemplate: false` must empty the list, in the same PATCH or before), when an entry is not effective for the category (checked again when the category changes), or when the part still has a value for a newly listed parameter (clear it first). Making a part a variant, or moving it to another template part, while it has values the template part does not list is 400 `variantOfId`. Removing an entry while a variant of any status has a value for it is 409 `blocked_by_dependency` (blockers: the variants). These rules are checked when the fields they concern change. `images` replaces the whole list and may differ from that of the template part; a variant left without images shows those of its template part in `effectiveImages`. A patch that changes nothing writes nothing and returns the current part.
+        Maintainer only. `If-Match` is required (428 `if_match_required` when absent, 412 `version_conflict` otherwise). Only fields present change; `description: null`, `unit: null` and `variantOfId: null` clear them, null is 400 for the other fields. `status` and `parameters` cannot be sent (400): the status changes only through deactivate/activate and parameters through the parameter endpoints. Rules: a variant keeps its template part's category, a part cannot be both a template and a variant, a template part that still has variants cannot set `isTemplate` to false or change category (all 409 `invalid_variant`). Changing `unit` so that the `packUnit` of an existing supplier part becomes incompatible (including setting it to null) is 409 `blocked_by_dependency` (blockers: the supplier parts). `variantParameters` follows the rules of creation: 400 when the part ends up with a list without being a template part (so `isTemplate: false` must empty the list, in the same PATCH or before), when an entry is not effective for the category (checked again when the category changes), or when the part still has a value for a newly listed parameter (clear it first). Making a part a variant, or moving it to another template part, while it has values the template part does not list is 400 `variantOfId`. Removing an entry while a variant of any status has a value for it is 409 `blocked_by_dependency` (blockers: the variants). These rules are checked when the fields they concern change. `images` replaces the whole list and may differ from that of the template part; a variant left without images shows those of its template part in `effectiveImages`. `links` replaces the whole own list, with the rules of creation; a variant's `effectiveLinks` keeps those of its template part. A patch that changes nothing writes nothing and returns the current part.
       parameters:
         - {$ref: "#/components/parameters/IfMatch"}
         - {$ref: "#/components/parameters/Id"}
@@ -1837,7 +1837,7 @@ components:
       unevaluatedProperties: false
     PartFields:
       type: object
-      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, name, description, categoryId, unit, trackingMode, isTemplate, variantOfId, variantParameters, isVirtual, isPurchaseable, isAssembly, images, status, parameters, effectiveParameters, missingParameters, effectiveImages]
+      required: [id, version, createdAt, updatedAt, createdBy, updatedBy, managedBy, name, description, categoryId, unit, trackingMode, isTemplate, variantOfId, variantParameters, isVirtual, isPurchaseable, isAssembly, images, links, status, parameters, effectiveParameters, missingParameters, effectiveImages, effectiveLinks]
       properties:
         id: {$ref: "#/components/schemas/Id"}
         version: {type: integer, minimum: 1, readOnly: true}
@@ -1870,6 +1870,11 @@ components:
           maxItems: 1
           description: The part's own images; the first is the main one. `effectiveImages` is what to show.
           items: {$ref: "#/components/schemas/PartImage"}
+        links:
+          type: array
+          maxItems: 20
+          description: The part's own links to related resources. `effectiveLinks` is what to show. External sources have no links, so a part that a source adopted keeps those it had.
+          items: {$ref: "#/components/schemas/PartLink"}
         status: {$ref: "#/components/schemas/PartStatus"}
         parameters:
           type: array
@@ -1888,6 +1893,39 @@ components:
           maxItems: 1
           description: "The images to show: the part's own (`source` own), or for a variant without any those of its template part (`source` template). A variant's own images replace the whole list."
           items: {$ref: "#/components/schemas/PartEffectiveImage"}
+        effectiveLinks:
+          type: array
+          maxItems: 40
+          description: "The links to show: for a variant those of its template part (`source` template) followed by its own (`source` own); for other parts their own. Duplicates are kept."
+          items: {$ref: "#/components/schemas/PartEffectiveLink"}
+    PartLinkKind:
+      type: string
+      enum: [cad, drawing, datasheet, guide, other]
+    PartLink:
+      type: object
+      required: [kind, url, title]
+      additionalProperties: false
+      properties:
+        kind: {$ref: "#/components/schemas/PartLinkKind"}
+        url: {type: string, minLength: 1, maxLength: 2048, description: Absolute http or https URL. Only its form is checked; it is never fetched.}
+        title: {type: [string, "null"], minLength: 1, maxLength: 200, description: Text shown for the link.}
+    PartEffectiveLink:
+      type: object
+      required: [kind, url, title, source]
+      additionalProperties: false
+      properties:
+        kind: {$ref: "#/components/schemas/PartLinkKind"}
+        url: {type: string}
+        title: {type: [string, "null"]}
+        source: {type: string, enum: [own, template]}
+    PartLinkInput:
+      type: object
+      required: [kind, url]
+      additionalProperties: false
+      properties:
+        kind: {$ref: "#/components/schemas/PartLinkKind"}
+        url: {type: string, minLength: 1, maxLength: 2048, description: Absolute http or https URL. Only its form is checked; it is never fetched.}
+        title: {type: [string, "null"], minLength: 1, maxLength: 200, description: "Text shown for the link; null or left out for none. No leading or trailing whitespace. Required when `kind` is other."}
     PartImage:
       type: object
       required: [url, alt]
@@ -1961,6 +1999,11 @@ components:
           maxItems: 1
           description: The part's own images, stored elsewhere.
           items: {$ref: "#/components/schemas/PartImageInput"}
+        links:
+          type: [array, "null"]
+          maxItems: 20
+          description: The part's own links to related resources.
+          items: {$ref: "#/components/schemas/PartLinkInput"}
         parameters:
           type: [array, "null"]
           description: Own parameter values; each template at most once.
@@ -1992,6 +2035,11 @@ components:
           maxItems: 1
           description: Replaces the whole list (`[]` removes them); null is 400.
           items: {$ref: "#/components/schemas/PartImageInput"}
+        links:
+          type: array
+          maxItems: 20
+          description: Replaces the whole list (`[]` removes them); null is 400.
+          items: {$ref: "#/components/schemas/PartLinkInput"}
     ParameterPut:
       type: object
       required: [value]
@@ -2505,6 +2553,11 @@ components:
           maxItems: 1
           description: The part's own images, stored elsewhere.
           items: {$ref: "#/components/schemas/PartImageInput"}
+        links:
+          type: [array, "null"]
+          maxItems: 20
+          description: The part's own links to related resources.
+          items: {$ref: "#/components/schemas/PartLinkInput"}
         parameters:
           type: array
           description: Own parameter values; each template at most once.
@@ -2540,6 +2593,11 @@ components:
           maxItems: 1
           description: Replaces the whole list (`[]` removes them); null is 400; left out it changes nothing.
           items: {$ref: "#/components/schemas/PartImageInput"}
+        links:
+          type: array
+          maxItems: 20
+          description: Replaces the whole list (`[]` removes them); null is 400; left out it changes nothing.
+          items: {$ref: "#/components/schemas/PartLinkInput"}
         parameters:
           type: array
           items: {$ref: "#/components/schemas/ImportParameterValue"}

@@ -521,6 +521,10 @@ func (r *run) build(ctx context.Context, state State) error {
 		p.badUnit = in.Unit != nil && doc.Unit == nil
 		p.old = lookup(r.stored.parts, p.id)
 		doc.Meta = r.meta(p.object, oldMeta(p.old))
+		if p.old != nil {
+			// The state has no links: keep those of an adopted part.
+			doc.Links = p.old.Links
+		}
 		p.doc, p.specs = doc, specs
 		partsByID[p.id] = p
 	}

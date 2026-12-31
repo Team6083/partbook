@@ -60,6 +60,7 @@ func TestPartCreateDefaultsGetPatchAndAudit(t *testing.T) {
 		"isTemplate": false, "variantOfId": nil, "isVirtual": false, "isPurchaseable": true, "isAssembly": false,
 		"status": "active", "parameters": []any{}, "effectiveParameters": []any{}, "missingParameters": []any{},
 		"images": []any{}, "effectiveImages": []any{},
+		"links": []any{}, "effectiveLinks": []any{},
 	}
 	for k, v := range want {
 		if !reflect.DeepEqual(p[k], v) {
