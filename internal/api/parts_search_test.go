@@ -51,8 +51,8 @@ func TestPartSearchByPartNumber(t *testing.T) {
 	}{
 		{"q=358-d", []string{"alpha"}}, // partial mpn, other case
 		{"q=1395-n", []string{"bravo"}},
-		{"q=lM358", []string{"alpha", "lm358 board"}}, // once per part
-		{"q=lm358&status=all", []string{"alpha", "delta", "lm358 board"}},
+		{"q=lM358", []string{"lm358 board", "alpha"}}, // once per part
+		{"q=lm358&status=all", []string{"lm358 board", "alpha", "delta"}},
 		{"q=lm358&status=inactive", []string{"delta"}},
 		{"q=" + url.QueryEscape("d.(9)*"), []string{"charlie"}}, // inactive manufacturer part, literal
 		{"q=gone-7", []string{"charlie"}},                       // inactive supplier part

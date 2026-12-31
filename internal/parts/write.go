@@ -12,6 +12,7 @@ import (
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/domain"
 	"github.com/team6083/partbook/internal/optional"
+	"github.com/team6083/partbook/internal/search"
 	"github.com/team6083/partbook/internal/sourcing"
 	"github.com/team6083/partbook/internal/store"
 	"github.com/team6083/partbook/internal/units"
@@ -307,6 +308,9 @@ func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) 
 		if err := s.st.Insert(ctx, partKind, actor, p); err != nil {
 			return err
 		}
+		if err := search.Refresh(ctx, s.st, p.ID); err != nil {
+			return err
+		}
 		created = p
 		return nil
 	})
@@ -314,6 +318,25 @@ func (s *Service) Create(ctx context.Context, actor store.Actor, in PartCreate) 
 		return nil, err
 	}
 	return s.readOne(ctx, created)
+}
+
+// update is store.Update of a part that also brings the search text of the
+// part and of its variants up to date.
+func (s *Service) update(ctx context.Context, actor store.Actor, id bson.ObjectID, version int,
+	mutate func(ctx context.Context, p *Part) (store.Extra, error)) (*Part, error) {
+	var updated *Part
+	err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
+		var err error
+		updated, err = store.Update(ctx, s.st, partKind, actor, id, version, mutate)
+		if err != nil || updated.Version == version { // failed, or nothing changed
+			return err
+		}
+		return search.Refresh(ctx, s.st, id)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // patchInput is the validated, parsed form of a PartPatch.
@@ -401,7 +424,7 @@ func (s *Service) Update(ctx context.Context, actor store.Actor, id string, vers
 	if err != nil {
 		return nil, err
 	}
-	updated, err := store.Update(ctx, s.st, partKind, actor, oid, version,
+	updated, err := s.update(ctx, actor, oid, version,
 		func(ctx context.Context, p *Part) (store.Extra, error) {
 			return nil, s.applyPatch(ctx, p, in, pi)
 		})
@@ -577,7 +600,7 @@ func (s *Service) SetParameter(ctx context.Context, actor store.Actor, id, templ
 	if err := f.Err(); err != nil {
 		return nil, err
 	}
-	updated, err := store.Update(ctx, s.st, partKind, actor, oid, version,
+	updated, err := s.update(ctx, actor, oid, version,
 		func(ctx context.Context, p *Part) (store.Extra, error) {
 			t, found, err := loadRef[*catalog.ParameterTemplate](ctx, s, templateKind, tid)
 			if err != nil {
@@ -618,13 +641,21 @@ func (s *Service) DeleteParameter(ctx context.Context, actor store.Actor, id, te
 	if !ok {
 		return nil, apierr.NotFound("parameter value not found")
 	}
-	updated, err := store.Update(ctx, s.st, partKind, actor, oid, version,
+	updated, err := s.update(ctx, actor, oid, version,
 		func(ctx context.Context, p *Part) (store.Extra, error) {
 			i := slices.IndexFunc(p.Parameters, func(q Parameter) bool { return q.TemplateID == tid })
 			if i < 0 {
 				return nil, apierr.NotFound("the part has no own value for this parameter template")
 			}
 			p.Parameters = slices.Delete(p.Parameters, i, i+1)
+			// The value may have hidden one of the template part, which the
+			// search text now takes: a change of that one at the same time
+			// must conflict.
+			if p.VariantOfID != nil {
+				if err := s.st.LockReferenced(ctx, partKind, *p.VariantOfID); err != nil && !isNotFound(err) {
+					return nil, err
+				}
+			}
 			return nil, nil
 		})
 	if err != nil {

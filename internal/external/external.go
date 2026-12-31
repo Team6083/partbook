@@ -181,6 +181,9 @@ func (s *Service) run(ctx context.Context, actor store.Actor, source string, ver
 				return apierr.TooManyRemovals(rep.Removals, maxRemovals)
 			}
 			if changed {
+				if err := r.refreshSearch(ctx); err != nil {
+					return err
+				}
 				rep.Version = base + 1
 				return s.st.SetSourceVersion(ctx, source, rep.Version)
 			}

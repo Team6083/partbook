@@ -43,6 +43,7 @@ import (
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/parts"
+	"github.com/team6083/partbook/internal/search"
 	"github.com/team6083/partbook/internal/sourcing"
 	"github.com/team6083/partbook/internal/store"
 )
@@ -158,12 +159,17 @@ func (s *Service) Run(ctx context.Context, actor store.Actor, dryRun bool, req R
 	err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
 		rep = nil
 		r := newRunner(s, actor, req)
-		if err := r.run(store.WithImport(ctx, importID)); err != nil {
+		// The search texts are computed once, after the last item.
+		collecting, texts := search.Collect(ctx)
+		if err := r.run(store.WithImport(collecting, importID)); err != nil {
 			return err
 		}
 		rep = r.report(dryRun)
 		if dryRun || rep.Failed() {
 			return errAbort
+		}
+		if err := texts.Flush(ctx, s.st); err != nil {
+			return err
 		}
 		rep.ImportID = importID
 		created := r.createdIDs()

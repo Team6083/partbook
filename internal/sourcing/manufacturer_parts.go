@@ -156,7 +156,8 @@ func (s *Service) UpdateManufacturerPart(ctx context.Context, actor store.Actor,
 	if err := f.Err(); err != nil {
 		return nil, err
 	}
-	return store.Update(ctx, s.st, manufacturerPartKind, actor, oid, version,
+	partOf := func(m *ManufacturerPart) bson.ObjectID { return m.PartID }
+	return updatePartNumber(ctx, s, manufacturerPartKind, actor, oid, version, partOf,
 		func(ctx context.Context, m *ManufacturerPart) (store.Extra, error) {
 			if in.MPN.HasValue() {
 				m.MPN = in.MPN.Value
@@ -298,12 +299,12 @@ func (s *Service) DeleteManufacturerPart(ctx context.Context, actor store.Actor,
 	if !ok {
 		return apierr.NotFound("manufacturer part not found")
 	}
-	return store.Delete(ctx, s.st, manufacturerPartKind, actor, oid, version, store.DeleteHooks[*ManufacturerPart]{
-		Blocked: func(ctx context.Context, m *ManufacturerPart) error {
+	partOf := func(m *ManufacturerPart) bson.ObjectID { return m.PartID }
+	return deletePartNumber(ctx, s, manufacturerPartKind, actor, oid, version, partOf,
+		func(ctx context.Context, m *ManufacturerPart) error {
 			return s.st.CheckDependencies(ctx, "supplier parts still point at the manufacturer part",
 				store.Dependency{ObjectType: store.TypeSupplierPart, Filter: bson.D{{Key: "manufacturerPartId", Value: m.ID}}})
-		},
-	})
+		})
 }
 
 // DeletePartChildren deletes every supplier part and manufacturer part of the

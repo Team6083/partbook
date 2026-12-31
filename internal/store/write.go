@@ -466,6 +466,19 @@ func WithoutRefLocks(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noRefLocksKey{}, true)
 }
 
+// LockAll writes to the documents of collection that exist among ids, as
+// LockReferenced does to one, so that the current transaction conflicts with
+// any other that writes them.
+func (s *Store) LockAll(ctx context.Context, collection string, ids []bson.ObjectID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := s.DB.Collection(collection).UpdateMany(ctx,
+		bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}},
+		bson.D{{Key: "$inc", Value: bson.D{{Key: refLockField, Value: 1}}}})
+	return err
+}
+
 // LockReferenced makes the current transaction write to the document that a
 // new reference points at (a parent category, a part's category, a variant's
 // template part, ...). MongoDB detects write conflicts only between writes,

@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/team6083/partbook/internal/apierr"
 	"github.com/team6083/partbook/internal/domain"
 	"github.com/team6083/partbook/internal/pagination"
+	"github.com/team6083/partbook/internal/search"
 	"github.com/team6083/partbook/internal/units"
 )
 
@@ -24,11 +26,19 @@ const MaxLimit = pagination.MaxLimit
 // Status filter values of GET /parts; the default is active.
 const StatusAll = "all"
 
-// Sort values of GET /parts; "param.{templateId}" is the third.
+// Sort values of GET /parts; "param.{templateId}" is the fourth.
 const (
+	SortRelevance = "relevance"
 	SortName      = "name"
 	SortUpdatedAt = "-updatedAt"
 	paramPrefix   = "param."
+)
+
+// The relevance sort computes the level of a part into levelField; levels
+// count up from 0, the best, to maxLevel. See Sorter.level.
+const (
+	levelField = "searchLevel"
+	maxLevel   = 3
 )
 
 // includeManufacturerParts is the include value of the part lists.
@@ -38,7 +48,9 @@ const includeManufacturerParts = "manufacturerParts"
 // Template ids in the param filters and the sort are not yet checked against
 // the database; Resolve does that.
 type RawQuery struct {
-	Q                    string
+	Q string
+	// words are the normalized words of Q; with none, Q filters nothing.
+	words                []string
 	CategoryID           *bson.ObjectID
 	IncludeSubcategories bool
 	Status               string
@@ -50,8 +62,9 @@ type RawQuery struct {
 	MissingParameters    *bool
 
 	Params map[bson.ObjectID]*RawParam
-	// Sort is the sort as given (name, -updatedAt or param.{templateId});
-	// SortTemplate is set for the last form.
+	// Sort is the sort as given (relevance, name, -updatedAt or
+	// param.{templateId}), or the default; SortTemplate is set for the last
+	// form.
 	Sort         string
 	SortTemplate *bson.ObjectID
 
@@ -185,7 +198,7 @@ func ParseListQuery(v url.Values) (*RawQuery, error) {
 	if v.Has("sort") {
 		q.Sort = v.Get("sort")
 		switch s := q.Sort; {
-		case s == SortName || s == SortUpdatedAt:
+		case s == SortRelevance || s == SortName || s == SortUpdatedAt:
 		case strings.HasPrefix(s, paramPrefix):
 			id, err := bson.ObjectIDFromHex(strings.TrimPrefix(s, paramPrefix))
 			if err != nil {
@@ -194,7 +207,7 @@ func ParseListQuery(v url.Values) (*RawQuery, error) {
 				q.SortTemplate = &id
 			}
 		default:
-			fieldErr(&f, "sort", domain.FieldInvalid, "must be name, -updatedAt or param.{templateId}")
+			fieldErr(&f, "sort", domain.FieldInvalid, "must be relevance, name, -updatedAt or param.{templateId}")
 		}
 	}
 	if b := parseBool(&f, v, "groupVariants"); b != nil && *b {
@@ -213,6 +226,10 @@ func ParseListQuery(v url.Values) (*RawQuery, error) {
 		return nil, err
 	}
 	q.Limit = limit
+	q.words = search.Words(q.Q)
+	if !v.Has("sort") && len(q.words) > 0 {
+		q.Sort = SortRelevance
+	}
 	return q, nil
 }
 
@@ -260,6 +277,7 @@ type sortKind int
 
 const (
 	sortName sortKind = iota
+	sortRelevance
 	sortUpdated
 	sortParam
 )
@@ -270,6 +288,10 @@ type Sorter struct {
 	raw      string // as given by the client, stored in cursors
 	template bson.ObjectID
 	typ      domain.TemplateType
+	// phrase is the whole normalized q and words its words, for the relevance
+	// sort.
+	phrase string
+	words  []string
 }
 
 // numeric reports whether param sort keys are compared as exact numbers.
@@ -359,6 +381,9 @@ func Resolve(raw *RawQuery, templates map[bson.ObjectID]TemplateInfo) (*Query, e
 
 	q.Sorter = Sorter{raw: raw.Sort}
 	switch {
+	// Without words relevance is the name sort, the zero kind.
+	case raw.Sort == SortRelevance && len(raw.words) > 0:
+		q.Sorter.kind, q.Sorter.phrase, q.Sorter.words = sortRelevance, search.Normalize(raw.Q), raw.words
 	case raw.Sort == SortUpdatedAt:
 		q.Sorter.kind = sortUpdated
 	case raw.SortTemplate != nil:
@@ -496,9 +521,11 @@ func (q *Query) matchRow(c Candidate) bool {
 
 // cursor is the content of an opaque page cursor: the sort it belongs to and
 // the key of the last item of the previous page. Key is the name, the
-// updatedAt time in Unix milliseconds or the parameter value.
+// updatedAt time in Unix milliseconds or the parameter value. Level is set by
+// the relevance sort only, where Key is the name.
 type cursor struct {
 	Sort    string `json:"s"`
+	Level   *int   `json:"l,omitempty"`
 	Missing bool   `json:"m,omitempty"`
 	Key     string `json:"k"`
 	ID      string `json:"id"`
@@ -522,11 +549,61 @@ func (s Sorter) decodeCursor(raw string) (cursor, bson.ObjectID, error) {
 	return c, id, nil
 }
 
-// order is the MongoDB sort document of the name and -updatedAt sorts; the
-// name sort also needs store.CICollation.
+// level is how well a part with this search text matches q: 0 its name is the
+// whole q, 1 its name starts with it, 2 its name contains every word, 3 only
+// other fields do. All compared normalized; the name is the first line of the
+// text. levelStage computes the same in MongoDB.
+func (s Sorter) level(text string) int {
+	name, _, _ := strings.Cut(text, "\n")
+	switch {
+	case name == s.phrase:
+		return 0
+	case strings.HasPrefix(name, s.phrase):
+		return 1
+	case !slices.ContainsFunc(s.words, func(w string) bool { return !strings.Contains(name, w) }):
+		return 2
+	}
+	return maxLevel
+}
+
+// levelStage is the aggregation stage that adds level to every part, in
+// levelField. It compares bytes, so the collation does not come into it.
+func (s Sorter) levelStage() bson.D {
+	op := func(name string, args ...any) bson.D { return bson.D{{Key: name, Value: bson.A(args)}} }
+	// $literal, as a word may start with "$".
+	at := func(sub string) bson.D {
+		return op("$indexOfBytes", "$$name", bson.D{{Key: "$literal", Value: sub}})
+	}
+	starts := op("$eq", at(s.phrase), 0)
+	contains := bson.A{}
+	for _, w := range s.words {
+		contains = append(contains, op("$gte", at(w), 0))
+	}
+	branch := func(level int, when bson.D) bson.D {
+		return bson.D{{Key: "case", Value: when}, {Key: "then", Value: level}}
+	}
+	name := op("$arrayElemAt", op("$split", op("$ifNull", "$searchText", ""), "\n"), 0)
+	return bson.D{{Key: "$addFields", Value: bson.D{{Key: levelField, Value: bson.D{{Key: "$let", Value: bson.D{
+		{Key: "vars", Value: bson.D{{Key: "name", Value: name}}},
+		{Key: "in", Value: bson.D{{Key: "$switch", Value: bson.D{
+			{Key: "branches", Value: bson.A{
+				branch(0, op("$and", starts, op("$eq", bson.D{{Key: "$strLenBytes", Value: "$$name"}}, len(s.phrase)))),
+				branch(1, starts),
+				branch(2, bson.D{{Key: "$and", Value: contains}}),
+			}},
+			{Key: "default", Value: maxLevel},
+		}}}},
+	}}}}}}}
+}
+
+// order is the MongoDB sort document of the relevance, name and -updatedAt
+// sorts; the first two also need store.CICollation.
 func (s Sorter) order() bson.D {
-	if s.kind == sortUpdated {
+	switch s.kind {
+	case sortUpdated:
 		return bson.D{{Key: "updatedAt", Value: -1}, {Key: "_id", Value: 1}}
+	case sortRelevance:
+		return bson.D{{Key: levelField, Value: 1}, {Key: "name", Value: 1}, {Key: "_id", Value: 1}}
 	}
 	return bson.D{{Key: "name", Value: 1}, {Key: "_id", Value: 1}}
 }
@@ -538,7 +615,7 @@ func (s Sorter) after(cur string) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.Missing {
+	if c.Missing || (c.Level != nil) != (s.kind == sortRelevance) {
 		return nil, badCursor()
 	}
 	field, from, past := "name", "$gte", "$gt"
@@ -550,20 +627,34 @@ func (s Sorter) after(cur string) (bson.D, error) {
 		}
 		field, from, past, key = "updatedAt", "$lte", "$lt", bson.DateTime(ms)
 	}
-	return bson.D{
+	cond := bson.D{
 		{Key: field, Value: bson.D{{Key: from, Value: key}}},
 		{Key: "$or", Value: bson.A{
 			bson.D{{Key: field, Value: bson.D{{Key: past, Value: key}}}},
 			bson.D{{Key: "_id", Value: bson.D{{Key: "$gt", Value: id}}}},
 		}},
-	}, nil
+	}
+	if s.kind != sortRelevance {
+		return cond, nil
+	}
+	if *c.Level < 0 || *c.Level > maxLevel {
+		return nil, badCursor()
+	}
+	return bson.D{{Key: "$or", Value: bson.A{
+		bson.D{{Key: levelField, Value: bson.D{{Key: "$gt", Value: *c.Level}}}},
+		append(bson.D{{Key: levelField, Value: *c.Level}}, cond...),
+	}}}, nil
 }
 
 // cursorAt is the cursor of the page following p in order().
 func (s Sorter) cursorAt(p *Part) (string, error) {
 	c := cursor{Sort: s.raw, Key: p.Name, ID: p.ID.Hex()}
-	if s.kind == sortUpdated {
+	switch s.kind {
+	case sortUpdated:
 		c.Key = strconv.FormatInt(p.UpdatedAt.UnixMilli(), 10)
+	case sortRelevance:
+		level := s.level(p.SearchText)
+		c.Level = &level
 	}
 	return pagination.EncodeCursor(c)
 }

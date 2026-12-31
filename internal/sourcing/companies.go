@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -16,6 +17,7 @@ import (
 	"github.com/team6083/partbook/internal/domain"
 	"github.com/team6083/partbook/internal/optional"
 	"github.com/team6083/partbook/internal/pagination"
+	"github.com/team6083/partbook/internal/search"
 	"github.com/team6083/partbook/internal/store"
 )
 
@@ -294,44 +296,60 @@ func (s *Service) UpdateCompany(ctx context.Context, actor store.Actor, id strin
 	if err := f.Err(); err != nil {
 		return nil, err
 	}
-	return store.Update(ctx, s.st, companyKind, actor, oid, version,
-		func(ctx context.Context, c *Company) (store.Extra, error) {
-			old := *c
-			if in.Name.HasValue() {
-				c.Name = in.Name.Value
-			}
-			if in.Website.Set {
-				c.Website = nullable(in.Website)
-			}
-			if in.Description.Set {
-				c.Description = in.Description.Value // "" when null
-			}
-			if in.IsManufacturer.HasValue() {
-				c.IsManufacturer = in.IsManufacturer.Value
-			}
-			if in.IsSupplier.HasValue() {
-				c.IsSupplier = in.IsSupplier.Value
-			}
-			if in.Aliases.HasValue() {
-				c.Aliases = append([]string{}, in.Aliases.Value...)
-			}
-			if in.DefaultCurrency.Set {
-				c.DefaultCurrency = nullable(in.DefaultCurrency)
-			}
-			var rf domain.FieldErrors
-			checkRoles(&rf, c.IsManufacturer, c.IsSupplier)
-			if in.Name.HasValue() || in.Aliases.HasValue() {
-				checkAliasesVsName(&rf, c.Name, c.Aliases)
-			}
-			if err := rf.Err(); err != nil {
-				return nil, err
-			}
-			c.syncKeys()
-			if err := s.checkNameKeys(ctx, c); err != nil {
-				return nil, err
-			}
-			return nil, s.checkRoleRemoval(ctx, &old, c)
-		})
+	var renamed bool
+	mutate := func(ctx context.Context, c *Company) (store.Extra, error) {
+		old := *c
+		if in.Name.HasValue() {
+			c.Name = in.Name.Value
+		}
+		if in.Website.Set {
+			c.Website = nullable(in.Website)
+		}
+		if in.Description.Set {
+			c.Description = in.Description.Value // "" when null
+		}
+		if in.IsManufacturer.HasValue() {
+			c.IsManufacturer = in.IsManufacturer.Value
+		}
+		if in.IsSupplier.HasValue() {
+			c.IsSupplier = in.IsSupplier.Value
+		}
+		if in.Aliases.HasValue() {
+			c.Aliases = append([]string{}, in.Aliases.Value...)
+		}
+		if in.DefaultCurrency.Set {
+			c.DefaultCurrency = nullable(in.DefaultCurrency)
+		}
+		var rf domain.FieldErrors
+		checkRoles(&rf, c.IsManufacturer, c.IsSupplier)
+		if in.Name.HasValue() || in.Aliases.HasValue() {
+			checkAliasesVsName(&rf, c.Name, c.Aliases)
+		}
+		if err := rf.Err(); err != nil {
+			return nil, err
+		}
+		c.syncKeys()
+		if err := s.checkNameKeys(ctx, c); err != nil {
+			return nil, err
+		}
+		renamed = c.Name != old.Name || !slices.Equal(c.Aliases, old.Aliases)
+		return nil, s.checkRoleRemoval(ctx, &old, c)
+	}
+	var updated *Company
+	err := s.st.WithTransaction(ctx, func(ctx context.Context) error {
+		renamed = false
+		var err error
+		updated, err = store.Update(ctx, s.st, companyKind, actor, oid, version, mutate)
+		if err != nil || !renamed {
+			return err
+		}
+		// The parts that show the names in their search text.
+		return search.RefreshCompanies(ctx, s.st, oid)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // checkRoleRemoval refuses to drop a role the company still has parts for.

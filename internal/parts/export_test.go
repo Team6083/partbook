@@ -19,6 +19,6 @@ func SetPartRead(s *Service, f func()) { s.partRead = f }
 
 // Search runs the q filter of List and returns its error.
 func Search(ctx context.Context, s *Service, q string) error {
-	_, err := s.searchFilter(ctx, q)
+	_, err := s.searchFilter(ctx, q, []string{q})
 	return err
 }

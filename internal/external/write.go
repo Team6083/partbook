@@ -10,6 +10,7 @@ import (
 	"github.com/team6083/partbook/internal/catalog"
 	"github.com/team6083/partbook/internal/imports"
 	"github.com/team6083/partbook/internal/parts"
+	"github.com/team6083/partbook/internal/search"
 	"github.com/team6083/partbook/internal/sourcing"
 	"github.com/team6083/partbook/internal/store"
 )
@@ -320,6 +321,51 @@ func (r *run) write(ctx context.Context) (changed bool, err error) {
 		return false, err
 	}
 	return true, r.st.SetAncestorIDs(ctx, r.ancestors)
+}
+
+// refreshSearch brings up to date the search texts that the writes of the run
+// changed, also those of parts the source does not manage. Only an apply does
+// it: a preview writes nothing that stays.
+func (r *run) refreshSearch(ctx context.Context) error {
+	ctx, texts := search.Collect(ctx)
+	var ids []bson.ObjectID
+	for _, p := range r.parts {
+		if p.action != ActionUnchanged {
+			ids = append(ids, p.id)
+		}
+	}
+	// Both the part a number belonged to and the one it belongs to.
+	for _, m := range r.mps {
+		if m.action == ActionUnchanged {
+			continue
+		}
+		for _, d := range []*sourcing.ManufacturerPart{m.old, m.doc} {
+			if d != nil {
+				ids = append(ids, d.PartID)
+			}
+		}
+	}
+	for _, s := range r.sps {
+		if s.action == ActionUnchanged {
+			continue
+		}
+		for _, d := range []*sourcing.SupplierPart{s.old, s.doc} {
+			if d != nil {
+				ids = append(ids, d.PartID)
+			}
+		}
+	}
+	if err := search.Refresh(ctx, r.st, ids...); err != nil {
+		return err
+	}
+	for _, c := range r.companies {
+		if c.action != ActionUnchanged && c.old != nil && (c.old.Name != c.doc.Name || !slices.Equal(c.old.Aliases, c.doc.Aliases)) {
+			if err := search.RefreshCompanies(ctx, r.st, c.id); err != nil {
+				return err
+			}
+		}
+	}
+	return texts.Flush(ctx, r.st)
 }
 
 func (r *run) writeRows(ctx context.Context, w rowWrites) error {
