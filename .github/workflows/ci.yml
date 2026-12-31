@@ -44,6 +44,12 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # The cache key is a hash of these files. With go.sum alone the key is
+          # the same as in vulnerabilities.yml, which finishes first and saves a
+          # cache without the vet and -race builds; this one is then never saved.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/ci.yml
       # Later steps use !cancelled() so one failing check does not hide the others.
       - name: gofmt
         run: |
